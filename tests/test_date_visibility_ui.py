@@ -31,12 +31,13 @@ def main(exe=None):
             api('setup',{'username':'dates_admin','display_name':'가상 날짜 담당','password':'dates-ui-test-123'})
             boot=api('bootstrap');today=boot['today']
             dong=next(d for d in boot['dongs'] if d['name']=='충장동')
+            api('numbered-labels/receive', {'start':'0001','end':'0001','dong_id':dong['id'],'received_on':'2026-01-02'})
             fee=next(r['id'] for r in json.loads((Path(__file__).resolve().parent.parent/'data/fee_table.json').read_text(encoding='utf-8'))['rows'] if r['status']=='CONFIRMED' and r.get('price',0)>0)
             records=[]
             for name,day in [('조회가상과거','2026-01-02'),('조회가상현재',today)]:
                 records.append(api('requests',{'name':name,'phone':'01000000000','address':'가상구 날짜로 1','dong':dong['name'],'planned_date':day,'items':[{'fee_rate_id':fee,'qty':1}]}))
             old=api('requests/'+records[0]['id'])
-            api('requests/'+old['id']+'/collection',{'req_ver':old['req_ver'],'basis':old['collection']['basis'],'collected_on':'2026-01-02','items':[{'line_id':old['items'][0]['line_id'],'qty':1}],'client_req_id':'date-test-old-completion'})
+            api('requests/'+old['id']+'/collection',{'req_ver':old['req_ver'],'basis':old['collection']['basis'],'collected_on':'2026-01-02','items':[{'line_id':old['items'][0]['line_id'],'qty':1}],'labels_checked':True,'client_req_id':'date-test-old-completion'})
             page.goto(url+'#/requests')
             page.locator('#rq-q').fill('조회가상')
             page.locator('#rq-dong').select_option('충장동')

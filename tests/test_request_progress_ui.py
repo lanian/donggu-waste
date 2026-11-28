@@ -50,6 +50,7 @@ def save_collection_and_retry_summary(page, editor, detail_url, old_action):
     page.route(detail_url, lambda route: route.fulfill(
         status=503, content_type='application/json', body='{"error":"가상 진행 조회 실패"}'), times=1)
     try:
+        editor.get_by_role('checkbox', name='이번 수거 수량만큼 실물 배출표를 확인했습니다').check()
         editor.get_by_role('button', name='수거 결과 저장', exact=True).click()
         expect(editor).to_have_count(0)
         retry = page.get_by_role('button', name='최신 내용 다시 불러오기', exact=True)
@@ -91,6 +92,7 @@ def main(exe=None):
             api(admin, url, 'settings', {'external': {'travel_method': 'ESTIMATE'}})
             day = api(admin, url, 'bootstrap')['today']
             dong = api(admin, url, 'dongs', {'name': '진행가상동'})['id']
+            api(admin, url, 'numbered-labels/receive', {'start':'0001','end':'0009','dong_id':dong,'received_on':day})
             crew_name = '진행가상수거팀'
             crew = api(admin, url, 'crews', {'name': crew_name, 'capacity_m3': 20})['id']
             api(admin, url, 'users', {'username': 'progress_dong', 'display_name': '가상 동담당', 'role': 'DONG',

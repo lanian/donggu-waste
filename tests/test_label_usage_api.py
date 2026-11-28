@@ -8,7 +8,7 @@ import uuid
 
 import test_label_usage as fixtures
 from test_pc_session_revocation import SessionHTTPTestCase
-from dgpc import core as C, server as SV, service as S
+from dgpc import area, core as C, server as SV, service as S
 import dgproto as P
 
 
@@ -22,6 +22,10 @@ class UsageHTTPCase(SessionHTTPTestCase):
         self.import_seq = 0
         self.event_seq = 0
         self.fee = next(r["id"] for r in S.FEE_ROWS.values() if r["status"] == "CONFIRMED")
+
+    def receive_collection_stock(self):
+        dong_id = area.get_dong(self.con, '충장동')['id']
+        S.receive_range(self.con, '0901', '0920', dong_id=dong_id, received_on='2020-01-01')
 
     def get(self, path="label-usage", cookie=None):
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)

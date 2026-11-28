@@ -27,7 +27,7 @@ class PCCollectionTests(unittest.TestCase):
 
     def body(self, r, qty, day='2026-06-10', **extra):
         current = S.get_request(self.con, r['id'])
-        return {'req_ver': current['req_ver'], 'basis': current['collection']['basis'],
+        return {'req_ver': current['req_ver'], 'basis': current['collection']['basis'], 'labels_checked': True,
                 'collected_on': day, 'reason': '가상 현장 확인', 'client_req_id': str(uuid.uuid4()),
                 'items': [{'line_id': line['line_id'], 'qty': qty} for line in current['collection']['lines']], **extra}
 
@@ -100,6 +100,7 @@ class PCCollectionTests(unittest.TestCase):
                           current['state']['fee']['final']), ('세트', 1, None))
 
     def test_zero_confirmed_keeps_missed_visit_and_allows_later_correction(self):
+        self.stock()
         r, line = self.request()
         zero = self.body(r, 0, items=[{'line_id': line, 'confirmed_qty': 0, 'qty': 0}])
         self.assertEqual(self.P.save(self.con, r['id'], zero)['status'], 'NOT_COLLECTED')
@@ -108,6 +109,7 @@ class PCCollectionTests(unittest.TestCase):
         self.assertEqual(self.P.save(self.con, r['id'], revisit)['status'], 'DONE')
 
     def test_reject_invalid_field_changes_without_changing_prior_collection(self):
+        self.stock()
         r, line = self.request()
         self.P.save(self.con, r['id'], self.body(r, 1))
         valid = {'name': '가상 품목', 'unit': 'EA', 'confirmed_qty': 2, 'qty': 1}
@@ -157,12 +159,63 @@ class PCCollectionTests(unittest.TestCase):
             with self.assertRaises(C.UserError):
                 self.P.save(self.con, r['id'], data)
 
-    def test_shortage_does_not_block_collection_and_reports_pending(self):
+    def test_shortage_rolls_back_and_disjoint_stock_can_complete_same_submission(self):
         r, _ = self.request()
-        result = self.P.save(self.con, r['id'], self.body(r, 3))
-        self.assertEqual((result['status'], result['labels_pending']), ('DONE', 3))
+        self.stock('0008', '0009')
+        self.stock('0010', '0011', dong='동명동')
+        self.stock('0099', '0099', day='2026-06-11')
+        data = self.body(r, 3)
+        with self.assertRaisesRegex(C.UserError, '배출표.*1장 부족'):
+            self.P.save(self.con, r['id'], data)
+        self.assertEqual(self.active(r), [])
+        self.assertEqual(S.get_request(self.con, r['id'])['req_ver'], r['req_ver'])
+        self.assertEqual(self.con.execute('SELECT COUNT(*) FROM result_import').fetchone()[0], 0)
+        self.stock('0101', '0102')
+        result = self.P.save(self.con, r['id'], data)
+        self.assertEqual((result['status'], result['labels_pending']), ('DONE', 0))
+        self.assertEqual([x['number_key'] for x in self.active(r)], ['8', '9', '101'])
+        self.assertEqual(self.P.save(self.con, r['id'], data), result)
+
+    def test_stock_alone_is_not_field_confirmation(self):
+        r, _ = self.request()
         self.stock()
-        self.assertEqual(len(self.active(r)), 3)
+        data = self.body(r, 1)
+        del data['labels_checked']
+        with self.assertRaisesRegex(C.UserError, '실물 배출표'):
+            self.P.save(self.con, r['id'], data)
+        self.assertEqual(self.active(r), [])
+
+    def test_stock_changes_after_preview_and_revisit_with_older_shortage(self):
+        self.stock('0031', '0031', day='2026-06-10')
+        self.stock('0051', '0052', day='2026-06-10')
+        other, _ = self.request(qty=1)
+        r, line = self.request()
+        self.events(r, [('ITEM_RESULT', {'line_id': line, 'qty_confirmed': 3, 'qty_collected': 1}),
+                        ('ATTEMPT', {'outcome': 'PARTIAL'})])
+        self.con.execute("UPDATE result_event SET device_ts='2026-06-01T01:00:00Z' WHERE request_id=?", (r['id'],))
+        data = self.body(r, 2)
+        self.assertEqual(self.A.stock_for_collection(self.con, '충장동', '2026-06-09')['available'], 0)
+        stock = self.A.stock_for_collection(self.con, '충장동', '2026-06-10')
+        self.assertEqual((stock['available'], stock['ranges']), (3, [['0031','0031'], ['0051','0052']]))
+        self.P.save(self.con, other['id'], self.body(other, 1))
+        result = self.P.save(self.con, r['id'], data)
+        self.assertEqual((result['added'], result['labels_assigned'], result['labels_pending']), (2, 2, 1))
+        self.assertEqual(self.A.stock_for_collection(self.con, '충장동', '2026-06-10')['available'], 0)
+
+    def test_last_number_cannot_be_used_twice_and_prelinked_number_is_valid(self):
+        self.stock('0001', '0002')
+        first, _ = self.request(qty=1)
+        second, line = self.request(qty=2)
+        competitor, _ = self.request(qty=1)
+        self.assertEqual(self.A.stock_for_collection(self.con, '충장동', '2026-06-10')['available'], 2)
+        data = self.body(competitor, 1)
+        S.use_number(self.con, '0001', second['id'], line)
+        self.P.save(self.con, first['id'], self.body(first, 1))
+        with self.assertRaisesRegex(C.UserError, '1장 부족'):
+            self.P.save(self.con, competitor['id'], data)
+        self.assertEqual(len(self.active(competitor)), 0)
+        result = self.P.save(self.con, second['id'], self.body(second, 1))
+        self.assertEqual((result['added'], result['labels_pending'], len(self.active(second))), (1, 0, 1))
 
     def test_allocator_failure_rolls_back_events_version_and_inventory(self):
         self.stock()
@@ -187,6 +240,7 @@ class PCCollectionTests(unittest.TestCase):
         self.assertIsNone(C.one(self.con, 'SELECT * FROM active_assignment WHERE request_id=?', (r['id'],)))
 
     def test_pending_mobile_edits_do_not_count_as_already_collected(self):
+        self.stock()
         r, line = self.request()
         self.events(r, [('ITEM_RESULT', {'line_id': line, 'qty_confirmed': 3, 'qty_collected': 2})])
         preview = S.get_request(self.con, r['id'])['collection']
@@ -195,6 +249,7 @@ class PCCollectionTests(unittest.TestCase):
         self.assertEqual(S.get_request(self.con, r['id'])['state']['lines'][0]['qty_collected'], 1)
 
     def test_reversed_mobile_files_use_same_current_confirmed_and_collected_basis(self):
+        self.stock()
         r, line = self.request()
         self.events(r, [('ITEM_RESULT', {'line_id': line, 'qty_confirmed': 5, 'qty_collected': 3}), ('ATTEMPT', {'outcome': 'PARTIAL'})], start=3)
         self.events(r, [('ITEM_RESULT', {'line_id': line, 'qty_confirmed': 3, 'qty_collected': 1}), ('ATTEMPT', {'outcome': 'PARTIAL'})], start=1)
@@ -203,6 +258,7 @@ class PCCollectionTests(unittest.TestCase):
         self.assertEqual(self.P.save(self.con, r['id'], self.body(r, 2))['total'], 5)
 
     def test_fresh_phone_daylist_carries_pc_baseline_through_python_protocol(self):
+        self.stock()
         import dgproto as P
         r, _ = self.request()
         result = self.P.save(self.con, r['id'], self.body(r, 1))

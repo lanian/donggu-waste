@@ -91,6 +91,7 @@ def main(exe=None):
                 assert route.fetch().ok
                 route.abort()
             page.route(endpoint, lose_response, times=1)
+            region.get_by_role('checkbox', name='이번 수거 수량만큼 실물 배출표를 확인했습니다').check()
             region.get_by_role('button', name='수거 결과 저장', exact=True).click()
             retry = region.get_by_role('button', name='저장 여부 다시 확인', exact=True)
             expect(retry).to_be_enabled()
@@ -126,6 +127,7 @@ def main(exe=None):
             region.screenshot(path=str(output / 'pc-collection-quick-panel.png'))
             # 확정적인 거절은 새 입력을 허용하며 증감 상한을 다시 적용한다.
             page.route(endpoint, lambda route: route.fulfill(status=409, json={'error': '가상 확정 거절'}), times=1)
+            region.get_by_role('checkbox', name='이번 수거 수량만큼 실물 배출표를 확인했습니다').check()
             region.get_by_role('button', name='수거 결과 저장', exact=True).click()
             expect(region.get_by_text('가상 확정 거절', exact=True)).to_be_visible()
             expect(region.get_by_label('1번 이번 수거 개수', exact=True)).to_be_enabled()

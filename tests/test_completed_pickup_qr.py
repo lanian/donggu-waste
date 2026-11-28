@@ -16,6 +16,7 @@ class CompletedPickupQRTest(fixture.UsageHTTPCase):
     def setUp(self):
         super().setUp()
         self.day = C.today_kst()
+        self.receive_collection_stock()
         self.kex, self.sign, self.device = P.gen_key(), P.gen_key(), uuid.uuid4().bytes
         code = self.device + P.pub_raw(self.kex) + P.pub_raw(self.sign)
         code += hashlib.sha256(code).digest()[:4]
@@ -36,7 +37,7 @@ class CompletedPickupQRTest(fixture.UsageHTTPCase):
     def collect_pc(self, request, quantity):
         current = S.get_request(self.con, request["id"])
         status, result, _ = self.post("requests/" + request["id"] + "/collection", {
-            "req_ver": current["req_ver"], "basis": current["collection"]["basis"], "collected_on": self.day,
+            "req_ver": current["req_ver"], 'labels_checked': True, "basis": current["collection"]["basis"], "collected_on": self.day,
             "items": [{"line_id": current["items"][0]["line_id"], "qty": quantity}], "reason": "가상 수거 확인",
             "client_req_id": str(uuid.uuid4()),
         }, self.worker_cookie)

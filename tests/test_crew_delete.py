@@ -64,14 +64,15 @@ class CrewDeleteTests(unittest.TestCase):
     def test_active_visits_past_and_future_block_until_collected_reassigned_or_cancelled(self):
         crew = self.team()
         other = self.team("가상 이동팀")
-        past, future, cancel = [self.request()["id"] for _ in range(3)]
+        past, future, cancel = [self.request(dong="충장동")["id"] for _ in range(3)]
         old_day, next_day = "2020-01-13", "2099-01-13"
         S.confirm_plan(self.con, old_day, {crew: [{"request_id": past}]})
         S.confirm_plan(self.con, next_day, {crew: [{"request_id": future}, {"request_id": cancel}]})
         with self.assertRaisesRegex(C.UserError, old_day):
             self.delete(crew)
+        S.receive_range(self.con, "0001", "0001", dong_id=area.get_dong(self.con, "충장동")["id"], received_on=old_day)
         record = S.get_request(self.con, past)
-        pc_collection.save(self.con, past, {"req_ver": record["req_ver"], "basis": record["collection"]["basis"],
+        pc_collection.save(self.con, past, {"req_ver": record["req_ver"], 'labels_checked': True, "basis": record["collection"]["basis"],
             "collected_on": old_day, "items": [{"line_id": record["items"][0]["line_id"], "qty": 1}],
             "client_req_id": str(uuid.uuid4())})
         with self.assertRaisesRegex(C.UserError, next_day):

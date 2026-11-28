@@ -29,12 +29,14 @@ def main(exe=None):
         try:
             api(pc, pc_url, 'setup', {'username': 'printed_visit', 'display_name': '가상 배차 담당자', 'password': 'printed-visit-fixture-123'})
             day = api(pc, pc_url, 'bootstrap')['today']
+            dong = api(pc, pc_url, 'bootstrap')['dongs'][0]
+            api(pc, pc_url, 'numbered-labels/receive', {'start':'0001','end':'0002','dong_id':dong['id'],'received_on':day})
             crew = api(pc, pc_url, 'crews', {'name': '가상 인쇄 수거팀', 'capacity_m3': 10})['id']
             fee = next(row for row in json.loads((ROOT / 'data/fee_table.json').read_text(encoding='utf-8'))['rows']
                        if row['status'] == 'CONFIRMED' and row['price'] > 0)
             unlisted = {'name': '가상 현장 직접입력품', 'spec': '가상 비공개 규격 메모', 'qty': 1}
             long_memo = ''.join(hashlib.sha256(str(i).encode()).hexdigest() for i in range(20))
-            requests = [api(pc, pc_url, 'requests', {'name': f'인쇄검증 주민 {i}', 'address': f'가상구 시험용 상세주소 {i}',
+            requests = [api(pc, pc_url, 'requests', {'dong': dong['name'], 'name': f'인쇄검증 주민 {i}', 'address': f'가상구 시험용 상세주소 {i}',
                         'phone': '01000006261', 'memo': f'가상 비공개 메모 {i}' + (long_memo if i else ''), 'spot_note': f'가상 현장 위치 메모 {i}', 'planned_date': day,
                         'lat': 35.146 + i * 0.002, 'lon': 126.922 + i * 0.001,
                         'items': [{'fee_rate_id': fee['id'], 'qty': 4}] if not i else
@@ -42,7 +44,7 @@ def main(exe=None):
             requests = [api(pc, pc_url, 'requests/' + r['id']) for r in requests]
             first = requests[0]
             prior = api(pc, pc_url, 'requests/' + first['id'] + '/collection', {
-                'req_ver': first['req_ver'], 'basis': first['collection']['basis'], 'client_req_id': 'printed-partial',
+                'req_ver': first['req_ver'], 'basis': first['collection']['basis'], 'labels_checked': True, 'client_req_id': 'printed-partial',
                 'collected_on': day, 'items': [{'line_id': first['items'][0]['line_id'], 'confirmed_qty': 3, 'qty': 1}],
                 'field_items': [{'fee_rate_id': fee['id'], 'confirmed_qty': 2, 'qty': 1}],
                 'reason': '가상 현장 확인 수량 변경과 추가 수거'})

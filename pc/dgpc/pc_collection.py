@@ -135,6 +135,9 @@ def _save(con, req, data, guest_entry):
     changed = any(item['qty_confirmed'] != line['confirmed'] for item, line in zip(results, current['lines']))
     results.extend({'line_id': item['line_id'], 'qty_confirmed': item['qty'], 'qty_collected': qty} for item, qty in additions)
     total = sum(item['qty_collected'] for item in results)
+    added = total - current['previous_total']
+    if not guest_entry and added and data.get('labels_checked') is not True:
+        raise C.UserError('이번 수거 수량만큼 실물 배출표를 확인해 주세요.')
     remaining = sum(item['qty_confirmed'] for item in results) - total
     outcome = 'DONE' if total and remaining == 0 else 'PARTIAL' if total else 'NOT_COLLECTED'
     reason = data.get('reason', '')
@@ -154,21 +157,28 @@ def _save(con, req, data, guest_entry):
     def event(kind, body):
         nonlocal sequence
         sequence += 1
+        event_id = str(uuid.uuid4())
         con.execute('''INSERT INTO result_event(event_id,import_id,device_id,device_seq,request_id,assign_ver,base_req_ver,kind,body_json,apply_status,device_ts)
             VALUES (?,?,?,?,?,0,?,?,?,'APPLIED',?)''',
-                    (str(uuid.uuid4()), imp, SOURCE, sequence, rid, version, kind, json.dumps(body, ensure_ascii=False), at))
+                    (event_id, imp, SOURCE, sequence, rid, version, kind, json.dumps(body, ensure_ascii=False), at))
+        return event_id
     for item, _ in additions:
         event('FIELD_ITEM_ADD', {**item, 'source': 'PC'})
     for item in results:
         event('ITEM_RESULT', {**item, 'reason': 'OTHER' if item['qty_collected'] < item['qty_confirmed'] else '', 'source': 'PC'})
     if reason.strip():
         event('FIELD_MEMO', {'text': 'PC 수거 입력: ' + reason.strip(), 'source': 'PC'})
-    event('ATTEMPT', {'outcome': outcome, 'source': 'PC', 'pc_req_ver': version, 'worker': C.ACTOR.get()})
+    visit = {'outcome': outcome, 'source': 'PC', 'pc_req_ver': version, 'worker': C.ACTOR.get()}
+    if added and not guest_entry:
+        visit['labels_checked'] = True
+    event_id = event('ATTEMPT', visit)
     _refresh_status(con, rid)
     con.execute('UPDATE request SET completed_at=?,updated_at=? WHERE id=?', (at, imported, rid))
-    counts = label_auto.sync(con, [rid])
-    response = {'id': rid, 'req_ver': version, 'status': outcome, 'collected_on': day, 'added': total - current['previous_total'], 'total': total,
+    counts = label_auto.sync(con, [rid], required_visit=(event_id, added) if added and not guest_entry else None)
+    response = {'id': rid, 'req_ver': version, 'status': outcome, 'collected_on': day, 'added': added, 'total': total,
                 'labels_assigned': counts['new_assigned'], 'labels_pending': counts['pending']}
+    if not guest_entry:
+        response['labels_remaining'] = label_auto.stock_for_collection(con, req['dong'], day)['available']
     origin = {'guest_entry': guest_entry} if guest_entry else {}
     con.execute('UPDATE result_import SET summary_json=? WHERE id=?', (json.dumps({'source': 'PC', 'applied': sequence - first_sequence, **origin, **response}), imp))
     C.audit(con, 'request', rid, 'PC_COLLECTION', {**response, 'batch_id': batch['id'] if batch else None,

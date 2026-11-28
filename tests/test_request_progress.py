@@ -7,6 +7,7 @@ from dgpc import addresses, area, core as C, service as S
 
 class RequestProgressTests(fixture.UsageHTTPCase):
     def test_office_and_scoped_views_keep_the_current_visit_separate_from_the_last_outcome(self):
+        self.receive_collection_stock()
         dong = area.get_dong(self.con, '충장동')['id']
         S.create_user(self.con, 'progress_dong', '가상 담당자', 'DONG', 'progress-test-123', dong_ids=[dong])
         cookie = self.login('progress_dong', 'progress-test-123')
@@ -42,7 +43,7 @@ class RequestProgressTests(fixture.UsageHTTPCase):
         current = S.get_request(self.con, rid)
         code, out, _ = self.post('requests/' + rid + '/collection', {
             'req_ver': current['req_ver'], 'basis': current['collection']['basis'], 'collected_on': day,
-            'client_req_id': 'progress-partial', 'reason': '가상 품목 확인',
+            'labels_checked': True, 'client_req_id': 'progress-partial', 'reason': '가상 품목 확인',
             'items': [{'line_id': line_id, 'qty': 1}],
             'field_items': [{'name': '가상 다른 단위', 'unit': 'L20', 'confirmed_qty': 3, 'qty': 2}]}, self.admin_cookie)
         self.assertEqual(code, 200, out)
@@ -69,12 +70,13 @@ class RequestProgressTests(fixture.UsageHTTPCase):
         self.assertTrue(S.get_request(self.con, req['id'])['progress']['has_visit'])
 
     def test_payment_and_cancel_are_independent_of_collection(self):
+        self.receive_collection_stock()
         req, line = self.request(qty=1)
         rid = req['id']
         amount = req['payment']['levied']
         code, saved, _ = self.post('requests/' + rid + '/collection', {
             'req_ver': req['req_ver'], 'basis': req['collection']['basis'], 'collected_on': C.today_kst(),
-            'client_req_id': 'progress-done', 'items': [{'line_id': line, 'qty': 1}]}, self.admin_cookie)
+            'labels_checked': True, 'client_req_id': 'progress-done', 'items': [{'line_id': line, 'qty': 1}]}, self.admin_cookie)
         self.assertEqual(code, 200, saved)
 
         def check(request_id, status, pay):

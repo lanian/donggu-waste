@@ -39,10 +39,11 @@ def main():
                        if r["status"] == "CONFIRMED" and r["price"] > 0)
             created = api(admin, url, "requests", {"name": "가상 신청인", "phone": "01000001122", "address": "가상구 검증로 10",
                           "dong": "후속가상동", "planned_date": "2098-01-01", "items": [{"fee_rate_id": fee["id"], "qty": 3}]})
+            api(admin, url, "numbered-labels/receive", {"start":"0001", "end":"0001", "dong_id":dong, "received_on":"2020-01-01"})
             rid = created["id"]
             req = api(admin, url, f"requests/{rid}")
             api(admin, url, f"requests/{rid}/collection",
-                {"req_ver": req["req_ver"], "basis": req["collection"]["basis"], "collected_on": api(admin, url, "bootstrap")["today"],
+                {"req_ver": req["req_ver"], "labels_checked": True, "basis": req["collection"]["basis"], "collected_on": api(admin, url, "bootstrap")["today"],
                  "items": [{"line_id": req["items"][0]["line_id"], "qty": 1}], "reason": "가상 수거 사유", "client_req_id": str(uuid.uuid4())})
             api(admin, url, f"requests/{rid}/contacts", {"kind": "독촉", "content": "가상 재방문 독촉"})
 

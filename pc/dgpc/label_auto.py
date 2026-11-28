@@ -64,6 +64,30 @@ def _in_day(label):
     return max((day for day in days if day and C._date_ok(day)), default="9999-12-31")
 
 
+def stock_for_collection(con, dong, day):
+    """지정 수거일에 쓸 수 있는 해당 동의 미사용 장수와 번호 구간을 조회한다."""
+    if not C._date_ok(day):
+        raise C.UserError("실제 수거일을 확인해 주세요.")
+    numbers = con.execute("""SELECT number,received_at,distributed_at FROM numbered_label
+        WHERE stock_dong_id=(SELECT id FROM dong WHERE name=?) AND status='DISTRIBUTED'
+        ORDER BY length(number_key),number_key""", (dong,))
+    available = range_count = 0
+    ranges = []
+    previous = None
+    for number, received, distributed in numbers:
+        if _in_day({"received_at": received, "distributed_at": distributed}) > day:
+            continue
+        if previous is None or len(previous) != len(number) or int(number) != int(previous) + 1:
+            range_count += 1
+            if range_count <= 8:
+                ranges.append([number, number])
+        elif range_count <= 8:
+            ranges[-1][1] = number
+        previous = number
+        available += 1
+    return {"day": day, "available": available, "ranges": ranges, "more_ranges": max(0, range_count - len(ranges))}
+
+
 def _slot(by_line, rid, line, unit):
     return next((s for s in by_line.get((rid, line), []) if s["start"] <= unit < s["end"]), None)
 
@@ -121,8 +145,8 @@ def _insert(con, label, segment, unit, automatic):
             "source_event": segment["source_event"], "automatic": int(automatic), "voided_at": None}
 
 
-def sync(con, request_ids=None, *, dong_id=None):
-    """쓰기 트랜잭션에서 재고·배정을 함께 맞춘다. 부족해도 수거 결과는 반영한다."""
+def sync(con, request_ids=None, *, dong_id=None, required_visit=None):
+    """PC 직접 수거로 추가한 단위는 모두 배정해야 같은 트랜잭션에서 확정한다."""
     from dgpc import numbered_labels as NL
     NL._writable(con)
     changes = {"new_assigned": 0, "adopted": 0, "voided": 0, "updated": 0}
@@ -205,7 +229,15 @@ def sync(con, request_ids=None, *, dong_id=None):
                            "stock_dong_id": segment["dong_id"], "source_event": segment["source_event"]}, event_line_id=segment["line_id"])
                 active[key] = _insert(con, used, segment, unit, True)
                 changes["new_assigned"] += 1
-        counts = _counts(segments, active, by_line)
+        coverage = defaultdict(Counter) if required_visit else None
+        counts = _counts(segments, active, by_line, by_segment=coverage)
+        if required_visit:
+            event_id, added = required_visit
+            covered = sum(coverage[(s["request_id"], s["line_id"], s["start"])]["assigned"]
+                          for s in segments if s["source_event"] == event_id)
+            if covered < added:
+                raise C.UserError(f"이번 수거 {added}개에 배정할 배출표가 {added - covered}장 부족합니다. "
+                                  "수거일과 행정동 재고를 확인하거나 이번 수거 개수를 줄여 주세요.")
         counts["manual_excess"] += _unmatched_manual(con, reqs)
         return {**changes, **counts}
 

@@ -22,10 +22,11 @@ class CrewDeleteAPI(UsageHTTPCase):
         self.assertNotEqual(replacement["id"], cid)
 
     def test_complete_then_archive_retains_dispatch_map_and_unload_records(self):
+        self.receive_collection_stock()
         day = S.today_kst()
         name = "가상 교체 대상팀"
         cid = self.post("crews", {"name": name}, self.admin_cookie)[1]["id"]
-        request = S.create_request(self.con, self.request_body())
+        request = S.create_request(self.con, {**self.request_body(), "dong": "충장동"})
         rid = request["id"]
         status, assigned, _ = self.post("assign", {"date": day, "plan": {cid: [{"request_id": rid}]}}, self.admin_cookie)
         self.assertEqual(status, 200, assigned)
@@ -35,7 +36,7 @@ class CrewDeleteAPI(UsageHTTPCase):
         self.assertEqual(status, 400, reason)
         current = S.get_request(self.con, rid)
         status, collected, _ = self.post(f"requests/{rid}/collection", {
-            "client_req_id": str(uuid.uuid4()), "req_ver": current["req_ver"], "basis": current["collection"]["basis"],
+            "client_req_id": str(uuid.uuid4()), "req_ver": current["req_ver"], 'labels_checked': True, "basis": current["collection"]["basis"],
             "collected_on": day, "items": [{"line_id": line["line_id"], "qty": 1} for line in current["collection"]["lines"]],
             "reason": "가상 수거 확인",
         }, self.admin_cookie)

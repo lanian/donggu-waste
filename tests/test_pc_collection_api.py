@@ -10,9 +10,13 @@ from dgpc import area, core as C, server as SV, service as S, users as U
 class PCCollectionAPI(fixture.UsageHTTPCase):
     waiting_post = scoped.DongWorkHTTPTest.waiting_post
 
+    def setUp(self):
+        super().setUp()
+        self.receive_collection_stock()
+
     def body(self, r, qty=1):
         current = S.get_request(self.con, r['id'])
-        return {'req_ver': current['req_ver'], 'basis': current['collection']['basis'], 'collected_on': C.today_kst(),
+        return {'labels_checked': True, 'req_ver': current['req_ver'], 'basis': current['collection']['basis'], 'collected_on': C.today_kst(),
                 'items': [{'line_id': line['line_id'], 'qty': qty} for line in current['collection']['lines']],
                 'reason': '가상 전달 확인', 'client_req_id': str(uuid.uuid4())}
 

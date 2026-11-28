@@ -97,7 +97,7 @@ class PrivacyWriteGuardsTest(T.SessionHTTPTestCase):
             detail = T.S.get_request(self.con, rid)
         catalog = detail["items"][0]
         status, response, _ = self.post(f"requests/{rid}/collection", {
-            "req_ver": detail["req_ver"], "basis": detail["collection"]["basis"], "client_req_id": "purge-collection",
+            "req_ver": detail["req_ver"], "basis": detail["collection"]["basis"], 'labels_checked': True, "client_req_id": "purge-collection",
             "collected_on": "2020-02-05", "reason": "가상 현장 확인",
             "items": [{"line_id": catalog["line_id"], "qty": 1}],
             "field_items": [{"fee_rate_id": catalog["fee_rate_id"], "confirmed_qty": 1, "qty": 1},

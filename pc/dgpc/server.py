@@ -897,7 +897,7 @@ class Handler(BaseHTTPRequestHandler):
               access=("VIEW", lambda h, out, qs, rid: (rid, 1, "동별 접수 상세")))
     def ep_dong_work_request(self, qs, rid):
         """다른 동 접수의 원문을 포함하지 않는 상세 권한 검사."""
-        return DW.detail(self.c, self.user, rid)
+        return self.with_collection_stock(DW.detail(self.c, self.user, rid), qs)
 
     @endpoint("GET", "dong-work/duplicates", DW.READ_ROLES, lock="write",
               access=("SEARCH", lambda h, out, qs: ("", len(out), "동별 중복 후보") if out else None))
@@ -1354,7 +1354,12 @@ class Handler(BaseHTTPRequestHandler):
     def ep_request(self, qs, rid):
         """접수 상세."""
         self.require_crew_request(rid)
-        return S.get_request(self.c, rid)
+        return self.with_collection_stock(S.get_request(self.c, rid), qs)
+
+    def with_collection_stock(self, detail, qs):
+        if 'collection_stock' in qs and self.user['role'] in DW.WRITE_ROLES:
+            detail['collection']['stock'] = LA.stock_for_collection(self.c, detail['dong'], qs['collection_stock'])
+        return detail
 
     @endpoint("GET", "duplicates", VIEW, access=("SEARCH", lambda h, out, qs: ("", len(out), "중복 후보 조회") if out else None))
     def ep_duplicates(self, qs):
