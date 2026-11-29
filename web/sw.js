@@ -4,6 +4,7 @@
 const VERSION = '0.14.52';
 const CACHE = 'dg-app-' + VERSION;
 const FILES = ['./', './index.html', './style.css', './app.js', './proto.js', './store.js', './fees.js', './fees-data.js', './labels-data.js', './load.js', './backup.js', './map.js',
+  './dong-boundaries.js', './dong-boundaries-data.js',
   './field.js', './bio.js', './nav.js', './juso.js', './core.js', './widgets.js', './final-unload.js', './fee-calculator.js', './fee-calculator.css',
   './paper-fees.html', './paper-fees.js',
   './pairing.js', './pair-submit.html', './pair-submit.js', './guest-list.js', './screens/guest-list.js', './guest-work.js', './screens/guest-work.js',

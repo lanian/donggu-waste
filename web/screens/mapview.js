@@ -1,5 +1,6 @@
 // 휴대폰 화면: 지도·위치 지정
 import * as M from '../map.js';
+import { attachDongBoundaries, boundaryCredit, dongBounds } from '../dong-boundaries.js';
 import { deriveStop } from '../fees.js';
 import { addEvent, ask, backBtn, btn, commit, findStop, go, h, isSolo, liveMap, msgBox, pcStops, pcWorkDate, say, setLiveMap, setMapEnabled, st, toast, todayKST, ui } from '../core.js';
 import { addrSearch } from './intake.js';
@@ -29,28 +30,51 @@ async function screenMap(focusId) {
   const placed = items.filter((x) => x.d.loc), missing = items.filter((x) => !x.d.loc);
   const box = h('div', { class: 'mapbox', id: 'map' });
   const msg = msgBox();
-  const view = h('main', {}, back, box,
+  const boundaries = h('input', { type: 'checkbox', checked: true });
+  const view = h('main', {}, back, h('label', { class: 'map-boundary-toggle' }, boundaries, '행정동 구역 표시'), box,
     h('div', { class: 'grid2' }, btn('📍 내 위치', async () => {
       try { const p = await M.myPosition(); if (liveMap) { liveMap.flyTo({ center: p, zoom: 16 }); M.pin(ui.ml, liveMap, { lng: p[0], lat: p[1], label: '나', name: '내 위치', cls: 'me' }); } }
       catch (e) { say(msg, e.message, true); }
     }, 'opt'), btn('전체 보기', () => fitAll(), 'opt')),
-    msg, mapNotice(),
+    msg, boundaryCredit(), mapNotice(),
     missing.length ? h('section', { class: 'card' }, h('h2', {}, `위치 미지정 ${missing.length}건`),
       h('ul', { class: 'stops' }, missing.map(({ s }) => h('li', {}, h('a', { href: `#/pick/${s.request_id}`, class: 'stop' },
         h('span', { class: 'seq' }, s.seq), h('span', { class: 'body' }, h('strong', {}, s.name), h('span', { class: 'addr' }, s.address)),
         h('span', { class: 'eta' }, '위치 지정 →')))))) : null);
   const fitAll = () => {
-    if (!liveMap || !placed.length) return;
+    if (!liveMap) return;
+    if (!placed.length) return liveMap.fitBounds(dongBounds, { padding: 24, duration: 0 });
     if (placed.length === 1) return liveMap.flyTo({ center: [placed[0].d.loc.lon, placed[0].d.loc.lat], zoom: 16 });
     const b = new ui.ml.LngLatBounds();
     placed.forEach((x) => b.extend([x.d.loc.lon, x.d.loc.lat]));
     liveMap.fitBounds(b, { padding: 48, maxZoom: 16, duration: 0 });
   };
   setTimeout(async () => {
+    if (!view.isConnected) return;
     try {
       const focus = placed.find((x) => x.s.request_id === focusId);
       const { map, ml } = await M.createMap(box, { center: focus ? [focus.d.loc.lon, focus.d.loc.lat] : placed[0] ? [placed[0].d.loc.lon, placed[0].d.loc.lat] : M.DEFAULT_CENTER, zoom: focus ? 17 : 14 });
+      if (!view.isConnected) { map.remove(); return; }
       setLiveMap(map); ui.ml = ml;
+      // 바탕 지도 연결이 끊겨도 기기에 저장한 경계와 수거 핀은 표시한다.
+      if (!map.isStyleLoaded()) {
+        const fallback = () => {
+          stopWaiting();
+          say(msg, '바탕 지도를 불러오지 못해 행정동 구역과 수거 위치를 표시합니다.');
+          map.setStyle({ version: 8, sources: {}, layers: [{ id: 'local-background', type: 'background', paint: { 'background-color': '#eef1f4' } }] });
+        };
+        const timer = setTimeout(fallback, 4000);
+        function stopWaiting() {
+          clearTimeout(timer);
+          map.off('error', fallback);
+          map.off('style.load', stopWaiting);
+          map.off('remove', stopWaiting);
+        }
+        map.on('error', fallback);
+        map.on('style.load', stopWaiting);
+        map.on('remove', stopWaiting);
+      }
+      attachDongBoundaries(map, boundaries);
       for (const { s, d } of placed) {
         M.pin(ml, map, { lng: d.loc.lon, lat: d.loc.lat, ...pinFor(s, d, focusId), onClick: () => go(`#/stop/${s.request_id}`) });
       }

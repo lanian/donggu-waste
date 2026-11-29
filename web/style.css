@@ -862,3 +862,5 @@ details.set-group.admin > summary .admin-brief { flex-basis: 100%; margin: 0; }
 details.set-group.admin[open] > summary { margin-bottom: 4px; }
 .danger-zone { margin-top: 28px; box-shadow: inset 0 0 0 1.5px var(--bad), var(--shadow); }
 .danger-zone h2 { color: var(--bad-ink); }
+.map-boundary-toggle { display: inline-flex; align-items: center; gap: .5rem; min-height: 44px; font-weight: 600; }
+.boundary-credit { display: block; margin: .5rem 0; line-height: 1.5; font-size: .75rem; }

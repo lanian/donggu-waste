@@ -48,7 +48,7 @@ ROOT = resource_root()
 UI = ROOT / "pc" / "ui"
 WEB = ROOT / "web"
 WEB_ALLOWED = {"fees.js", "fees-data.js", "fee-calculator.js", "fee-calculator.css", "labels-data.js", "map.js", "proto.js", "nav.js", "vendor/jsQR.js", "vendor/maplibre/maplibre-gl.mjs", "vendor/maplibre/maplibre-gl-worker.mjs",
-               "vendor/maplibre/maplibre-gl.css", "vendor/qrcode.mjs"}
+               "vendor/maplibre/maplibre-gl.css", "vendor/qrcode.mjs", "dong-boundaries.js", "dong-boundaries-data.js"}
 UI_FILES = {"/": "index.html", "/index.html": "index.html", "/start.js": "start.js", "/pc.js": "pc.js", "/core.js": "core.js", "/widgets.js": "widgets.js", "/date_filters.js": "date_filters.js", "/pc.css": "pc.css",
             # 화면 모듈(pc/ui/screens/*.js): 폴더에 있는 파일만, 이름 그대로
             **{f"/screens/{f.name}": f"screens/{f.name}" for f in sorted((UI / "screens").glob("*.js"))}, "/print.css": "print.css", "/print.js": "print.js", "/doc.css": "doc.css",

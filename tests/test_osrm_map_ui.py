@@ -84,6 +84,18 @@ def check_large_map(page, panel, selected_team):
         return pathCalls.length;
     }''')
     dialog = page.get_by_role('dialog', name='확대 노선 지도', exact=True)
+    toggle = panel.get_by_role('checkbox', name='행정동 구역 표시')
+    expect(toggle).to_be_checked()
+    assert page.evaluate('''() => {
+        const m = expandedTestMap, layers = m.getStyle().layers.map(l => l.id);
+        return m.getSource('dong-areas').serialize().data.features.length === 13 &&
+            ['dong-area-fill', 'dong-area-line', 'dong-area-names'].every(id =>
+                layers.includes(id) && layers.indexOf(id) < layers.indexOf('routes'));
+    }''')
+    toggle.uncheck()
+    assert page.evaluate("expandedTestMap.getLayoutProperty('dong-area-names', 'visibility')") == 'none'
+    expect(pin).to_have_attribute('aria-pressed', 'true')
+    toggle.check()
     restore = dialog.get_by_role('button', name='원래 크기로 보기', exact=True)
     expand.click()
     expect(dialog).to_be_visible()

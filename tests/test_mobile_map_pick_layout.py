@@ -140,11 +140,50 @@ def check(browser, url, mode, width, height, *, large=False):
         ctx.close()
 
 
+def collection_boundaries(browser, url):
+    ctx, page = open_mobile(browser, url)
+    try:
+        page.set_viewport_size({'width': 360, 'height': 640})
+        page.route('https://tiles.openfreemap.org/**', lambda r: r.abort())
+        day = page.evaluate("import('./core.js').then(C=>C.todayKST())")
+        record = stop(1, day, lat=35.15, lon=126.916)
+        seed(page, {'mode': 'PC', 'mapEnabled': True, 'daylist': daylist(day, [record])})
+        page.goto(url + '#/map')
+        page.evaluate("import('./core.js').then(C => window.boundaryTestCore = C)")
+        page.wait_for_function("()=>!!window.boundaryTestCore.liveMap?.getLayer('dong-area-names')")
+        expect(page.locator('#map .pin')).to_have_count(1)
+        expect(page.get_by_text('바탕 지도를 불러오지 못해', exact=False)).to_be_visible()
+        toggle = page.get_by_role('checkbox', name='행정동 구역 표시')
+        for visible in (False, True):
+            toggle.set_checked(visible)
+            assert page.evaluate("""() => ['dong-area-fill','dong-area-line','dong-area-names']
+                .map(id => boundaryTestCore.liveMap.getLayoutProperty(id,'visibility'))""") == [
+                    'visible' if visible else 'none'] * 3
+        assert page.evaluate("boundaryTestCore.liveMap.getSource('dong-areas').serialize().data.features.length") == 13
+        expect(page.locator('#map .pin')).to_have_count(1)
+        page.evaluate("""() => {
+            const c = window.boundaryTestCore;
+            c.st.daylist.stops = [];
+            location.hash = '#/home';
+        }""")
+        expect(toggle).to_have_count(0)
+        page.goto(url + '#/map')
+        page.wait_for_function("""() => !!boundaryTestCore.liveMap?.getLayer('dong-area-fill')""")
+        assert page.evaluate("""async () => {
+            const {dongBounds} = await import('./dong-boundaries.js');
+            return dongBounds.every(p => boundaryTestCore.liveMap.getBounds().contains(p));
+        }""")
+        print('휴대폰 수거 지도 · 바탕 지도 연결 실패 시 13개 행정동과 수거 핀 · 표시 전환 통과', flush=True)
+    finally:
+        ctx.close()
+
+
 if __name__ == '__main__':
     with mobile_server() as url, sync_playwright() as pw:
         b = pw.chromium.launch(executable_path=os.environ.get('CHROME') or pw.chromium.executable_path,
                                args=['--use-angle=swiftshader', '--enable-unsafe-swiftshader'])
         try:
+            collection_boundaries(b, url)
             check(b, url, 'PC', 360, 640)
             check(b, url, 'SOLO', 390, 844)
             check(b, url, 'SOLO', 320, 480, large=True)

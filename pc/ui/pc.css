@@ -433,6 +433,19 @@ ol.tline li.neutral :is(b, .route-map-step) { background: var(--neutral-bg); bor
 .route-map-tools, .route-map-tools label { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; min-width: 0; }
 .route-map-tools { justify-content: space-between; margin-bottom: 8px; }
 .route-map-tools label { font-weight: 700; }
+.boundary-credit { display: block; color: var(--muted); margin: 5px 0; font-size: .75rem; }
+.dw-area-map { border: 1px solid var(--line-2); border-radius: 10px; background: var(--surface); padding: 16px; margin-bottom: 18px; }
+.dw-area-map h2, .dw-area-map p { margin: 0 0 6px; }
+.dw-area-map svg { display: block; width: 100%; max-width: 700px; margin: auto; }
+.dw-area-map .area { fill: #dcf1ef; stroke: #386f72; stroke-width: 1; cursor: pointer; }
+.dw-area-map .area:hover { fill: #bee0de; }
+.dw-area-map .area.active { fill: #5bb5ae; stroke: #134e51; stroke-width: 2; }
+.dw-area-map .area-label { fill: #204c50; cursor: pointer; font-size: 15px; font-weight: 600; }
+.dw-area-map .area-label rect { fill: #eff6f5; }
+.dw-area-map .area-label:is(.active, :focus) rect { fill: #135e64; }
+.dw-area-map .area-label:is(.active, :focus) text { fill: white; }
+.dw-area-map .leader { fill: none; stroke: #679195; stroke-width: .8; pointer-events: none; }
+.dw-area-map .leader.active { stroke: #174e50; stroke-width: 1.5; }
 .route-map-tools select { max-width: 100%; width: clamp(9rem, 20vw, 14rem); }
 .route-map-dialog {
   position: fixed; inset: 0; width: calc(100vw - 32px); height: calc(100dvh - 32px); max-width: none; max-height: none;

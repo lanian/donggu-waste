@@ -8,6 +8,7 @@ import { kstDay, moveDay, showDayOff } from '../date_filters.js';
 import { progressCell, progressPanel } from './request_progress.js';
 import { nearbyRequests } from './nearby_requests.js';
 import { addressDongSelection } from './address_dong.js';
+import { dongAreaMap } from './dong_area_map.js';
 
 const READ = new Set(['ADMIN', 'INTAKE', 'LEAD', 'DONG']);
 const WRITE = new Set(['ADMIN', 'INTAKE', 'DONG']);
@@ -41,6 +42,7 @@ async function screenDongs(arg = null) {
   const dayOff = h('span', { id: 'dong-day-off', class: 'chip warn day-off', role: 'status', hidden: true });
   const date = h('input', { type: 'date', value: s.date, 'aria-label': '업무 기준일', 'aria-describedby': dayOff.id });
   const dong = h('select', { 'aria-label': '행정동 범위' });
+  const areaMap = h('div');
   const search = h('input', { type: 'search', value: s.q, placeholder: '접수번호 · 이름 · 연락처 · 주소', 'aria-label': '접수 검색어' });
   const teamBox = h('div', { class: 'dw-teams' });
   const enterDetail = (id) => { s.returnFocus = id; s.returnY = scrollY; go('/dongs/' + encodeURIComponent(id)); };
@@ -125,6 +127,12 @@ async function screenDongs(arg = null) {
       if (!valid()) return;
       showDayOff(dayOff, summary.day_off_reason);
       data = summary; chooseOptions(); drawTeams(); drawOverview(); drawList(requests);
+      const mapHadFocus = areaMap.contains(document.activeElement);
+      areaMap.replaceChildren(dongAreaMap(summary.dongs, s.dong, id => {
+        dong.value = id;
+        dong.dispatchEvent(new Event('change'));
+      }));
+      if (mapHadFocus) areaMap.querySelector('[aria-pressed="true"]')?.focus({ preventScroll: true });
       const shared = (Array.isArray(assignments) ? assignments : assignments.rows || []).filter((b) => b.shared);
       scopeText.textContent = `${scoped ? '내 담당 동 범위' : '전체 업무 권한'} · 집계·배차 기준일 ${s.date} · 목록: ${BUCKET[s.bucket]}${shared.length ? ` · 다른 동과 함께 배정된 팀 ${shared.length}개 (전체 담당자 조정 필요)` : ''}${canWrite ? '' : ' · 조회 전용'}`;
       syncActions();
@@ -135,7 +143,7 @@ async function screenDongs(arg = null) {
       }
     } catch (error) {
       if (!valid()) return;
-      data = null; body.replaceChildren(); list.replaceChildren(); invalidate(); showError(error);
+      data = null; body.replaceChildren(); list.replaceChildren(); areaMap.replaceChildren(); invalidate(); showError(error);
     } finally { if (valid()) list.removeAttribute('aria-busy'); }
   }
   async function openDetail(id) {
@@ -464,7 +472,7 @@ async function screenDongs(arg = null) {
     h('div', { class: 'row', role: 'group', 'aria-label': '날짜 빠른 조회' }, btn('이전날', () => selectDay(moveDay(s.date, -1)), 'small'),
       btn('오늘', () => selectDay(kstDay()), 'small'), btn('다음날', () => selectDay(moveDay(s.date, 1)), 'small'),
       btn('전체 기간 조회', () => pickBucket('all'), 'small'), h('span', { class: 'muted small' }, '전체 기간 조회는 완료·취소도 포함합니다. 집계·노선은 기준일을 따릅니다.')),
-    teamBox, msg, body, followupQueue({ scoped: true }), list, routes);
+    teamBox, msg, body, areaMap, followupQueue({ scoped: true }), list, routes);
   invalidate(); setTimeout(load, 0);
   return view;
 }

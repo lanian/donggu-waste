@@ -1,5 +1,6 @@
 // PC 배차 지도: 방문 순서는 유지하고 로컬 OSRM 선만 서버에서 조회한다.
 import * as M from '/web/map.js';
+import { attachDongBoundaries, boundaryCredit, dongBounds } from '/web/dong-boundaries.js';
 import { STATUS, api, boot, btn, h, liveMaps, sessionOwner } from '../core.js';
 import { mapIn } from '../widgets.js';
 
@@ -74,6 +75,8 @@ export function routeMap({ routes, depot, unassigned = [], view = {}, boxClass =
 
   const box = h('div', { class: `mapbox ${boxClass}` }, empty);
   const count = h('span', { class: 'muted small', role: 'status' });
+  const boundaries = h('input', { type: 'checkbox', checked: view.boundaries !== false,
+    onchange: () => { view.boundaries = boundaries.checked; } });
   const picker = h('select', { 'aria-label': '지도 수거팀', disabled: !groups.length, onchange: () => changeTeam(picker.value) },
     h('option', { value: ALL }, '전체 팀'), ...groups.map(({ id, name }) => h('option', { value: id }, name)));
   picker.value = view.team;
@@ -85,7 +88,7 @@ export function routeMap({ routes, depot, unassigned = [], view = {}, boxClass =
   const expand = btn('지도 크게 보기', openLargeMap, 'small', { 'aria-haspopup': 'dialog', disabled: true });
   const restore = btn('원래 크기로 보기', () => dialog.close(), 'small primary', { hidden: true });
   const panel = h('div', { class: 'route-map' }, h('div', { class: 'route-map-tools' }, h('label', {}, '지도 수거팀', picker),
-    h('div', { class: 'row' }, count, expand, restore)), details, box, baseNote, distance);
+    h('label', {}, boundaries, '행정동 구역 표시'), h('div', { class: 'row' }, count, expand, restore)), details, box, baseNote, distance, boundaryCredit());
   const element = h('div', { class: 'route-map-host' }, panel, dialog);
   const controls = new Map(), markers = new Map();
   const owner = sessionOwner(), roadEnabled = boot.settings?.external?.travel_method === 'OSRM';
@@ -266,7 +269,11 @@ export function routeMap({ routes, depot, unassigned = [], view = {}, boxClass =
           road?.geometry.coordinates.forEach((at) => bounds.extend(at));
         }
         visiblePoints().forEach(({ at }) => bounds.extend(at));
-        if (bounds.isEmpty() || (!points.size && !visibleLines().some((line) => line.finalUnload))) return;
+        if (bounds.isEmpty()) {
+          map.fitBounds(dongBounds, { padding: 24, duration: 0 });
+          return;
+        }
+        if (!points.size && !visibleLines().some((line) => line.finalUnload)) return;
         const padding = Math.min(50, Math.floor(Math.min(box.clientWidth, box.clientHeight) / 5));
         map.fitBounds(bounds, { padding, maxZoom: 15, duration: 0 });
       };
@@ -341,6 +348,7 @@ export function routeMap({ routes, depot, unassigned = [], view = {}, boxClass =
           layout: { 'symbol-placement': 'line', 'symbol-spacing': 48, 'icon-image': 'route-direction-chevron',
             'icon-rotation-alignment': 'map', 'icon-keep-upright': false, 'icon-offset': [0, 4],
             'icon-allow-overlap': true, 'icon-ignore-placement': true } });
+        attachDongBoundaries(map, boundaries, true);
       };
       if (map.isStyleLoaded()) addRoutes();
       else {

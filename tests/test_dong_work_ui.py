@@ -98,6 +98,30 @@ def mount(browser, url, role='DONG'):
     return context, page
 
 
+def boundary_regressions(browser, url):
+    ctx, page = mount(browser, url)
+    try:
+        page.evaluate("""async () => {
+            window.__dongs = [{id:'d1',name:'충장동',active:true},{id:'d2',name:'학동',active:true},
+                {id:'other',name:'임시 담당구역',active:true}];
+            await window.__mount();
+        }""")
+        area = page.get_by_role('region', name='행정동 구역 지도')
+        expect(area.get_by_role('button')).to_have_count(2)
+        expect(area.get_by_role('button', name='지원2동 구역 선택')).to_have_count(0)
+        area.get_by_role('button', name='충장동 구역 선택').click()
+        expect(area.locator('path.area.active')).to_have_attribute('data-dong', 'd1')
+        area.get_by_role('button', name='학동 구역 선택').press('Enter')
+        expect(page.get_by_label('행정동 범위')).to_have_value('d2')
+        expect(area.get_by_role('button', name='학동 구역 선택')).to_have_attribute('aria-pressed', 'true')
+        expect(area.locator('path.area.active')).to_have_attribute('data-dong', 'd2')
+        page.get_by_label('행정동 범위').select_option('other')
+        expect(area).to_contain_text('경계 자료가 없습니다')
+        ok(True, '담당 동 경계만 표시 · 키보드 선택과 강조 · 사용자 정의 동의 빈 상태')
+    finally:
+        ctx.close()
+
+
 def location_is_new(page):
     return page.url.endswith('/new')
 
@@ -583,6 +607,7 @@ def main():
         try:
             selected = os.environ.get('DG_DONG_UI_CASE')
             cases = {'cancel': cancel_reason_regressions, 'price': stored_price_regressions, 'duplicate': duplicate_scope_regressions, 'auth': reauthentication_regressions, 'race': pending_save_draft_regression, 'address': address_dong_regressions, 'collection_time': collection_time_regressions}
+            cases['boundaries'] = boundary_regressions
             if selected:
                 cases[selected](browser, url)
             else:
