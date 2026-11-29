@@ -17,6 +17,7 @@ from dgpc.core import (
 )
 from dgpc.derive import FINAL, derive, payment_status, prefetch
 from dgpc.fees import FEE_ROWS, FEE_TABLE, fee_rows, fee_state
+from dgpc.routing import haversine_km
 
 CHANNELS = ("전화", "방문", "온라인", "단체(공동주택)", "현장", "기타")  # 접수 경로 (현장 = 수거 중 휴대폰으로 받은 접수)
 # 사유 코드 (코드 + 직접 입력 글). 기타(OTHER)는 글이 꼭 있어야 한다.
@@ -501,6 +502,33 @@ def search_requests(con, f: dict | None = None, scope_ids: set[str] | None = Non
 def list_requests(con, q: str = "", date: str = "", status: str = "") -> list[dict]:
     """조건에 맞는 접수(최대 500건, 노선 계산 등 내부용). 화면 목록은 search_requests(쪽 나눔·전체 건수)를 쓴다."""
     return search_requests(con, {"q": q, "date": date, "status": status, "size": 500}, with_counts=False)["rows"]
+
+
+def nearby_requests(con, rid: str, scope_sql: str = "1=1", scope_args=()) -> dict:
+    """저장된 배출 지점 근처 미완료 접수. 범위 조건은 서버의 권한 검사에서만 전달한다."""
+    center = one(con, f"SELECT lat,lon,pii_purged_at FROM request WHERE id=? AND ({scope_sql})", [rid, *scope_args])
+    if not center:
+        raise UserError("조회할 접수를 찾을 수 없습니다.")
+    radius_m, limit = geo.NEARBY_RADIUS_M, geo.NEARBY_LIMIT
+    result = {"has_location": False, "radius_m": radius_m, "limit": limit, "total": 0, "rows": []}
+    if center["pii_purged_at"] or not geo.valid_point(center["lat"], center["lon"]):
+        return result
+    origin = (float(center["lat"]), float(center["lon"]))
+    # 위도 1도는 약 111km. 먼저 넉넉한 위도 띠로 거른 뒤 실제 구면 거리로 반경을 검사한다.
+    lat_delta = radius_m / 110_000
+    candidates = rows(con, f"""SELECT id,receipt_no,address,planned_date,status,lat,lon FROM request
+        WHERE ({scope_sql}) AND id<>? AND pii_purged_at IS NULL AND status NOT IN ('DONE','CANCELLED')
+        AND lat BETWEEN ? AND ? AND lon BETWEEN -180 AND 180""",
+                      [*scope_args, rid, origin[0] - lat_delta, origin[0] + lat_delta])
+    found = []
+    for row in candidates:
+        distance = haversine_km(origin, (row.pop("lat"), row.pop("lon"))) * 1000
+        if distance <= radius_m:
+            found.append((distance, row))
+    found.sort(key=lambda entry: (entry[0], entry[1]["receipt_no"], entry[1]["id"]))
+    result.update(has_location=True, total=len(found),
+                  rows=[{**row, "distance_m": round(distance)} for distance, row in found[:limit]])
+    return result
 
 
 def get_request(con, rid: str) -> dict:

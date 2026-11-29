@@ -129,6 +129,45 @@ class DongWorkHTTPTest(SessionHTTPTestCase):
         self.assertEqual(self.get(f"dong-work?date={self.day}&dong=-", single)[0], 403)
         self.assertEqual(self.get(f"dong-work/requests?date={self.day}&dong=-", self.admin_cookie)[1]["total"], 1)
 
+    def test_nearby_open_requests_order_limit_and_location(self):
+        path = f"requests/{self.ra}/nearby"
+        with SV.LOCK:
+            self.con.execute("UPDATE request SET lat=NULL,lon=NULL")
+        status, result = self.get(path)
+        self.assertEqual(status, 200, result)
+        self.assertEqual((result["has_location"], result["rows"]), (False, []))
+        with SV.LOCK:
+            self.con.execute("UPDATE request SET lat=35.15,lon=126.92 WHERE id=?", (self.ra,))
+            ids = [S.create_request(self.con, self.payload(self.a, lat=35.15 + n * .0001, lon=126.92))["id"]
+                   for n in range(12)]
+            for status in ("DONE", "CANCELLED"):
+                rid = S.create_request(self.con, self.payload(self.a, lat=35.15, lon=126.92))["id"]
+                self.con.execute("UPDATE request SET status=? WHERE id=?", (status, rid))
+            self.con.execute("UPDATE request SET lat=35.16,lon=126.92 WHERE id=?", (self.rb,))
+            self.con.execute("UPDATE request SET lat=35.15,lon=126.92,pii_purged_at='2026-01-01' WHERE id=?", (self.rc,))
+        status, result = self.get(path)
+        self.assertEqual(status, 200, result)
+        self.assertEqual((result["total"], result["radius_m"]), (12, 500))
+        self.assertEqual([r["id"] for r in result["rows"]], ids[:10])
+        self.assertEqual(result["rows"][0]["distance_m"], 0)
+        self.assertEqual(set(result["rows"][0]), {"id", "distance_m", "receipt_no", "address", "status", "planned_date"})
+
+    def test_nearby_scopes_both_origin_and_candidates(self):
+        _, dong = self.account()
+        uid, field = self.account("nearby_field", role="FIELD")
+        with SV.LOCK:
+            self.con.execute("UPDATE request SET lat=35.15,lon=126.92")
+            same_dong = S.create_request(self.con, self.payload(self.a, lat=35.15, lon=126.92))["id"]
+            self.con.execute("UPDATE app_user SET crew_id=? WHERE id=?", (self.crew, uid))
+            S.confirm_plan(self.con, self.day, {self.crew: [{"request_id": self.ra}, {"request_id": self.rb}]})
+        for prefix, cookie, allowed in (("dong-work/", dong, {same_dong}), ("", field, {self.rb})):
+            status, result = self.get(f"{prefix}requests/{self.ra}/nearby", cookie)
+            self.assertEqual(status, 200, result)
+            self.assertEqual({r["id"] for r in result["rows"]}, allowed)
+            self.assertEqual(result["total"], len(allowed))
+            self.assertNotEqual(self.get(f"{prefix}requests/{self.rc}/nearby", cookie)[0], 200)
+        self.assertEqual(self.get(f"requests/{self.ra}/nearby", dong)[0], 403)
+
     def test_empty_scope_fail_closed_and_active_empty_assignment_rejected(self):
         uid, cookie = self.account()
         self.assertEqual(self.change_dongs(uid, [])[0], 400)

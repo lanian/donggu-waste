@@ -1,6 +1,7 @@
-import { GuestScan, guestUpdate } from '../guest-list.js';
+import { GuestScan, guestUpdate, isGuestWork } from '../guest-list.js';
 import * as S from '../store.js';
 import { guestWorkControls } from './guest-work.js';
+import { nearbyPanel, sameDisposalAddress } from '../widgets.js';
 import { backBtn, btn, go, h, msgBox, onLock, render, say, sheet, st, startCamera, stopCamera, toast, todayKST } from '../core.js';
 
 const STORE = 'guestList';
@@ -130,17 +131,32 @@ export async function screenGuestList() {
   function showList() {
     scan.clear(); decoded = null;
     const message = msgBox();
-    const work = saved?.schema === 'dg.guest-work/1';
+    const work = isGuestWork(saved);
     const controls = guestWorkControls({list:saved,groups,update:updateWork,body,active:shown,finish:showList,confirm});
+    const bySeq = new Map((saved?.stops || []).map(stop => [stop.seq, stop]));
+    const group = work && groups.find(g => g.ticket === saved.ticket);
+    const recorded = new Set((group?.entries || []).filter(entry => entry.kind === 'collection').map(entry => entry.seq));
+    function neighbours(stop) {
+      const pairs = saved.nearby?.[stop.seq];
+      const distances = Array.isArray(pairs);
+      const rows = distances ? pairs.filter(([seq]) => bySeq.has(seq) && !recorded.has(seq))
+          .map(([seq, metres]) => ({stop: bySeq.get(seq), metres}))
+          .sort((a, b) => a.metres - b.metres || a.stop.seq - b.stop.seq) :
+        saved.stops.filter(other => other.seq !== stop.seq && !recorded.has(other.seq) && sameDisposalAddress(stop, other))
+          .map(other => ({stop: other}));
+      return {rows: rows.slice(0, 10), distances, fromQr: true, address: stop.address, readOnly: !work || !!group?.closed,
+        missing: distances && saved.stops.some(other => !recorded.has(other.seq) && !Object.hasOwn(saved.nearby, other.seq))};
+    }
     body.replaceChildren(...(saved ? [
       h('h2', {}, titleOf(saved)),
       h('p', { class: 'small' }, (work ? '현장 업무 · ' : '조회 전용 · ') + saved.assign_ver + '차 배차 · 방문 ' + saved.stops.length + '곳'),
       controls.actions,
       saved.stops.length ? h('ol', { class: 'stops', 'aria-label': '방문 순서' }, ...saved.stops.map((stop) =>
         h('li', { class: 'card', value: stop.seq },
-          h('h3', {}, stop.seq + '번 · ' + (stop.address || stop.dong || '주소 미입력')),
+          h('h3', {id: 'guest-visit-' + stop.seq, tabindex: '-1'}, stop.seq + '번 · ' + (stop.address || stop.dong || '주소 미입력')),
           stop.dong && stop.address ? h('p', { class: 'small' }, stop.dong) : null,
           ...stop.items.map((item) => h('p', {}, [item.name, item.spec, item.qty + item.unit].filter(Boolean).join(' · '))),
+          nearbyPanel(() => neighbours(stop), seq => view.querySelector('#guest-visit-' + seq)?.focus()),
           controls.stopAction(stop)))) :
         h('p', {}, '이번 배차에는 방문할 수거지가 없습니다.'),
     ].filter(Boolean) : [h('p', {}, '받은 배차 목록이 없습니다. PC의 목록 전송 화면에서 배차 QR을 여세요.')]),
@@ -203,7 +219,7 @@ export async function screenGuestList() {
         if (!active()) return;
         const choice = guestUpdate(current, decoded, todayKST());
         if (paper) {
-          const kind = decoded.schema === 'dg.guest-work/1' ? '현장 업무' : '조회 전용';
+          const kind = isGuestWork(decoded) ? '현장 업무' : '조회 전용';
           const details = titleOf(decoded) + ' · 수거 ' + decoded.stops.length + '곳 · ' + decoded.assign_ver + '차 배차 · ' + kind;
           const change = choice === 'replace' ? ' 기존 ' + titleOf(current) + ' 목록을 교체합니다. 입력한 현장 기록은 보관됩니다.' : '';
           if (!await confirm('이 배차표를 받을까요?', details + change, '이 목록 받기', 'primary')) {

@@ -471,8 +471,25 @@ def back_and_tabs(browser, url):
         # 탭으로 연 결과 보내기
         page.locator(".tabbar .t-send").click()
         expect(page).to_have_url(re.compile(r"#/export$"))
+        expect(page.get_by_role("heading", name="결과 보내기", exact=True)).to_be_visible()
+        expect(send).to_have_attribute("aria-current", "page")
+        bar = page.get_by_role("navigation", name="주 메뉴", exact=True)
+        for width, height in [(360, 640), (640, 360)]:
+            page.set_viewport_size({"width": width, "height": height})
+            actions = page.get_by_role("navigation", name="주 동작", exact=True).bounding_box()
+            menu = bar.bounding_box()
+            assert actions and menu and actions["y"] + actions["height"] <= menu["y"] + 1
+            assert menu["y"] + menu["height"] <= height + 1
+        page.set_viewport_size({"width": 360, "height": 780})
         page.get_by_role("button", name="← 목록", exact=True).click()
         expect(page).to_have_url(re.compile(r"#/home$"))
+        seed(page, {"mode": "PC"}, registered=False)
+        send.click()
+        expect(page.get_by_role("button", name="배차와 현장 기록", exact=True)).to_be_visible()
+        expect(send).to_have_attribute("aria-current", "page")
+        bar.get_by_role("link", name="설정", exact=True).click()
+        expect(page.locator(".tabbar .t-set")).to_have_attribute("aria-current", "page")
+        seed_pc(page)
         # 설정에서 연 화면은 ← 설정
         for open_name, hash_ in (("현장 처리 순서", "#/help"), ("현장 점검", None), ("안전용 암호화 백업", "#/backup")):
             route(page, "#/settings")

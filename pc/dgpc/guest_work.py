@@ -86,7 +86,7 @@ def _work_fields(con, daylist, batch, issue_no):
 def issue(con, body):
     if not isinstance(body, dict):
         raise core.UserError("배차 목록을 선택해 주세요.")
-    return guest_list.issue(con, body.get("batch_id"), work_fields=_work_fields)
+    return guest_list.issue(con, body.get("batch_id"), work_fields=_work_fields, include_nearby=body.get("include_nearby"))
 
 
 def _open_file(con, file):

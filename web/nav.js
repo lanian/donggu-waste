@@ -27,6 +27,13 @@ const coord = (v) => {
 const ok = (lat, lon) => Number.isFinite(Number(lat)) && Number.isFinite(Number(lon)) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180 && !(Number(lat) === 0 && Number(lon) === 0);
 export const hasCoord = (p) => !!p && p.lat != null && p.lon != null && ok(p.lat, p.lon);
 
+export function straightMetres(a, b) {
+  const rad = Math.PI / 180;
+  const h = Math.sin((b.lat - a.lat) * rad / 2) ** 2 +
+    Math.cos(a.lat * rad) * Math.cos(b.lat * rad) * Math.sin((b.lon - a.lon) * rad / 2) ** 2;
+  return 12742000 * Math.asin(Math.sqrt(Math.min(1, h)));
+}
+
 /** 기본 지도 앱: Android는 geo: (표시 이름은 q의 괄호), iOS는 Apple 지도 maps:// (자동차 길안내). */
 export function geoUrl(lat, lon, label, ios = false) {
   const y = coord(lat), x = coord(lon);

@@ -16,6 +16,56 @@ from test_review_ui import ROOT, mobile_server, pc_server
 from test_workflow_mobile import open_mobile, seed
 
 
+def check_field_fees(browser, sheet, app, mobile_url, fee):
+    block = sheet.get_by_role('region', name='현장 추가품목 계산', exact=True)
+    expect(block).to_be_visible()
+    expect(block.get_by_role('columnheader')).to_have_text([
+        '방문번호', '추가 품목', '규격', '수량', '단가(원)', '금액(원)', '방문별 합계(원)'])
+    assert block.locator('tbody tr').count() >= 3
+    sheet.emulate_media(media='print')
+    image = block.get_by_role('img', name='현장 추가품목 계산기 QR', exact=True)
+    expect(image).to_be_visible()
+    contents = app.evaluate("""async src => {
+        const im = new Image(); im.src = src; await im.decode();
+        const canvas = document.createElement('canvas'); canvas.width = im.width; canvas.height = im.height;
+        const ctx = canvas.getContext('2d'); ctx.drawImage(im, 0, 0);
+        return jsQR(ctx.getImageData(0, 0, im.width, im.height).data, im.width, im.height).data;
+    }""", image.get_attribute('src'))
+    public = urlsplit(contents)
+    version = json.loads((ROOT / 'data/fee_table.json').read_text(encoding='utf-8'))['version_id']
+    assert contents == 'https://lanian.github.io/donggu-waste/paper-fees.html#' + version
+    assert block.get_by_role('link').get_attribute('href') == contents
+    pdf = sheet.pdf(prefer_css_page_size=True)
+    assert pdf.startswith(b'%PDF')
+    if target := os.environ.get('DG_TEST_DIR'):
+        Path(target).mkdir(parents=True, exist_ok=True)
+        (Path(target) / 'dispatch-field-fees.pdf').write_bytes(pdf)
+    sheet.emulate_media(media='screen')
+    personal = browser.new_context(viewport={'width': 360, 'height': 640})
+    try:
+        page = personal.new_page()
+        page.goto(mobile_url + 'paper-fees.html#' + public.fragment)
+        expect(page.get_by_role('heading', name='현장 추가품목 계산')).to_be_visible()
+        page.get_by_label('수수료 계산 검색').fill(fee['name'])
+        page.get_by_label('담을 수량', exact=True).fill('3')
+        page.get_by_role('button', name=f'계산에 추가: {fee["name"]} {fee["spec"]}', exact=True).click()
+        expect(page.get_by_label('계산 합계')).to_have_text(f'{fee["price"] * 3:,}원')
+        assert not page.evaluate('indexedDB.databases().then(d => d.length)')
+        assert page.evaluate("""() => !!navigator.serviceWorker.controller || Promise.race([
+            new Promise(resolve => navigator.serviceWorker.addEventListener('controllerchange', () => resolve(true), {once:true})),
+            new Promise(resolve => setTimeout(() => resolve(false), 15000))
+        ])""")
+        personal.set_offline(True)
+        page.reload()
+        expect(page.get_by_label('수수료 계산 검색')).to_be_visible()
+        page.goto(mobile_url + 'paper-fees.html#' + version + '-r1')
+        expect(page.get_by_role('alert')).to_contain_text('요금표가 다릅니다')
+        expect(page.get_by_label('수수료 계산 검색')).to_have_count(0)
+    finally:
+        personal.close()
+    return contents
+
+
 def main(exe=None):
     if exe:
         from test_reports_labels_bundle import frozen_server
@@ -91,6 +141,7 @@ def main(exe=None):
             sheet.reload()
             expect(sheet.locator('.visit-qr-cell')).to_have_count(2)
             protected_html = sheet.content()
+            calculator_url = check_field_fees(browser, sheet, app, mobile_url, fee)
             expected_item = f'{fee["name"]} {fee["spec"]} 2{fee["unit_label"]} (재방문 남은 수량)'
             expect(sheet.locator('tbody tr').first).to_contain_text(expected_item)
             expect(sheet.locator('tbody tr').first).to_contain_text(f'1{fee["unit_label"]} (재방문 남은 수량) · 현장 추가')
@@ -166,8 +217,9 @@ def main(exe=None):
             expect(route).to_contain_text('직선')
             expect(route.locator('.print-map-base .print-map-street-name').first).to_be_visible()
             expect(route.locator('.print-route-credit')).to_contain_text('OpenStreetMap contributors')
-            expect(sheet.locator('tbody')).to_contain_text(requests[0]['name'])
-            expect(sheet.locator('tbody')).to_contain_text(requests[0]['address'])
+            expect(sheet.locator('table.dispatch-stops tbody')).to_contain_text(requests[0]['name'])
+            expect(sheet.locator('table.dispatch-stops tbody')).to_contain_text(requests[0]['address'])
+            expect(sheet.get_by_role('region', name='현장 추가품목 계산').get_by_role('link')).to_have_attribute('href', calculator_url)
             expect(sheet.locator('tbody tr.u')).to_contain_text('최종 하차 후 차고지 복귀')
             expect(sheet.get_by_role('columnheader', name='이번 방문 수수료 (감면 전)')).to_be_visible()
             expect(sheet.locator('tbody tr').first).to_contain_text(expected_item)
@@ -273,7 +325,7 @@ def main(exe=None):
             detached = api(pc, pc_url, 'assign/edit', {'date': day, 'review_basis': review['review_basis']})['batches'][0]
             assert detached['count'] == 0
             sheet.goto(pc_url + 'print/batch/' + detached['batch_id'][:8])
-            expect(sheet.locator('tbody')).to_contain_text('최종 하차 후 차고지 복귀')
+            expect(sheet.locator('table.dispatch-stops tbody')).to_contain_text('최종 하차 후 차고지 복귀')
             expect(sheet.locator('.print-route')).to_have_count(0)
             unload_images = [img.get_attribute('src') for img in sheet.get_by_role('img', name='최종 하차 QR', exact=False).all()]
             assert unload_images and not sheet.locator('.visit-qr-cell').count()

@@ -62,6 +62,16 @@ test('허용 필드, 실제 날짜와 수량, 방문 순서를 검사하며 빈 
   ]) assert.throws(() => validateGuestList(bad), /형식/);
 });
 
+test('주변 수거지 QR은 같은 배차의 방문번호와 500m 이내 거리만 받는다', () => {
+  const other = { ...stop, seq: stop.seq + 1 };
+  const upgraded = { ...list, schema: 'dg.guest-list/2', stops: [stop, other], nearby: { [stop.seq]: [[other.seq, 0]], [other.seq]: [[stop.seq, 0]] } };
+  assert.deepEqual(validateGuestList(upgraded), upgraded);
+  for (const row of [[[999, 3]], [[stop.seq, 0]], [[other.seq, 501]], [[other.seq, -1]], [[other.seq, 1, 2]], [[other.seq, 1], [other.seq, 1]]]) {
+    assert.throws(() => validateGuestList({ ...upgraded, nearby: { ...upgraded.nearby, [stop.seq]: row } }), /형식/);
+  }
+  assert.throws(() => validateGuestList({ ...upgraded, schema: 'dg.guest-list/1' }), /형식/);
+});
+
 test('날짜 만료, 같은 배정의 재발급 역순, 다른 팀과 날짜 교체', () => {
   const today = list.work_date;
   assert.equal(guestUpdate(null, list, today), 'save');

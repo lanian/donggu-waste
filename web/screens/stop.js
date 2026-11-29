@@ -12,8 +12,8 @@ import { needsFeeNotice } from '../fees.js';
 import { won } from '../fees.js';
 import { finalUnloadState } from '../final-unload.js';
 import { addEvent, ask, backBtn, backName, btn, camInput, cancelAsked, changeReqs, commit, dial, digits, dongOf, errMsg, fieldEditable, findStop, flushSteps, fmtPhone, go, h, handoff, isSolo, msgBox, nextSeq, onLock, openExternal, pcStops, pcWorkDate, pendingPhotos, photoUrls, quantityInput, reduceMotion, render, ro, saveFailed, saving, say, sheet, smsTemplates, st, stepper, toast, todayKST, ui } from '../core.js';
-import { NO_LOC, navBtn } from '../widgets.js';
-import { loadChip, nextToVisit, stateBadge, stopState } from './stoplist.js';
+import { NO_LOC, navBtn, nearbyPanel, sameDisposalAddress } from '../widgets.js';
+import { loadChip, needsResult, nextToVisit, stateBadge, stopState } from './stoplist.js';
 import { intermediateUnload } from './unload.js';
 
 const hhmm = (iso) => new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Seoul', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(iso));
@@ -366,6 +366,29 @@ function loadGuide(items) {
   return h('div', { class: 'load-guide' }, h('p', {}, h('strong', {}, '싣기'), ` 약 ${l.m3}m³ · ${l.kg.toLocaleString()}kg (추정)`),
     l.tags.length ? h('ul', {}, ...l.tags.map((t) => h('li', {}, loadChip(t), ' ', L.TAGS[t].hint))) : null);
 }
+function teamNeighbours(stop, loc) {
+  const distances = NAV.hasCoord(loc), rows = [];
+  let missing = false;
+  const byId = new Map();
+  for (const event of st.events) {
+    if (!byId.has(event.request_id)) byId.set(event.request_id, []);
+    byId.get(event.request_id).push(event);
+  }
+  for (const other of st.daylist.stops) {
+    if (other.request_id === stop.request_id || other.removed || other.pii_purged || other.status === 'CANCELLED') continue;
+    const result = deriveStop(other, byId.get(other.request_id) || []);
+    if (!needsResult(other, result)) continue;
+    if (!distances) {
+      if (sameDisposalAddress(stop, other)) rows.push({stop: other, metres: 0});
+    } else if (NAV.hasCoord(result.loc)) {
+      const metres = NAV.straightMetres(loc, result.loc);
+      if (metres <= 500) rows.push({stop: other, metres});
+    } else missing = true;
+  }
+  rows.sort((a, b) => a.metres - b.metres || a.stop.seq - b.stop.seq);
+  return {rows: rows.slice(0, 10), distances, missing, address: stop.address};
+}
+
 async function screenStop(id) {
   const stop = findStop(id);
   if (!stop) { go('#/home'); return h('main'); }
@@ -419,6 +442,8 @@ async function screenStop(id) {
     purged ? h('p', { class: 'small' }, '결과 반영이 확인되어 이 휴대폰에서 이름·연락처·주소를 지웠습니다. 수거 기록은 남아 있습니다.')
       : h('p', { class: 'phone' }, h('a', { href: 'tel:' + stop.phone, onclick: async (e) => { e.preventDefault(); await dial(stop); } }, fmtPhone(stop.phone))),
     purged ? null : h('p', { class: 'addr' }, stop.address),
+    !purged && !stop.removed && !isSolo() && st.daylist?.stops.includes(stop)
+      ? nearbyPanel(() => teamNeighbours(stop, d.loc)) : null,
     dongOf(stop) ? h('p', { class: 'dong-line' }, h('em', { class: 'chip dong' }, dongOf(stop))) : null,
     stop.spot_note ? h('p', { class: 'spot' }, '배출 위치: ' + stop.spot_note) : null,
     stop.memo ? h('p', { class: 'memo' }, '요청: ' + stop.memo) : null,

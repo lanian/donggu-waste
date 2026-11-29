@@ -1,6 +1,7 @@
 // PC 화면: 오늘 현황(대시보드)·처리할 일 배지
 import { STATUS, afterWork, api, boot, btn, canOpen, chip, go, grid, h, kst, md, pagehead, render, routeEpoch, sortable, workEnd } from '../core.js';
 import { screenRequests } from './requests.js';
+import { showDayOff } from '../date_filters.js';
 import { followupQueue } from './followups.js';
 import { confirmedMapRoutes, routeMap } from './route_map.js?v=confirmed-map';
 import { recoveryCounts, recoveryTags } from './team_recovery.js';
@@ -129,7 +130,13 @@ function workflowCard(sum, batches, unassigned, pd, date) {
 async function screenHome() {
   const s = (screenHome.s ||= { date: boot.today });
   const day = s.date, epoch = routeEpoch;
-  const date = h('input', { type: 'date', value: s.date, onchange: (e) => { s.date = e.target.value; render(); } });
+  const dayOff = h('span', { id: 'home-day-off', class: 'chip warn day-off', role: 'status' });
+  const date = h('input', { type: 'date', value: day, 'aria-describedby': dayOff.id, onchange: () => {
+    if (!date.value) { date.value = s.date; return; }
+    showDayOff(dayOff, null);
+    s.date = date.value;
+    render();
+  } });
   const role0 = boot.me.role, overseer = ['ADMIN', 'LEAD'].includes(role0);
   const notField = role0 !== 'FIELD';
   const read = (path) => api(path, { timeoutMs: 10_000 });
@@ -139,6 +146,7 @@ async function screenHome() {
     ['ADMIN', 'INTAKE'].includes(role0) ? read('requests?' + new URLSearchParams({ quick: 'UNASSIGNED', date_field: 'planned', date_from: s.date, date_to: s.date, size: 1, page: 1 })).then((r) => r.total).catch(() => null) : null]);
   // 결과 미회수: 지난 날짜이거나 근무가 끝난 뒤에만(근무 중에는 아직 수거 중)
   const showNoResult = afterWork(s.date);
+  showDayOff(dayOff, sum.working);
   const bs = sum.by_status || {};
   const done = bs.DONE || 0, open = (bs.RECEIVED || 0) + (bs.ASSIGNED || 0) + (bs.IN_PROGRESS || 0), revisit = (bs.PARTIAL || 0) + (bs.NOT_COLLECTED || 0) + (bs.ON_HOLD || 0);
   const active = sum.total - (bs.CANCELLED || 0);
@@ -213,7 +221,7 @@ async function screenHome() {
       : h('p', { class: 'empty' }, sum.total ? (s.date === boot.today && !showNoResult && sum.no_result.length ? `지금 처리할 일이 없습니다. 결과 미회수는 근무가 끝난 뒤(${workEnd()}) 표시합니다.` : '지금 처리할 일이 없습니다. 결과를 가져오면 미회수·충돌·수납 확인이 여기에 모입니다.') : '이 날짜의 접수가 없습니다. 다른 날짜를 고르거나 접수를 등록하세요.'));
   return h('div', { class: 'dash today-dashboard' }, h('div', { class: 'pagehead dash-heading' },
     h('div', { class: 'dash-heading-copy' }, h('h1', {}, '오늘 현황'), h('p', { class: 'muted small' }, '선택한 날짜의 수거 진행과 처리할 일을 확인하세요.')),
-    h('div', { class: 'row dash-controls' }, btn('빠른 수수료 계산', () => go('#/calculator'), 'primary'), h('label', { class: 'f inline dash-date-control' }, h('span', {}, '기준일'), date), sum.closed ? chip('마감됨', 'ok') : chip('마감 전'))),
+    h('div', { class: 'row dash-controls' }, btn('빠른 수수료 계산', () => go('#/calculator'), 'primary'), h('label', { class: 'f inline dash-date-control' }, h('span', {}, '기준일'), date), dayOff, sum.closed ? chip('마감됨', 'ok') : chip('마감 전'))),
     workflowCard(sum, batches, unassigned, pd, s.date),
     h('div', { class: 'kpis dash-kpis' },
       kpi('수거 예정', active, (bs.CANCELLED ? `취소 ${bs.CANCELLED}건 제외` : '선택일 기준'), '', '#/requests', '건'),

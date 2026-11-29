@@ -1,7 +1,7 @@
 import { btn, h, handoff, msgBox, say, stepFlush, toast } from '../core.js';
 import { collectEntry, createWorkFile, intakeEntry, outcome, unloadEntry, workFileRanges } from '../guest-work.js';
 
-const workList = list => list?.schema === 'dg.guest-work/1';
+import { isGuestWork as workList } from '../guest-list.js';
 const newItem = (addition) => addition ? {name:'', qty:'1', collected:'1'} : {name:'', qty:'1'};
 
 // 한 폼으로 수거·접수·하차를 기록한다. 입력 도중 잠긴 경우에도 같은 초안 ID로 다시 연다.

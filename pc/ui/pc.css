@@ -310,6 +310,7 @@ dl.kv dd { margin: 0; font-weight: 600; padding: 6px 12px; border-right: 1px sol
 .chip { display: inline-block; font-size: 0.8571rem; font-weight: 600; line-height: 1.5; padding: 0 6px; border-radius: var(--r-s); border: 1px solid var(--chip-line); background: var(--neutral-bg); color: var(--chip-ink); margin: 1px 3px 1px 0; white-space: nowrap; }
 .chip.ok { background: var(--green-tint); border-color: var(--ok-line); color: var(--ok-fg); }
 .chip.warn { background: var(--sticker); border-color: #c99c00; color: var(--sticker-ink); }
+.chip.day-off { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 .chip.bad { background: var(--red-tint); border-color: var(--bad-line); color: var(--bad); }
 .chip.info { background: var(--info-bg); border-color: var(--info-line); color: var(--info); }
 .chip.neutral { background: var(--neutral-bg); border-color: var(--chip-line); color: var(--muted); }
@@ -1401,6 +1402,7 @@ table.conflicts tr.grp .row { gap: 6px; align-items: center; }
 .dw-detail { max-width: 1100px; }
 .dw-detail > .dw-form { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 20px; }
 .dw-detail-actions { position: sticky; bottom: 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 14px 0; border-top: 1px solid var(--line-2); background: var(--card); }
+.dw-form:has(.collection-entry) > .dw-detail-actions { position: static; }
 .collection-workspace { width: 100%; margin: 12px 0; }
 .collection-entry { margin-top: 12px; padding: 16px; border: 1px solid var(--line); border-left: 4px solid var(--link); border-radius: 6px; background: var(--surface-2); }
 .collection-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }

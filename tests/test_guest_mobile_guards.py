@@ -5,6 +5,7 @@
 import base64
 import json
 import os
+import re
 import sys
 import uuid
 import zlib
@@ -33,6 +34,83 @@ def guest_qr(payload):
 def scan(page, payload):
     page.evaluate("frames => { window.guestFrames = frames; }", guest_qr(payload))
     page.get_by_role("button", name="배차 QR 읽기", exact=True).click()
+
+
+def nearby_lists(page, today):
+    stops = [stop(i, today, lat=35.15 + i / 10000, lon=126.92) for i in range(1, 20)]
+    stops[2]['status'] = 'DONE'
+    stops[3]['removed'] = True
+    stops[4]['status'] = 'CANCELLED'
+    stops[5]['pii_purged'] = True
+    stops[6]['lat'] += .1
+    stops[7]['lon'] = None
+    events = [event(18, 'LOCATION_FIX', lat=stops[0]['lat'], lon=126.92),
+              event(10, 'ATTEMPT', outcome='NOT_COLLECTED'),
+              event(10, 'ITEM_RESULT', line_id='line-10', qty_confirmed=2, qty_collected=1)]
+    seed(page, {'daylist': daylist(today, stops), 'events': events,
+                'fieldStops': [stop(99, today, lat=35.1501, lon=126.92)]})
+    route(page, '#/stop/workflow-1')
+    nearby = page.locator('details').filter(has=page.get_by_text('주변 신청', exact=True))
+    memo = page.get_by_role('textbox', name='현장 메모', exact=True)
+    memo.fill('거리 확인 중 작성한 메모')
+    page.context.set_offline(True)
+    nearby.locator('summary').click()
+    rows = nearby.get_by_role('listitem')
+    expect(rows).to_have_count(10)
+    expect(rows.nth(0)).to_contain_text('18번')
+    expect(rows.nth(0)).to_contain_text('0m')
+    expect(rows.nth(1)).to_contain_text('2번')
+    expect(rows.nth(2)).to_contain_text('9번')
+    expect(rows.nth(3)).to_contain_text('10번')
+    expect(nearby).not_to_contain_text('99번')
+    expect(nearby).to_contain_text('좌표 없는')
+    expect(memo).to_have_value('거리 확인 중 작성한 메모')
+    route(page, '#/stop/workflow-8')
+    nearby.locator('summary').click()
+    expect(nearby).to_contain_text('같은 배출 주소')
+    expect(nearby.get_by_role('listitem')).to_have_count(0)
+    guest = {'schema': 'dg.guest-work/1', 'work_date': today, 'crew': '가상팀', 'crew_id': 'crew',
+             'assign_ver': 1, 'issue_no': 1, 'ticket': 'ticket', 'return_key': 'A' * 43,
+             'stops': [{'seq': i, 'address': a, 'dong': '가상동', 'items': []}
+                       for i, a in enumerate(['시험로 1', '시험로  1', '시험로 2', '시험로 1'], 1)]}
+    seed(page, {}, registered=False)
+    page.evaluate("""async list => {const S=await import('./store.js');await S.putSecure('guestList',list);
+      await S.putSecure('guestWorkJournal',[{ticket:list.ticket,crew:list.crew,work_date:list.work_date,
+        exported:0,revision:1,entries:[{id:'result4',kind:'collection',seq:4,qty:[1],confirmed:[1],additions:[]}]}]);}""", guest)
+    route(page, '#/guest-list')
+    first = page.get_by_role('list', name='방문 순서').locator(':scope > li').first
+    first.locator('summary').click()
+    matches = first.locator('details')
+    expect(matches).to_contain_text('같은 배출 주소')
+    expect(matches.get_by_role('listitem')).to_have_count(1)
+    matches.get_by_role('button', name=re.compile('2번')).click()
+    expect(page.get_by_role('heading', name='2번 · 시험로 1')).to_be_focused()
+    guest['schema'] = 'dg.guest-list/1'
+    del guest['ticket'], guest['return_key']
+    page.evaluate("async list => (await import('./store.js')).putSecure('guestList',list)", guest)
+    route(page, '#/guest-list')
+    first.locator('summary').click()
+    expect(matches).to_contain_text('처리 여부')
+    expect(matches.get_by_role('listitem')).to_have_count(2)
+    version2 = {**guest, 'schema': 'dg.guest-list/2', 'issue_no': 2,
+                'nearby': {'1': [[2, 18], [3, 67]], '2': [[1, 18]], '3': [[1, 67]]}}
+    page.evaluate("async list => (await import('./store.js')).putSecure('guestList',(await import('./guest-list.js')).validateGuestList(list))", version2)
+    route(page, '#/guest-list')
+    first.locator('summary').click()
+    expect(matches).to_contain_text('직선 500m')
+    expect(matches).to_contain_text('QR 발급 때 가까운 10곳 중')
+    expect(matches.get_by_role('listitem').nth(0)).to_contain_text('18m')
+    expect(matches.get_by_role('listitem').nth(1)).to_contain_text('67m')
+    expect(matches).to_contain_text('처리 여부')
+    work2 = {**version2, 'schema': 'dg.guest-work/2', 'return_key': 'A' * 43, 'ticket': 'ticket',
+             'nearby': {'1': [[4, 2], [3, 67]], '3': [[1, 67]], '4': [[1, 2]]}}
+    page.evaluate("async list => (await import('./store.js')).putSecure('guestList',(await import('./guest-list.js')).validateGuestList(list))", work2)
+    route(page, '#/guest-list')
+    first.locator('summary').click()
+    expect(matches.get_by_role('listitem')).to_have_count(1)
+    expect(matches.get_by_role('listitem')).to_contain_text('3번')
+    expect(matches).not_to_contain_text('처리 여부')
+    page.context.set_offline(False)
 
 
 def main():
@@ -114,7 +192,8 @@ def main():
             expect(page.get_by_text("이번 배차에는 방문할 수거지가 없습니다.")).to_be_visible()
             assert page.evaluate(guest) == final
             assert page.evaluate(normal) == original
-            print("저장 재시도, 교체 취소, 구본 거절, 새 열쇠로 다시 읽기, 빈 배차, 일반 업무 상태 보존 통과")
+            nearby_lists(page, today)
+            print("저장 재시도, 교체 취소, 구본 거절, 새 열쇠로 다시 읽기, 빈 배차, 일반 업무 상태 보존 및 주변 신청 조회 통과")
         finally:
             ctx.close()
             browser.close()

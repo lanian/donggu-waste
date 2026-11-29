@@ -6,6 +6,43 @@ import { searchFees } from './fees.js';
 import { won } from './fees.js';
 import { addEvent, btn, camera, commit, go, h, isIOS, launchApp, lineFromRow, quantityValue, render, sheet, st, toast, ui } from './core.js';
 
+export function sameDisposalAddress(a, b) {
+  const clean = (s) => (s || '').normalize('NFC').trim().replace(/\s+/g, ' ');
+  const address = clean(a.address);
+  return !!address && address === clean(b.address) && (!a.dong || !b.dong || clean(a.dong) === clean(b.dong));
+}
+
+// 접수를 열거나 수거 기록을 작성하던 화면에서 그대로 펼쳐 본다.
+export function nearbyPanel(read, focusVisit) {
+  const body = h('div');
+  const panel = h('details', {}, h('summary', {}, '주변 신청'), body);
+  panel.addEventListener('toggle', () => {
+    if (!panel.open || !panel.isConnected) return;
+    const {rows, distances, fromQr, missing, readOnly, address} = read();
+    const scope = readOnly ? '받은 팀 목록 · 처리 여부는 확인할 수 없습니다.' : '받은 팀 목록 중 수거 결과를 기록하거나 재확인할 곳입니다.';
+    if (!distances && !address?.trim()) {
+      body.replaceChildren(h('p', {class:'small'}, '이 수거지의 위치와 배출 주소가 없어 주변 신청을 확인할 수 없습니다.'));
+      return;
+    }
+    let method = '이 수거지의 거리 정보가 없어 같은 배출 주소에 접수된 건을 최대 10곳 표시합니다.';
+    if (distances) method = fromQr ? '직선 500m 이내 · QR 발급 때 가까운 10곳 중 표시합니다.' :
+      '이 수거지에서 직선 500m 이내 · 가까운 순 최대 10곳';
+    body.replaceChildren(h('p', {class:'small'}, scope), h('p', {class:'small'}, method));
+    if (rows.length) {
+      body.append(h('ul', {class:'list'}, ...rows.map(({stop, metres}) => {
+        const label = stop.seq + '번 · ' + (stop.address || stop.dong || '주소 미입력');
+        return h('li', {}, focusVisit ? btn(label, () => focusVisit(stop.seq), 'ghost') : h('strong', {}, label),
+          distances ? ' · ' + Math.round(metres) + 'm' : '');
+      })));
+    } else {
+      const empty = fromQr ? '받은 주변 후보 중 표시할 곳이 없습니다.' : '반경 안에 표시할 다른 신청이 없습니다.';
+      body.append(h('p', {}, distances ? empty : '같은 배출 주소의 다른 신청이 없습니다.'));
+    }
+    if (missing) body.append(h('p', {class:'small'}, '좌표 없는 수거지는 거리순 목록에서 제외합니다.'));
+  });
+  return panel;
+}
+
 // [길안내]: 설정에서 고른 지도 앱(기본 카카오맵)을 목적지 좌표로 연다. 넘기는 것은 좌표와 "N번 수거지"(반입지는 "반입지")뿐 —
 // 이름·연락처·주소·접수번호는 넘기지 않는다(nav.js). 앱이 없으면(1.5초 안에 다른 앱으로 넘어가지 않으면) 웹 지도 또는 기본 지도 앱으로.
 const NO_LOC = '위치 없음 — 위치 지정 필요';

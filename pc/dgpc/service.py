@@ -55,7 +55,7 @@ from dgpc.addresses import (
 from dgpc.intake import (
     CHANNELS, CANCEL_CODES, POSTPONE_CODES, CONTACT_KINDS, build_items, validate, _resolve_dong, find_duplicates, _insert_request,
     create_request, _insert_item, _snapshot, locked_lines, update_request, _reason, _cancel, cancel_request, SORTABLE, QUICK, _NOT_FINAL,
-    _quick_sql, _enrich, _request_sql, search_requests, list_requests, get_request, list_contacts, add_contact, _ids, _reschedule,
+    _quick_sql, _enrich, _request_sql, search_requests, list_requests, nearby_requests, get_request, list_contacts, add_contact, _ids, _reschedule,
     reschedule_requests, cancel_requests, set_requests_dong, IMPORT_COLS, import_template, _match_fee, parse_import, import_requests,
     link_similar, unlink_similar, notice_text,
 )

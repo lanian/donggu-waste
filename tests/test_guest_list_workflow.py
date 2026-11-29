@@ -130,6 +130,11 @@ def main():
             expect(phone.locator("video")).to_have_js_property("paused", False)
 
             day, crew, req, fee, address = assign_visit(pc, office)
+            neighbor_address = "가상구 시험로 125"
+            neighbor = api(pc, office, "requests", {"name": "가상 주변 신청인", "address": neighbor_address,
+                "phone": "01000001234", "planned_date": day, "lat": 35.147, "lon": 126.922,
+                "items": [{"fee_rate_id": fee["id"], "qty": 1}]})
+            api(pc, office, "assign", {"date": day, "plan": {crew: [{"request_id": req["id"]}, {"request_id": neighbor["id"]}]}})
             desk = pc.new_page()
             desk.goto(office + "#/send?date=" + day)
             desk.get_by_role("button", name="미등록폰 조회용 QR", exact=True).click()
@@ -152,6 +157,10 @@ def main():
             phone_ctx.set_offline(True)
             send_camera_image(phone, qr.screenshot())
             expect(phone.get_by_text(address, exact=False).first).to_be_visible(timeout=20000)
+            nearby = phone.locator('li.card').filter(has=phone.get_by_role('heading', name='1번 · ' + address)).locator('details')
+            nearby.locator('summary').click()
+            expect(nearby).to_contain_text('111m')
+            expect(nearby).to_contain_text(neighbor_address)
             phone.goto(pwa + "#/home")
             phone.get_by_role("button", name="받은 배차 목록 열기", exact=True).click()
             expect(phone.get_by_text(address, exact=False).first).to_be_visible()

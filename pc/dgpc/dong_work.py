@@ -150,7 +150,7 @@ def overview(con, user: dict, date=None, selected="all") -> dict:
         out.append({"id": "-", "name": "동 미지정", **{k: int(values.get(k) or 0) for k in METRICS}})
     # 전체 범위의 오래된 미등록 동 자료도 총계에는 포함한다.
     summary = {k: sum(int(r[k] or 0) for r in grouped) for k in METRICS}
-    return {"date": date, "selected_dong": selected, "scope": u["scope"], "dongs": dongs,
+    return {"date": date, "day_off_reason": A.working_reason(con, date), "selected_dong": selected, "scope": u["scope"], "dongs": dongs,
             "crews": safe_crews(con), "summary": summary, "rows": out}
 
 
@@ -163,6 +163,12 @@ def search(con, user: dict, query: dict) -> dict:
 def detail(con, user: dict, rid: str) -> dict:
     require_request(con, actor(con, user), rid)
     return S.get_request(con, rid)
+
+
+def nearby(con, user: dict, rid: str) -> dict:
+    u = actor(con, user)
+    require_request(con, u, rid)
+    return S.nearby_requests(con, rid, *_selection(con, u))
 
 
 def duplicates(con, user: dict, query: dict) -> list[dict]:

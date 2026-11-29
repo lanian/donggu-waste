@@ -4,7 +4,7 @@ import * as F from '../field.js';
 import * as P from '../proto.js';
 import * as S from '../store.js';
 import { deriveStop } from '../fees.js';
-import { addrRoute, allStops, ask, backBtn, btn, commit, emptyState, errMsg, flowSteps, flushSteps, footBar, go, h, msgBox, outbox, render, say, setSt, smsTemplates, st, toast, todayKST, ui, unsent, writesPending } from '../core.js';
+import { addrRoute, allStops, ask, backBtn, btn, commit, emptyState, errMsg, flowSteps, flushSteps, footBar, go, h, msgBox, outbox, render, say, setSt, smsTemplates, st, tabBar, toast, todayKST, ui, unsent, writesPending } from '../core.js';
 import { APP_VERSION } from '../app.js';
 import { closeCheckBox } from './stoplist.js';
 
@@ -40,11 +40,12 @@ async function buildPhotoBatch(candidates, checkView, seal) {
 async function screenExport() {
   await flushSteps();
   const pc = await S.getRaw('pc'), dev = await S.getRaw('device');
-  if (!pc || !dev) return h('main', {},
+  if (!pc || !dev) return h('main', { class: 'with-tabs' },
     h('header', { class: 'bar' }, backBtn(), h('h1', { class: 'bar-title' }, '결과 보내기')),
     h('section', { class: 'card' }, h('p', {}, '현장 기록을 저장한 배차에서 결과 파일을 만들어 PC 담당자에게 전달하세요.'),
       btn('배차와 현장 기록', () => go('#/guest-list'), 'primary big'),
-      st.events.length || st.intakeDraft ? btn('기존 기록 암호화 백업', () => go('#/backup'), 'big') : null));
+      st.events.length || st.intakeDraft ? btn('기존 기록 암호화 백업', () => go('#/backup'), 'big') : null),
+    tabBar('send'));
   const targetState = st, targetList = st.daylist, targetHash = location.hash;
   let view, cleaning = false, makingPhotos = false, confirmingPhotos = false;
   const pending = unsent();  // 결과 파일에 담는 기록(D-코드 전 전부) — 전송 형식 그대로
@@ -332,13 +333,13 @@ async function screenExport() {
   if (cur !== 0) { make.classList.remove('primary', 'huge'); make.classList.add('big'); }
   // 결과 반영 코드 입력도 ② 단계일 때만 주 단추(하단 바의 주 단추와 한 화면에 둘이 보이지 않게)
   if (cur !== 1) { confirm.classList.remove('primary', 'huge'); confirm.classList.add('big'); }
-  view = h('main', { class: 'with-dock' },
+  view = h('main', { class: 'export-screen' },
     h('header', { class: 'bar' }, backBtn(), h('h1', { class: 'bar-title' }, '결과 보내기')),
     closeCheckBox(),
     flowSteps(['결과 파일', '결과 반영 코드', '사진 파일', '사진 회수 코드', '정리'], cur),
     msg,  // 결과 파일을 만든 뒤 다음 단계(②)로 넘어가 ① 카드가 접혀도 안내가 보이게 카드 밖에 둔다
     sendCard, codeCard, photoCard, photoCodeCard, cleanCard,
-    footBar(make));
+    h('div', { class: 'export-footer' }, footBar(make), tabBar('send')));
   setTimeout(watchCleanupRecovery, 0);
   return view;
 }

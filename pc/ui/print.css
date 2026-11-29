@@ -39,6 +39,17 @@ footer { margin-top: 8px; font-size: 10px; }
 .print-route-order { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 8px; list-style: none; padding: 0; margin: 6px 0; }
 .print-route-order li { display: inline-flex; align-items: center; gap: 8px; font-weight: 700; }
 .print-route-order li + li::before { content: "→"; color: #333; font-weight: 400; }
+.field-fees { margin-top: 4mm; break-inside: avoid; }
+.field-fees-grid { display: flex; align-items: center; gap: 6mm; justify-content: space-between; }
+.field-fees h2 { margin: 0; font-size: 15px; }
+.field-fees p { margin: 1mm 0; }
+.field-fees a { display: grid; justify-items: center; flex: none; color: #000; font-size: 11px; font-weight: bold; }
+.field-fees img { width: 28mm; height: 28mm; image-rendering: pixelated; }
+.field-fees table { margin-top: 2mm; table-layout: fixed; }
+.field-fees td { height: 9mm; }
+.field-fees th:nth-child(1), .field-fees th:nth-child(4) { width: 8%; }
+.field-fees th:nth-child(2) { width: 24%; }
+.field-fees th:nth-child(3) { width: 21%; }
 @media print {
   .paper-tools { display: none; }
   .team-sheet + .team-sheet { margin-top: 0; }

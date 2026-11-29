@@ -77,6 +77,24 @@ def main(exe=None):
             expect(page.get_by_label('업무 기준일',exact=True)).to_have_value(today)
             expect(page.get_by_label('접수 목록 구분',exact=True)).to_have_value('day')
             page.screenshot(path=str(output/'dong-date-filters.png'),full_page=True)
+            api('settings', {'capacity': {**boot['settings']['capacity'], 'closed_weekdays': [6]}})
+            api('holidays', {'day': '2027-01-03', 'label': '시설 점검'})
+            api('holidays', {'day': '2027-01-05', 'label': ''})
+            for screen, label in [('home', '기준일'), ('dongs', '업무 기준일')]:
+                page.goto(url + '#/' + screen)
+                picker = page.get_by_label(label, exact=True)
+                for day, reason in [('2027-01-03', '휴무일(시설 점검)'),
+                                    ('2027-01-05', '휴무일'),
+                                    ('2027-01-10', '휴무일 · 일요일 수거 안 함'),
+                                    ('2027-01-11', '')]:
+                    with page.expect_response(lambda r: '/api/' in r.url and day in r.url and
+                                              ('/api/close?' in r.url or '/api/dong-work?' in r.url)):
+                        picker.fill(day)
+                    expect(picker).to_have_value(day)
+                    expect(picker).to_have_accessible_description(reason)
+                    if reason:
+                        expect(page.get_by_text(reason, exact=True)).to_be_visible()
+                expect(page.get_by_text('휴무일 · 일요일 수거 안 함', exact=True)).to_have_count(0)
             assert not errors, errors
             print('PC 날짜 조회: 과거 완료 찾기·날짜/상태 해제·검색어/동 보존·오늘 프리셋·동별 전체기간·배차 날짜 분리·이전날/오늘 통과')
         except Exception:

@@ -4,8 +4,9 @@ import { itemPicker } from '../widgets.js';
 import { won } from '/web/fees.js';
 import { collectionButton, unchangedCollectionItems } from './collection_entry.js';
 import { followupCard, followupQueue } from './followups.js';
-import { kstDay, moveDay } from '../date_filters.js';
+import { kstDay, moveDay, showDayOff } from '../date_filters.js';
 import { progressCell, progressPanel } from './request_progress.js';
+import { nearbyRequests } from './nearby_requests.js';
 import { addressDongSelection } from './address_dong.js';
 
 const READ = new Set(['ADMIN', 'INTAKE', 'LEAD', 'DONG']);
@@ -37,7 +38,8 @@ async function screenDongs(arg = null) {
   const planKey = () => `${scopeKey()}|${crewIds().join(',')}`;
   const msg = h('div', { class: 'dw-message', 'aria-live': 'polite' });
   const body = h('div', { class: 'dw-overview' }), list = h('div', { class: 'dw-list' }), routes = h('div', { class: 'dw-routes' });
-  const date = h('input', { type: 'date', value: s.date, 'aria-label': '업무 기준일' });
+  const dayOff = h('span', { id: 'dong-day-off', class: 'chip warn day-off', role: 'status', hidden: true });
+  const date = h('input', { type: 'date', value: s.date, 'aria-label': '업무 기준일', 'aria-describedby': dayOff.id });
   const dong = h('select', { 'aria-label': '행정동 범위' });
   const search = h('input', { type: 'search', value: s.q, placeholder: '접수번호 · 이름 · 연락처 · 주소', 'aria-label': '접수 검색어' });
   const teamBox = h('div', { class: 'dw-teams' });
@@ -121,6 +123,7 @@ async function screenDongs(arg = null) {
     try {
       const [summary, requests, assignments] = await Promise.all([api(`dong-work?${qs}`), api(`dong-work/requests?${listQs}`), api(`dong-work/assignments?${qs}`)]);
       if (!valid()) return;
+      showDayOff(dayOff, summary.day_off_reason);
       data = summary; chooseOptions(); drawTeams(); drawOverview(); drawList(requests);
       const shared = (Array.isArray(assignments) ? assignments : assignments.rows || []).filter((b) => b.shared);
       scopeText.textContent = `${scoped ? '내 담당 동 범위' : '전체 업무 권한'} · 집계·배차 기준일 ${s.date} · 목록: ${BUCKET[s.bucket]}${shared.length ? ` · 다른 동과 함께 배정된 팀 ${shared.length}개 (전체 담당자 조정 필요)` : ''}${canWrite ? '' : ' · 조회 전용'}`;
@@ -361,7 +364,7 @@ async function screenDongs(arg = null) {
     form.append(h('div', { class: 'dw-detail-actions' }, save, error));
     view.replaceChildren(h('div', { class: 'dw-heading' }, h('div', {}, h('span', { class: 'dw-eyebrow' }, '동별 통합 업무'), heading,
       isNew ? null : h('p', { class: 'muted small' }, `${request.receipt_no} · 원래 동: ${dongs.find((d) => d.id === origin)?.name || '미지정'}`)), back),
-      msg, ...(isNew ? [] : [progress, followup]), form);
+      msg, ...(isNew ? [] : [progress, nearbyRequests(request.id, true), followup]), form);
     heading.focus({ preventScroll: true }); scrollTo(0, 0);
     if (saved && dongSelection && !dongSelection.isManual() && F.address.value.trim()) void dongSelection.settle();
   }
@@ -427,7 +430,11 @@ async function screenDongs(arg = null) {
       document.body.append(link); link.click(); link.remove(); setTimeout(() => URL.revokeObjectURL(url), 5000);
     } catch (error) { if (current() && key === scopeKey()) showError(error, exportSummary); }
   }
-  const selectDay = (day) => { date.value = day; s.date = day; s.bucket = 'day'; s.page = 1; data = null; invalidate(); load(); };
+  const selectDay = (day) => {
+    if (!day) { date.value = s.date; return; }
+    showDayOff(dayOff, null);
+    date.value = day; s.date = day; s.bucket = 'day'; s.page = 1; data = null; invalidate(); load();
+  };
   date.addEventListener('change', () => selectDay(date.value));
   dong.addEventListener('change', () => { s.dong = dong.value; s.page = 1; data = null; invalidate(); load(); });
   search.addEventListener('input', () => { s.q = search.value; });
@@ -452,7 +459,7 @@ async function screenDongs(arg = null) {
   view = h('section', { class: 'dong-workspace' },
     h('div', { class: 'dw-heading' }, h('div', {}, h('span', { class: 'dw-eyebrow' }, '동별 통합 업무'), h('h1', {}, '동별 관리'), scopeText),
       h('div', { class: 'dw-actions' }, btn('빠른 수수료 계산', () => go('#/calculator')), create, calc, assign)),
-    h('div', { class: 'dw-filters', role: 'search', 'aria-label': '동별 조회조건' }, h('label', { class: 'f' }, '집계·배차 기준일', date), h('label', { class: 'f' }, '행정동 범위', dong),
+    h('div', { class: 'dw-filters', role: 'search', 'aria-label': '동별 조회조건' }, h('label', { class: 'f' }, '집계·배차 기준일', date), dayOff, h('label', { class: 'f' }, '행정동 범위', dong),
       h('label', { class: 'f dw-search' }, '접수 찾기', search), btn('조회', () => { s.page = 1; load(); }), btn('집계 CSV', exportSummary, 'small')),
     h('div', { class: 'row', role: 'group', 'aria-label': '날짜 빠른 조회' }, btn('이전날', () => selectDay(moveDay(s.date, -1)), 'small'),
       btn('오늘', () => selectDay(kstDay()), 'small'), btn('다음날', () => selectDay(moveDay(s.date, 1)), 'small'),

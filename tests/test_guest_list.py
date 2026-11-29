@@ -48,6 +48,21 @@ class GuestListTests(fixture.UsageHTTPCase):
         payload = zlib.decompress(AESGCM(key).decrypt(envelope[:12], envelope[12:], aad))
         return json.loads(payload)
 
+    def test_optional_nearby_numbers_and_distances_on_both_types_of_qr(self):
+        requests = [self.request()[0] for _ in range(4)]
+        batch = self.assign(*requests)
+        with core.tx(self.con):
+            for request, coords in zip(requests, [(35.14, 126.92), (35.141, 126.92), (35.16, 126.92), (None, None)]):
+                self.con.execute("UPDATE request SET lat=?,lon=? WHERE id=?", (*coords, request['id']))
+        for endpoint, schema in [('guest-lists', 'dg.guest-list/2'), ('guest-work-lists', 'dg.guest-work/2')]:
+            status, reply, _ = self.post(endpoint, {'batch_id': batch, 'include_nearby': True}, self.worker_cookie)
+            self.assertEqual(status, 200, reply)
+            projected = self.open(reply)
+            self.assertEqual(projected['schema'], schema)
+            self.assertEqual(projected['nearby'], {'1': [[2, 111]], '2': [[1, 111]], '3': []})
+            self.assertTrue(all(set(s) == {'seq', 'dong', 'address', 'items'} for s in projected['stops']))
+        self.assertNotIn('nearby', self.open(self.issue(batch)))
+
     def test_issue_without_device_shares_only_visit_fields_and_audits_no_secret(self):
         first, _ = self.request()
         second, _ = self.request()

@@ -1,5 +1,6 @@
 """PC에서 개인 휴대폰으로 건네는 배차 조회용 QR. 발급마다 새 열쇠를 메모리에만 둔다."""
 import base64
+import heapq
 import json
 import os
 import uuid
@@ -8,7 +9,7 @@ import zlib
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 import dgproto
-from dgpc import assign, privacy
+from dgpc import assign, geo, privacy, routing
 from dgpc.core import UserError, audit, require_current_crew, today_kst, tx
 
 
@@ -31,7 +32,21 @@ def _visits(daylist):
     return visits
 
 
-def issue(con, batch_id: str, *, work_fields=None):
+def _nearby(daylist, visits):
+    numbers = {v["seq"] for v in visits}
+    points = {s["seq"]: (float(s["lat"]), float(s["lon"])) for s in daylist["stops"]
+              if s["seq"] in numbers and geo.valid_point(s.get("lat"), s.get("lon"))}
+    nearby = {}
+    latitude_limit = geo.NEARBY_RADIUS_M / 110_000
+    for seq, point in points.items():
+        candidates = ((routing.haversine_km(point, other) * 1000, num)
+                      for num, other in points.items() if num != seq and abs(point[0] - other[0]) <= latitude_limit)
+        closest = heapq.nsmallest(geo.NEARBY_LIMIT, (pair for pair in candidates if pair[0] <= geo.NEARBY_RADIUS_M))
+        nearby[seq] = [[num, round(distance)] for distance, num in closest]
+    return nearby
+
+
+def issue(con, batch_id: str, *, work_fields=None, include_nearby=False):
     if not isinstance(batch_id, str) or not 1 <= len(batch_id) <= 36:
         raise UserError("배차 목록을 선택해 주세요.")
     with tx(con):
@@ -52,6 +67,10 @@ def issue(con, batch_id: str, *, work_fields=None):
         projection = {"schema": "dg.guest-list/1", **info, "crew_id": batch["crew_id"], "issue_no": issue_no, "stops": visits}
         if work_fields:
             projection.update(schema="dg.guest-work/1", **work_fields(con, daylist, batch, issue_no))
+        if include_nearby is True:
+            nearby = _nearby(daylist, visits)
+            if nearby:
+                projection.update(schema="dg.guest-work/2" if work_fields else "dg.guest-list/2", nearby=nearby)
         plain = json.dumps(projection, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         size_error = "조회용 QR로 보내기에는 목록이 너무 큽니다. 배차표 인쇄를 이용해 주세요."
         if len(plain) > MAX_PLAINTEXT:

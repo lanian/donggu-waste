@@ -899,6 +899,11 @@ class Handler(BaseHTTPRequestHandler):
         """다른 동 접수의 원문을 포함하지 않는 상세 권한 검사."""
         return self.with_collection_stock(DW.detail(self.c, self.user, rid), qs)
 
+    @endpoint("GET", "dong-work/requests/{id}/nearby", DW.READ_ROLES, lock="write",
+              access=("LIST", lambda h, out, qs, rid: (rid, len(out["rows"]), "동별 주변 신청 조회")))
+    def ep_dong_work_nearby(self, qs, rid):
+        return DW.nearby(self.c, self.user, rid)
+
     @endpoint("GET", "dong-work/duplicates", DW.READ_ROLES, lock="write",
               access=("SEARCH", lambda h, out, qs: ("", len(out), "동별 중복 후보") if out else None))
     def ep_dong_work_duplicates(self, qs):
@@ -1355,6 +1360,16 @@ class Handler(BaseHTTPRequestHandler):
         """접수 상세."""
         self.require_crew_request(rid)
         return self.with_collection_stock(S.get_request(self.c, rid), qs)
+
+    @endpoint("GET", "requests/{id}/nearby", ALL, lock="write",
+              access=("LIST", lambda h, out, qs, rid: (rid, len(out["rows"]), "주변 신청 조회")))
+    def ep_request_nearby(self, qs, rid):
+        self.require_crew_request(rid)
+        crew = self.crew_scope()
+        if crew is None:
+            return S.nearby_requests(self.c, rid)
+        allowed = S.crew_request_ids(self.c, crew)
+        return S.nearby_requests(self.c, rid, "id IN (SELECT value FROM json_each(?))", [json.dumps(sorted(allowed))])
 
     def with_collection_stock(self, detail, qs):
         if 'collection_stock' in qs and self.user['role'] in DW.WRITE_ROLES:
@@ -1851,7 +1866,7 @@ class Handler(BaseHTTPRequestHandler):
         body = self.json_body()
         if not isinstance(body, dict):
             raise S.UserError("배차 목록을 선택해 주세요.")
-        return guest_list.issue(self.c, body.get("batch_id"))
+        return guest_list.issue(self.c, body.get("batch_id"), include_nearby=body.get("include_nearby"))
 
     @endpoint("POST", "guest-work-lists", WORK)
     def ep_guest_work_list(self, qs):
@@ -2704,6 +2719,21 @@ class Handler(BaseHTTPRequestHandler):
             columns = '<th>신청인</th><th>행정동</th><th>배출 위치</th><th>품목</th><th>이번 방문 수수료 (감면 전)</th>'
             note = '개인정보(이름·연락처·주소)가 들어 있습니다. 휴대폰 고장 대비 예비본으로만 쓰고, 업무가 끝나면 파쇄하세요. 결과는 휴대폰 앱에 기록합니다.'
         attachment = ''
+        field_fees = ''
+        if d['stops']:
+            calculator_url = ('https://lanian.github.io/donggu-waste/paper-fees.html#'
+                              + urllib.parse.quote(d['fee_version'], safe=''))
+            calculator_qr, _ = qr_png_data_uri(calculator_url)
+            blank_row = '<tr>' + '<td></td>' * 7 + '</tr>'
+            field_fees = f'''<section class="field-fees" aria-labelledby="field-fees-title">
+<div class="field-fees-grid"><div><h2 id="field-fees-title">현장 추가품목 계산</h2>
+<p>{e(d['work_date'])} · {e(d['crew'])} · 갱신본 {d['assign_ver']}</p>
+<p>추가로 수거한 품목을 방문번호별로 적으세요. 수량 × 단가로 금액을 계산하고 같은 방문의 마지막 줄에 감면 전 합계를 적으세요.</p>
+<p>단가를 확인해야 할 품목은 ‘확인 대기’로 적고 담당자에게 확인하세요.</p></div>
+<a href="{e(calculator_url)}"><img src="{calculator_qr}" alt="현장 추가품목 계산기 QR">휴대폰 수수료 계산기</a></div>
+<table aria-labelledby="field-fees-title"><thead><tr><th>방문번호</th><th>추가 품목</th><th>규격</th><th>수량</th>
+<th>단가(원)</th><th>금액(원)</th><th>방문별 합계(원)</th></tr></thead>
+<tbody>{blank_row * 4}</tbody></table></section>'''
         if can_issue and d['work_date'] >= S.today_kst():
             attachment = f'''<section class="paper-tools"><button id="issue" data-batch="{e(b['id'])}"
 data-stamp="{e(stamp)}">이 배차표에 팀 목록 QR 첨부</button>
@@ -2714,10 +2744,11 @@ data-stamp="{e(stamp)}">이 배차표에 팀 목록 QR 첨부</button>
 <header><h1>대형폐기물 수거 배차표</h1><p>{e(d['work_date'])} · {e(d['crew'])} · 갱신본 {d['assign_ver']} · 수수료표 {e(d['fee_version'])}</p>
 <button type="button" id="print">인쇄</button></header>
 {options}{attachment}<p class="warn">{note}</p>
-<table><thead><tr><th>순서</th><th>도착·약속</th>{columns}<th>연락</th><th>수거</th></tr></thead>
+<table class="dispatch-stops"><thead><tr><th>순서</th><th>도착·약속</th>{columns}<th>연락</th><th>수거</th></tr></thead>
 <tbody>{''.join(rows_html)}</tbody></table>
 {trip_summary}
 {route}
+{field_fees}
 <footer>출력 {e(d['printed_at'])} · 출력 기록은 변경 이력에 남습니다.</footer><div id="team-sheets" class="attached-sheets"></div></body></html>"""
         with LOCK:
             batch = S.one(CON, "SELECT crew_id, status FROM assignment_batch WHERE id=?", (b["id"],))

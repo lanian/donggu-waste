@@ -86,7 +86,7 @@ def main():
             expect(attach).to_be_visible()
             batch_id = attach.get_attribute("data-batch")
             api(pc, office, "guest-work-lists", {"batch_id": batch_id, "print_stamp": "stale"}, status=400)
-            expect(ordinary.locator("table")).to_contain_text(address)
+            expect(ordinary.locator("table.dispatch-stops")).to_contain_text(address)
             attach.click()
             expect(ordinary.get_by_role("img", name="열쇠 QR", exact=True)).to_be_visible()
             combined = ordinary.pdf(prefer_css_page_size=True)

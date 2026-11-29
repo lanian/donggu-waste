@@ -31,6 +31,19 @@ def _m(phi: float) -> float:
 _M0 = _m(_LAT0)
 
 
+NEARBY_RADIUS_M = 500
+NEARBY_LIMIT = 10
+
+
+def valid_point(lat, lon) -> bool:
+    """위도·경도가 둘 다 있고 쓸 수 있는 값인지(유한한 수, 위도 ±90·경도 ±180 안). 한쪽만 있는 좌표는 위치가 아니다."""
+    try:
+        return (lat is not None and lon is not None and not isinstance(lat, bool) and not isinstance(lon, bool)
+                and math.isfinite(float(lat)) and math.isfinite(float(lon)) and abs(float(lat)) <= 90 and abs(float(lon)) <= 180)
+    except (TypeError, ValueError):
+        return False
+
+
 def wgs84_to_utmk(lat: float, lon: float) -> tuple[float, float]:
     phi, lam = math.radians(lat), math.radians(lon)
     n = _A / math.sqrt(1 - _E2 * math.sin(phi) ** 2)

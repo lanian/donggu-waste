@@ -20,13 +20,34 @@ function realDate(s) {
   const value = new Date(s + 'T00:00:00Z');
   return Number.isFinite(value.getTime()) && value.toISOString().slice(0, 10) === s;
 }
+export const isGuestWork = list => list?.schema === 'dg.guest-work/1' || list?.schema === 'dg.guest-work/2';
+
+function validNearby(nearby, stops) {
+  if (!nearby || typeof nearby !== 'object' || Array.isArray(nearby)) return false;
+  const numbers = new Set(stops.map(s => String(s.seq)));
+  return Object.entries(nearby).every(([seq, neighbors]) => {
+    if (!numbers.has(seq) || !Array.isArray(neighbors) || neighbors.length > 10) return false;
+    const seen = new Set();
+    return neighbors.every(pair => {
+      if (!Array.isArray(pair) || pair.length !== 2) return false;
+      const [other, meters] = pair;
+      if (!positive(other) || String(other) === seq || !Object.hasOwn(nearby, other) || seen.has(other)
+          || !Number.isInteger(meters) || meters < 0 || meters > 500) return false;
+      seen.add(other);
+      return true;
+    });
+  });
+}
+
 export function validateGuestList(list) {
   const bad = () => { throw new Error('조회용 배차 목록 형식이 맞지 않습니다. PC에서 새 QR을 발급해 주세요.'); };
-  const work = list?.schema === 'dg.guest-work/1';
+  const work = isGuestWork(list);
+  const withDistances = list?.schema === 'dg.guest-work/2' || list?.schema === 'dg.guest-list/2';
   const names = ['schema', 'work_date', 'crew', 'crew_id', 'assign_ver', 'issue_no', 'stops'];
   if (work) names.push('ticket', 'return_key');
+  if (withDistances) names.push('nearby');
   if (!fields(list, names) || (work ? (!named(list.ticket) || !text(list.return_key) || !/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(list.return_key)) :
-      list.schema !== 'dg.guest-list/1') || !realDate(list.work_date) || !named(list.crew) || !named(list.crew_id) ||
+      !['dg.guest-list/1', 'dg.guest-list/2'].includes(list.schema)) || !realDate(list.work_date) || !named(list.crew) || !named(list.crew_id) ||
       !positive(list.assign_ver) || !positive(list.issue_no) || !Array.isArray(list.stops)) bad();
   let previous = 0;
   for (const stop of list.stops) {
@@ -37,6 +58,7 @@ export function validateGuestList(list) {
       if (!fields(item, ['name', 'spec', 'qty', 'unit']) || !named(item.name) || !text(item.spec) || !text(item.unit) || !positive(item.qty)) bad();
     }
   }
+  if (withDistances && !validNearby(list.nearby, list.stops)) bad();
   return list;
 }
 
