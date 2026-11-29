@@ -81,10 +81,12 @@ class AssignmentChangeReviewTest(AssignmentChangeReviewCase):
 
     def test_completed_stop_and_collected_items_stay_in_history(self):
         a = self.crews[0]
-        done, left, extra = [self.receipt(f"가상 수거 보존 {i}") for i in range(3)]
+        self.receive_collection_stock()
+        done = self.receipt("가상 수거 보존 0", dong="충장동")
+        left, extra = [self.receipt(f"가상 수거 보존 {i}") for i in (1, 2)]
         history = self.plan(c0=[done, left])[0]["batch_id"]
         req = S.get_request(self.con, done)
-        save_pc_collection(self.con, done, {"req_ver": req["req_ver"], "basis": req["collection"]["basis"],
+        save_pc_collection(self.con, done, {"req_ver": req["req_ver"], "basis": req["collection"]["basis"], "labels_checked": True,
             "collected_on": C.today_kst(), "items": [{"line_id": req["items"][0]["line_id"], "qty": 1}],
             "client_req_id": str(uuid.uuid4())})
         before = S.get_request(self.con, done)

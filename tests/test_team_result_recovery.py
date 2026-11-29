@@ -163,6 +163,7 @@ class TeamRecoveryTest(UsageHTTPCase):
         self.assertEqual(self.team_row(crew)["applied"], 0)
 
     def test_item_only_conflict_manual_resolution_and_pc_entry(self):
+        self.receive_collection_stock()
         crew, phone = self.team("가상 수동 반영 팀")
         a, line = self.request()
         b, _ = self.request()
@@ -173,7 +174,7 @@ class TeamRecoveryTest(UsageHTTPCase):
         # PC 직접 수거는 팀 단말 결과와 별도 집계하고, 개별 접수의 결과 대기에서 제외한다.
         req = S.get_request(self.con, b["id"])
         with patch("dgpc.core.now", return_value=DAY + "T00:50:00Z"):
-            save_pc_collection(self.con, b["id"], {"req_ver": req["req_ver"], "basis": req["collection"]["basis"],
+            save_pc_collection(self.con, b["id"], {"req_ver": req["req_ver"], "basis": req["collection"]["basis"], "labels_checked": True,
                 "collected_on": DAY, "items": [{"line_id": req["items"][0]["line_id"], "qty": 3}],
                 "client_req_id": str(uuid.uuid4())})
         conflict = self.event(DAY, phone, stops[1])
