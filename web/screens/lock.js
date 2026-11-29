@@ -27,7 +27,8 @@ function screenSetup() {
   }, 'primary big');
   return h('main', { class: 'center' }, appLogo('app-icon'),
     h('h1', {}, '동구 대형폐기물 수거'),
-    h('p', {}, '이 휴대폰에서 쓸 잠금 PIN을 정하세요. 업무 자료는 이 PIN으로 잠긴 채 휴대폰 안에만 저장됩니다.'),
+    h('p', { class: 'small' }, '시작 설정 1단계 · 휴대폰 잠금'),
+    h('p', {}, '이 휴대폰에서 쓸 잠금 PIN을 정하세요. 다음 단계에서 종이 배차표를 읽을 수 있습니다. 업무 자료는 이 PIN으로 잠긴 채 휴대폰 안에만 저장됩니다.'),
     p1, p2, ok, msg,
     isIOS() && !runningAsApp() ? h('p', { class: 'callout warn small' }, '아이폰은 Safari와 홈 화면 앱이 자료를 따로 보관합니다. 먼저 공유 단추(□↑) → [홈 화면에 추가]로 설치하고, 설치한 앱에서 PIN을 정하세요.') : null,
     h('p', { class: 'small' }, '시제품입니다. 가상 자료로만 사용하세요.'));

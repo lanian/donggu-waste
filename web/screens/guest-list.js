@@ -50,16 +50,18 @@ export function startGuestDispatch() {
 }
 function leaveGuest() { scanOnEntry = false; leaveView?.(); leaveView = null; }
 onLock(leaveGuest);
-window.addEventListener('hashchange', () => { if (location.hash !== '#/guest-list') leaveGuest(); });
+const paperRoute = '#/guest-list/paper';
+window.addEventListener('hashchange', () => { if (![paperRoute, '#/guest-list'].includes(location.hash)) leaveGuest(); });
 window.addEventListener('pagehide', leaveGuest);
 window.addEventListener('pageshow', (event) => {
-  if (event.persisted && location.hash === '#/guest-list') render();
+  if (event.persisted && [paperRoute, '#/guest-list'].includes(location.hash)) render();
 });
 
 export async function screenGuestList() {
   const startFromHome = scanOnEntry;
   leaveGuest();
   const owner = st, route = location.hash;
+  const paper = route === paperRoute;
   const view = h('main'), body = h('section', { class: 'card' });
   const controller = new AbortController();
   const scan = new GuestScan();
@@ -174,7 +176,8 @@ export async function screenGuestList() {
       (hasKey ? listStep : keyStep).setAttribute('aria-current', 'step');
       keyStep.classList.toggle('complete', hasKey);
       headline.textContent = hasKey ? '열쇠 읽음' : '열쇠 QR을 비추세요';
-      hint.textContent = hasKey ? 'PC에서 [목록 QR 표시]를 누르세요.' : 'PC에 표시된 열쇠 QR을 카메라 가운데에 맞추세요.';
+      if (paper) hint.textContent = hasKey ? '배차표의 번호 붙은 목록 QR을 모두 읽으세요.' : '담당자에게 받은 별도 쪽지의 열쇠 QR을 먼저 읽으세요.';
+      else hint.textContent = hasKey ? 'PC에서 [목록 QR 표시]를 누르세요.' : 'PC에 표시된 열쇠 QR을 카메라 가운데에 맞추세요.';
     }
     const message = msgBox(), retry = btn('카메라 다시 열기', () => decoded ? save() : camera(), 'big', { hidden: true });
     const active = () => shown() && body.contains(video);
@@ -199,7 +202,15 @@ export async function screenGuestList() {
         const current = await loadGuestList();
         if (!active()) return;
         const choice = guestUpdate(current, decoded, todayKST());
-        if (choice === 'replace' && !await confirm('조회 목록을 바꿀까요?',
+        if (paper) {
+          const kind = decoded.schema === 'dg.guest-work/1' ? '현장 업무' : '조회 전용';
+          const details = titleOf(decoded) + ' · 수거 ' + decoded.stops.length + '곳 · ' + decoded.assign_ver + '차 배차 · ' + kind;
+          const change = choice === 'replace' ? ' 기존 ' + titleOf(current) + ' 목록을 교체합니다. 입력한 현장 기록은 보관됩니다.' : '';
+          if (!await confirm('이 배차표를 받을까요?', details + change, '이 목록 받기', 'primary')) {
+            if (active()) go('#/home');
+            return;
+          }
+        } else if (choice === 'replace' && !await confirm('조회 목록을 바꿀까요?',
           titleOf(current) + ' 목록을 지우고 ' + titleOf(decoded) + ' 목록을 저장합니다.', '바꿔서 저장', 'primary')) {
           if (active()) render();
           return;
@@ -210,7 +221,10 @@ export async function screenGuestList() {
           if (!sameIssue(latest, current)) throw changed();
           if (guestUpdate(latest, decoded, todayKST()) !== 'duplicate') await write(decoded);
         });
-        if (active()) { toast(choice === 'duplicate' ? '이미 받은 배차 목록입니다' : '배차 목록을 저장했습니다'); render(); }
+        if (active()) {
+          toast(choice === 'duplicate' ? '이미 받은 배차 목록입니다' : '배차 목록을 저장했습니다');
+          if (paper) go('#/guest-list'); else render();
+        }
       } catch (e) {
         if (active()) {
           say(message, readableError(e), true);
@@ -222,6 +236,10 @@ export async function screenGuestList() {
     const receive = async (text) => {
       if (!active() || busy || decoded) return;
       try {
+        if (paper && !text.startsWith('DGVIEW1:')) {
+          if (!text.startsWith('DGV1.')) throw new Error('팀 목록 QR이 아닙니다. 건별 보호 QR은 등록폰의 [오늘 목록 받기]에서 읽으세요. 팀 전체를 받으려면 PC에서 [팀 목록 QR 인쇄]를 선택하세요.');
+          if (!scan.key) throw new Error('이 배차표와 함께 발급한 열쇠 쪽지를 먼저 읽으세요.');
+        }
         const step = scan.add(text);
         if (step.kind === 'key') {
           restart.hidden = false;
@@ -277,7 +295,7 @@ export async function screenGuestList() {
     if (document.hidden || !shown()) return;
     if (saved && saved.work_date < todayKST()) onNewDay();
   }, { signal: controller.signal });
-  if (startFromHome && !saved && !groups.some(g => !g.closed && (g.entries.length || g.draft))) showScanner(true);
+  if (paper || (startFromHome && !saved && !groups.some(g => !g.closed && (g.entries.length || g.draft)))) showScanner(true);
   else showList();
   return view;
 }

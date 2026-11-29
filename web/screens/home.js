@@ -143,6 +143,7 @@ async function screenHome() {
   out.push(h('section', { class: 'actions home-tools', 'aria-label': '자주 쓰는 기능' },
     h('h2', { class: 'section-label' }, '자주 쓰는 기능'), h('div', { class: 'grid2' },
       registered ? btn('오늘 목록 받기', () => go('#/scan'), 'big') : null,
+      btn('종이 배차표에서 목록 받기', () => go('#/guest-list/paper'), 'big'),
       deviceWork ? btn(sendTool, () => go('#/export'), 'big' + (stale ? ' warn' : '')) : null,
       deviceWork ? btn('+ 접수 등록', () => { ui.form = null; go('#/intake'); }, 'big intake-btn') : null,
       deviceWork ? btn('날짜·접수 찾기', openFinder, 'big') : null,

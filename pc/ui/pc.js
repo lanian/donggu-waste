@@ -227,7 +227,7 @@ async function startPc() {
         const navLabel = Object.fromEntries(NAV.map(([k, t]) => [k, t]));
         const group = GROUPS.find(([, ks]) => ks.includes(active));
         const pageName = cur === 'request' ? (arg === 'new' ? '전화 접수 등록' : '접수 상세') : cur === 'me' ? '내 계정' : cur === 'help' ? '도움말' : navLabel[active];
-        const subName = cur === 'settings' ? (module.SETTING_TABS.find(([k]) => k === arg) || module.SETTING_TABS[0])[1] : null;
+        const subName = cur === 'settings' ? (['start', 'start-dispatch'].includes(arg) ? '시작 설정 마법사' : (module.SETTING_TABS.find(([k]) => k === arg) || module.SETTING_TABS[0])[1]) : null;
         const crumbs = [group ? group[0] : '개인', ...(cur === 'request' ? [navLabel.requests] : []), pageName, ...(subName ? [subName] : [])];
         const d = new Date(core.boot.today + 'T00:00:00');
         const dayTxt = isNaN(d) ? core.boot.today : `${core.boot.today.replace(/-/g, '.')} (${'일월화수목금토'[d.getDay()]})`;

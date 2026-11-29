@@ -1,5 +1,5 @@
 // PC 화면: 로그인
-import { api, btn, h, post, render, setBoot, wrap } from '../core.js';
+import { api, btn, go, h, post, render, setBoot, wrap } from '../core.js';
 
 async function screenLogin(initialState) {
   const st = initialState ?? await api('state', { timeoutMs: 10_000 });
@@ -23,6 +23,8 @@ async function screenLogin(initialState) {
     setBoot(null, { sessionChanged: true });
     if (st.setup_needed) {
       await post('setup', { username: user.value, display_name: dname.value, password: pw.value });
+      setBoot(null);
+      return go('#/settings/start');
     } else await post('login', { username: user.value, password: pw.value });
     setBoot(null); render();
   }, msg);
@@ -44,7 +46,7 @@ async function screenLogin(initialState) {
         ...['접수 확인', '배차·수거', '정산·마감'].map((label, index) => h('li', {}, h('span', { class: 'login-flow-index', 'aria-hidden': 'true' }, String(index + 1).padStart(2, '0')), h('span', { class: 'login-flow-label' }, label))))),
     h('div', { class: 'login card' }, h('h1', { class: 'sr-only' }, st.setup_needed ? '관리자 계정 만들기' : '로그인'),
     h('div', { class: 'brand' }, h('span', { class: 'logo' }, '동'), h('div', {}, h('strong', {}, '동구 대형폐기물 관리시스템'), h('small', {}, '접수·배차·수거 업무 (PC)'))),
-    h('p', { class: 'muted' }, st.setup_needed ? '처음 사용합니다. 운영 관리자 계정을 만드세요. 비밀번호는 10자 이상입니다.' : '아이디와 비밀번호를 입력하세요.'),
+    h('p', { class: 'muted' }, st.setup_needed ? '시작 설정 1단계 · 운영 관리자 계정을 만드세요. 비밀번호는 10자 이상입니다. 다음 화면에서 수거팀을 설정합니다.' : '아이디와 비밀번호를 입력하세요.'),
     h('label', { class: 'f' }, '아이디', user), dname && h('label', { class: 'f' }, '이름', dname), h('label', { class: 'f' }, '비밀번호', pw), pw2 && h('label', { class: 'f' }, '비밀번호 확인', pw2),
     btn(st.setup_needed ? '관리자 계정 만들기' : '로그인', go1, 'primary block'), msg,
     h('p', { class: 'muted small' }, '이 화면은 이 PC 안에서만 열립니다. 자료는 암호화된 DB에 저장되고, 모든 변경은 작업자와 함께 기록됩니다.')));

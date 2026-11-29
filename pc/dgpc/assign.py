@@ -765,12 +765,15 @@ def load_check(con, start: str = "", end: str = "") -> dict:
             "rec_m3": round(sum(d["rec_m3"] or 0 for d in days), 1), "rec_kg": sum(d["rec_kg"] or 0 for d in days)}
 
 
-def print_sheet_stamp(con, batch_id: str) -> list[dict]:
-    """도로 조회 중 인쇄할 방문·순서·접수가 바뀌었는지 확인할 자료."""
-    return rows(con, """SELECT s.seq, s.eta, r.id, r.req_ver, r.updated_at, r.status, a.batch_id AS active_batch
+def print_sheet_stamp(con, batch_id: str) -> str:
+    """인쇄 준비나 팀 QR 첨부 중 배차와 접수가 바뀌었는지 확인할 요약값."""
+    batch = one(con, """SELECT b.work_date, b.assign_ver, b.status, b.crew_id, c.name FROM assignment_batch b
+        JOIN crew c ON c.id=b.crew_id WHERE b.id=?""", (batch_id,))
+    stops = rows(con, """SELECT s.seq, s.eta, r.id, r.req_ver, r.updated_at, r.status, a.batch_id AS active_batch
         FROM assignment_stop s JOIN request r ON r.id=s.request_id
         LEFT JOIN active_assignment a ON a.request_id=s.request_id
         WHERE s.batch_id=? ORDER BY s.seq""", (batch_id,))
+    return _digest([batch_id, batch, stops])
 
 
 def dispatch_sheet(con, batch_id: str, protected: bool = False, *, route_positions: bool = False, current_road=None) -> dict:

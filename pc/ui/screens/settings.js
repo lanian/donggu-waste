@@ -345,12 +345,32 @@ function unloadCard(d) {
 // ------------------------------------------------------------ QR 실측 (가상 자료)
 const SETTING_TABS = [['basic', '기본'], ['crews', '수거팀'], ['devices', '기기'], ['dongs', '행정동'], ['capacity', '한도'], ['holidays', '휴무일'], ['fees', '수수료·감면'], ['addr', '주소·외부 서비스'], ['road-rules', '도로 통행 정보'], ['backup', '백업'], ['privacy', '개인정보']];
 async function screenSettings(tab) {
+  if (tab === 'start' || tab === 'start-dispatch') {
+    const teams = boot.crews.filter(c => c.active);
+    if (tab === 'start-dispatch' && teams.length) return h('div', {}, pagehead('시작 설정 마법사'),
+      h('section', { class: 'card' }, h('h2', {}, '3단계 · 첫 배차표 준비'),
+        h('ol', {},
+          h('li', {}, h('a', { href: '#/request/new' }, '접수 등록'), '에서 수거할 물품과 배출 위치를 입력하세요.'),
+          h('li', {}, h('a', { href: '#/dispatch' }, '배정·노선 열기'), '에서 팀을 배정하고 확정하세요.'),
+          h('li', {}, h('a', { href: '#/send' }, '목록 전송 열기'), '에서 해당 팀의 [팀 목록 QR 인쇄]를 선택하세요.')),
+        h('div', { class: 'row' }, h('a', { href: '#/settings/start' }, '수거팀 다시 확인'), h('a', { href: '#/home' }, '설정 마치기'))));
+    return h('div', {}, pagehead('시작 설정 마법사'),
+      h('div', { class: 'card' }, chip('1단계 · 관리자 설정 완료', 'ok'),
+        h('h2', {}, '2단계 · 수거팀 확인'), h('p', {}, '운행할 팀의 이름, 차량 적재량과 근무시간을 확인하세요. 개인 휴대폰으로도 팀 배차표를 받을 수 있습니다.'),
+        h('p', {}, teams.length ? '사용 중인 팀 · ' + teams.map(c => c.name).join(', ') : '먼저 운행할 수거팀을 추가하세요.'),
+        h('details', { open: !teams.length }, h('summary', {}, '수거팀 추가·수정'), ...settingsCrews()),
+        h('div', { class: 'row' },
+          teams.length ? h('a', { href: '#/settings/start-dispatch', class: 'btnlike primary' }, '다음 · 첫 배차표 준비') : null,
+          h('a', { href: '#/home' }, '나중에 계속하기')),
+        h('p', { class: 'small muted' }, '설정 → 기본에서 마법사를 다시 열 수 있습니다.')));
+  }
   tab = SETTING_TABS.some(([k]) => k === tab) ? tab : 'basic';
   const tabs = h('nav', { class: 'tabs', 'aria-label': '설정 묶음' }, ...SETTING_TABS.map(([k, t]) => h('a', { href: '#/settings/' + k, class: k === tab ? 'on' : '', 'aria-current': k === tab ? 'page' : null }, t)));
   const body = await ({ basic: settingsBasic, crews: settingsCrews, devices: settingsDevices, dongs: () => [dongCard()], capacity: () => [capacityCard(), volumeCard()], holidays: () => [holidayCard()],
     fees: settingsFees, addr: () => [addrCard(), externalCard()], 'road-rules': async () => (await import('./road_rules.js')).roadRulesCard(),
     backup: () => [autoBackupCard(), backupCard()], privacy: privacyCard }[tab])();
-  return h('div', {}, pagehead('설정'), tabs, ...[].concat(body));
+  return h('div', {}, pagehead('설정'), tabs,
+    tab === 'basic' ? h('p', {}, h('a', { href: '#/settings/start' }, '시작 설정 마법사 열기')) : null, ...[].concat(body));
 }
 const fp9 = (f) => (f.length === 9 ? `${f.slice(0, 3)} ${f.slice(3, 6)} ${f.slice(6)}` : f);
 const regState = { fp: '' };  // 방금 등록한 기기의 지문: 목록을 다시 그려도 보이게 화면 밖에 둔다

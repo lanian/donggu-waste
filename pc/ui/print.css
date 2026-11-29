@@ -19,6 +19,14 @@ footer { margin-top: 8px; font-size: 10px; }
 .print-options { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .print-options > * { border: 1px solid #555; padding: 5px 9px; border-radius: 3px; }
 .print-options strong { background: #eee; }
+.team-sheet { break-inside: avoid; }
+.team-sheet + .team-sheet { break-before: page; margin-top: 8mm; }
+.team-sheet h2 { margin: 0; }
+.team-sheet p { margin: 1mm 0; }
+.team-frames { display: grid; grid-template-columns: repeat(3, 1fr); gap: 3mm; }
+.team-sheet figure { margin: 0; text-align: center; break-inside: avoid; }
+.team-sheet svg { width: 74mm; height: 74mm; shape-rendering: crispEdges; }
+.team-sheet figcaption { font-weight: bold; }
 .visit-qr-cell { width: 70mm; }
 .visit-qr-part { display: inline-flex; width: 32mm; align-items: center; flex-direction: column; vertical-align: top; }
 .visit-qr { display: block; width: 32mm; height: 32mm; image-rendering: pixelated; }
@@ -32,6 +40,9 @@ footer { margin-top: 8px; font-size: 10px; }
 .print-route-order li { display: inline-flex; align-items: center; gap: 8px; font-weight: 700; }
 .print-route-order li + li::before { content: "→"; color: #333; font-weight: 400; }
 @media print {
+  .paper-tools { display: none; }
+  .team-sheet + .team-sheet { margin-top: 0; }
+  .attached-sheets:not(:empty) { break-before: page; }
   button, .print-options { display: none; }
   body { margin: 0; }
   .print-route { margin-top: 10px; }

@@ -1856,7 +1856,12 @@ class Handler(BaseHTTPRequestHandler):
     @endpoint("POST", "guest-work-lists", WORK)
     def ep_guest_work_list(self, qs):
         """기기 연결 없이 사용할 팀별 현장 업무 QR을 발급한다."""
-        return guest_work.issue(self.c, self.json_body())
+        body = self.json_body()
+        if isinstance(body, dict) and 'print_stamp' in body:
+            batch_id = body.get('batch_id')
+            if not isinstance(batch_id, str) or AS.print_sheet_stamp(self.c, batch_id) != body['print_stamp']:
+                raise S.UserError('배차표를 연 뒤 배정 또는 접수가 바뀌었습니다. 최신 배차표를 다시 열어 주세요.')
+        return guest_work.issue(self.c, body)
 
     @endpoint("POST", "guest-work-preview", WORK)
     def ep_guest_work_preview(self, qs):
@@ -2536,11 +2541,11 @@ class Handler(BaseHTTPRequestHandler):
         label = f"QR 실측 · 가상 {pr['count']}건 · 주소 {pr['addr']} · 조각 {pr['chunk']}B · 오류복원 {pr['ec']}"
         self.raw_page(display_html(imgs, t["id"][:8], "실측", 0, pr["count"], pr["fps"], label).encode())
 
-    def _batch_print_access(self, batch):
+    def _batch_print_access(self, batch, roles=ALL):
         sess = self._refresh_session(self.session(), CON)
         if not sess:
             return json_status({"error": "로그인이 필요합니다."}, 401)
-        if sess["role"] not in ALL:
+        if sess["role"] not in roles:
             return json_status({"error": "이 출력 작업은 권한이 없습니다."}, 403)
         if sess.get("must_change"):
             return json_status({"error": "비밀번호를 먼저 바꿔 주세요.", "must_change": True}, 403)
@@ -2553,7 +2558,7 @@ class Handler(BaseHTTPRequestHandler):
         from pc_tool import qr_png_data_uri
         from print_streets import roads_in_bounds
 
-        if mode not in ("protected", "plain") or route_mode not in (None, "positions"):
+        if mode not in ("protected", "plain", "team") or route_mode not in (None, "positions"):
             return self.send_json({"error": "인쇄 방식을 확인하세요."}, 400)
         protected = mode == "protected"
         positions = not protected or route_mode == "positions"
@@ -2563,14 +2568,28 @@ class Handler(BaseHTTPRequestHandler):
         if protected:
             modes += ('<a href="?mode=protected">방문 위치 숨기기</a>' if positions else
                       '<a href="?mode=protected&amp;route=positions">노선도에 방문 위치 표시</a>')
-        options = f'<nav class="print-options" aria-label="배차표 인쇄 방식">{modes}</nav>'
         try:
             with LOCK:
-                b = S.one(CON, "SELECT id, crew_id FROM assignment_batch WHERE id LIKE ?", (batch_short + "%",))
-                if error := self._batch_print_access(b):
+                b = S.one(CON, """SELECT b.id, b.crew_id, b.work_date, c.name AS crew
+                    FROM assignment_batch b JOIN crew c ON c.id=b.crew_id WHERE b.id=(
+                        SELECT MIN(id) FROM assignment_batch WHERE id LIKE ? HAVING COUNT(*)=1)""", (batch_short + "%",))
+                if error := self._batch_print_access(b, WORK if mode == "team" else ALL):
                     return self.send_out(error)
                 if not b:
                     return self.send_json({"error": "없음"}, 404)
+                if mode == "team":
+                    page = f'''<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>팀 목록 QR 인쇄</title>
+<link rel="stylesheet" href="/print.css"><script type="module" src="/screens/team-print.js"></script></head><body>
+<main><section class="paper-tools"><h1>팀 목록 QR 인쇄</h1><p>{e(b['crew'])} · {e(b['work_date'])}</p>
+<p>열쇠 쪽지와 팀 목록을 별도 용지로 인쇄합니다. 두 장을 함께 가진 사람은 배출 주소를 열고 현장 결과를 기록할 수 있습니다. 담당 수거원에게 직접 건네세요.</p>
+<button id="issue" data-batch="{e(b['id'])}">팀 목록 QR 발급</button> <button id="print" disabled>인쇄</button>
+<p role="status" id="paper-status"></p><a href="?mode=protected">건별 보호 배차표</a> · <a href="?mode=plain">일반 배차표</a></section>
+<div id="team-sheets"></div></main></body></html>'''
+                    return self.send_bytes(page.encode(), "text/html; charset=utf-8")
+                can_issue = SESSIONS.get(self.session(), {}).get('role') in WORK
+                if can_issue:
+                    modes += '<a href="?mode=team">팀 목록 QR 인쇄</a>'
+                options = f'<nav class="print-options" aria-label="배차표 인쇄 방식">{modes}</nav>'
                 current_road = DW.road_history_basis(CON) if positions else None
                 d = S.dispatch_sheet(CON, b["id"], protected=protected, route_positions=positions, current_road=current_road)
                 stamp = AS.print_sheet_stamp(CON, b["id"])
@@ -2684,16 +2703,22 @@ class Handler(BaseHTTPRequestHandler):
         else:
             columns = '<th>신청인</th><th>행정동</th><th>배출 위치</th><th>품목</th><th>이번 방문 수수료 (감면 전)</th>'
             note = '개인정보(이름·연락처·주소)가 들어 있습니다. 휴대폰 고장 대비 예비본으로만 쓰고, 업무가 끝나면 파쇄하세요. 결과는 휴대폰 앱에 기록합니다.'
+        attachment = ''
+        if can_issue and d['work_date'] >= S.today_kst():
+            attachment = f'''<section class="paper-tools"><button id="issue" data-batch="{e(b['id'])}"
+data-stamp="{e(stamp)}">이 배차표에 팀 목록 QR 첨부</button>
+<span>담당 수거원에게 줄 열쇠 쪽지와 팀 목록이 별도 쪽으로 인쇄됩니다.</span><p id="paper-status" role="status"></p></section>
+<script type="module" src="/screens/team-print.js"></script>'''
         page = f"""<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>배차표 {e(d['work_date'])} {e(d['crew'])}</title>
 <link rel="stylesheet" href="/print.css"><script src="/print.js" defer></script></head><body>
 <header><h1>대형폐기물 수거 배차표</h1><p>{e(d['work_date'])} · {e(d['crew'])} · 갱신본 {d['assign_ver']} · 수수료표 {e(d['fee_version'])}</p>
 <button type="button" id="print">인쇄</button></header>
-{options}<p class="warn">{note}</p>
+{options}{attachment}<p class="warn">{note}</p>
 <table><thead><tr><th>순서</th><th>도착·약속</th>{columns}<th>연락</th><th>수거</th></tr></thead>
 <tbody>{''.join(rows_html)}</tbody></table>
 {trip_summary}
 {route}
-<footer>출력 {e(d['printed_at'])} · 출력 기록은 변경 이력에 남습니다.</footer></body></html>"""
+<footer>출력 {e(d['printed_at'])} · 출력 기록은 변경 이력에 남습니다.</footer><div id="team-sheets" class="attached-sheets"></div></body></html>"""
         with LOCK:
             batch = S.one(CON, "SELECT crew_id, status FROM assignment_batch WHERE id=?", (b["id"],))
             if error := self._batch_print_access(batch or b):

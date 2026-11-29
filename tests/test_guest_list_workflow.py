@@ -27,6 +27,20 @@ def open_scanner(phone, pwa, *, deny_first=False):
     phone.get_by_role("button", name="수거팀으로 시작", exact=True).click()
     entry = phone.get_by_role("button", name="배차 QR로 업무 시작", exact=True)
     expect(entry).to_be_visible()
+    install_camera(phone, deny_first)
+    entry.click()
+    expect(phone).to_have_url(pwa + "#/guest-list")
+    steps = phone.get_by_role("list", name="배차 QR 읽는 순서")
+    expect(steps.locator('[aria-current="step"]')).to_contain_text("열쇠 QR")
+    expect(steps).to_contain_text("목록 QR")
+    if deny_first:
+        expect(phone.get_by_text("카메라 권한을 허용해 주세요.", exact=False)).to_be_in_viewport()
+        phone.get_by_role("button", name="카메라 다시 열기").click()
+    expect(phone.locator("video")).to_have_js_property("paused", False)
+    assert phone.evaluate("window.cameraStarts") == (2 if deny_first else 1)
+
+
+def install_camera(phone, deny_first=False):
     phone.evaluate("""denyFirst => {
         const canvas = document.createElement('canvas'); canvas.width = canvas.height = 820;
         window.cameraCanvas = canvas;
@@ -44,16 +58,6 @@ def open_scanner(phone, pwa, *, deny_first=False):
             redraw(); return stream;
         };
     }""", deny_first)
-    entry.click()
-    expect(phone).to_have_url(pwa + "#/guest-list")
-    steps = phone.get_by_role("list", name="배차 QR 읽는 순서")
-    expect(steps.locator('[aria-current="step"]')).to_contain_text("열쇠 QR")
-    expect(steps).to_contain_text("목록 QR")
-    if deny_first:
-        expect(phone.get_by_text("카메라 권한을 허용해 주세요.", exact=False)).to_be_in_viewport()
-        phone.get_by_role("button", name="카메라 다시 열기").click()
-    expect(phone.locator("video")).to_have_js_property("paused", False)
-    assert phone.evaluate("window.cameraStarts") == (2 if deny_first else 1)
 
 
 def cancel_during_permission_prompt(phone):
@@ -89,6 +93,10 @@ def assign_visit(pc, office):
                               "password": "guest-list-fixture-password"})
     day = api(pc, office, "bootstrap")["today"]
     crew = api(pc, office, "crews", {"name": "가상 방문팀", "capacity_m3": 12})["id"]
+    return add_visit(pc, office, day, crew)
+
+
+def add_visit(pc, office, day, crew):
     fee = next(r for r in json.loads((ROOT / "data/fee_table.json").read_text(encoding="utf8"))["rows"]
                if r["status"] == "CONFIRMED" and r["price"] > 0)
     address = "가상구 시험로 123"

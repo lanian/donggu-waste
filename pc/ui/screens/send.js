@@ -68,6 +68,7 @@ async function screenSend(batchArg) {
           h('h2', {}, `${b.crew_name} · ${b.stops.length}곳 `, b.assign_ver > 1 ? h('span', { class: 'muted' }, `${b.assign_ver}차 목록 `) : null, b.crew_archived ? chip('보관된 팀') : b.status === 'ACTIVE' ? chip('현재', 'ok') : chip('이전 목록')),
           h('div', { class: 'row' },
           canSend && !past ? btn('현장 업무 QR', wrap((e) => showGuest(b, e.currentTarget, workBadge), msg), 'primary') : null,
+          canSend && !past ? btn('팀 목록 QR 인쇄', () => window.open('/print/batch/' + b.id.slice(0, 8) + '?mode=team', 'dg-print')) : null,
           canSend && !past ? btn('미등록폰 조회용 QR', wrap((e) => showGuest(b, e.currentTarget), msg)) : null,
           b.status === 'ACTIVE' ? btn('배차표 인쇄', () => window.open('/print/batch/' + b.id.slice(0, 8), 'dg-print'), 'small') : null,
           canSend && b.device_id ? h('span', { class: 'row' }, '등록폰', btn('QR 표시', wrap(async () => {
