@@ -101,6 +101,7 @@ jobs:
       - run: python tests/test_pc_server_bind.py
       - run: python tests/test_pc_unread_body.py   # 본문을 읽기 전 거절해도 응답이 끊기지 않음(Windows RST)
       - run: python tests/test_dong_work.py
+      - run: python tests/test_dong_workload.py
       - run: python tests/test_request_followups.py
       - run: python tests/test_request_progress.py
       - run: python tests/test_dong_auto.py

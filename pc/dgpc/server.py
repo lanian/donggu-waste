@@ -41,6 +41,7 @@ import queue
 
 from . import area as A, assign as AS, backup as BK, dong_work as DW, external as X, finance as FN, followups as FU, geo, ops as OPS, osrm, privacy as PV, routing, service as S, store, users as U
 from .paths import resource_root
+from . import dong_performance
 from . import device_approval, guest_list, guest_work
 from . import numbered_labels as NL, label_auto as LA, official_forms as OF, operation_print as OP, pc_collection as PC, reports as RP, route_depots as DP, vworld as VW
 
@@ -886,6 +887,11 @@ class Handler(BaseHTTPRequestHandler):
     def ep_dong_work(self, qs):
         """현재 허용된 동의 기준일 현황과 안전한 배정 정보."""
         return DW.overview(self.c, self.user, qs.get("date"), qs.get("dong") or "all")
+
+    @endpoint("GET", "dong-work/performance", DW.READ_ROLES, lock="write")
+    def ep_dong_work_performance(self, qs):
+        """담당 범위의 기간별 수거 실적·업무강도와 배출표·수납 비교."""
+        return dong_performance.report(self.c, self.user, qs)
 
     @endpoint("GET", "dong-work/requests", DW.READ_ROLES, lock="write",
               access=("LIST", lambda h, out, qs: ("", len(out["rows"]), "동별 접수 목록")))

@@ -63,6 +63,7 @@ FIXTURE = r"""async ({role}) => {
   const row={id:'r1',receipt_no:'DG-20261108-0001',req_ver:2,name:'가상 주민',phone:'01012345678',address:'가상로 1',dong:'가상1동',dong_id:'d1',planned_date:date,status:'RECEIVED',channel:'전화',items:window.__requestItems||[{line_id:'l1',name:'가상 의자',spec:'일반',unit:'EA',unit_label:'개',qty:1}],locked_lines:[],versions:[]};
   let out={};
   if(endpoint==='dong-work')out={date,selected_dong:dong,scope:{mode:role==='DONG'?'assigned':'all',dong_ids:['d1','d2']},dongs:window.__dongs,crews:window.__crews,summary:metrics,rows:window.__dongs.map(d=>({...d,...metrics}))};
+  else if(endpoint==='dong-work/performance')out=window.__performance(dong,u.searchParams);
   else if(endpoint==='dong-work/requests'&&(options.method||'GET')==='GET')out={rows:[{...row,name:'가상 주민 '+dong}],total:1,page:1,pages:1};
   else if(endpoint==='dong-work/requests/r1'&&(options.method||'GET')==='GET')out={...row,...window.__detailFields};
   else if(endpoint==='dong-work/requests')out={id:'r1',receipt_no:row.receipt_no,warnings:[]};
@@ -120,6 +121,84 @@ def boundary_regressions(browser, url):
         ok(True, '담당 동 경계만 표시 · 키보드 선택과 강조 · 사용자 정의 동의 빈 상태')
     finally:
         ctx.close()
+
+
+def performance_regressions(browser, url):
+    context, page = mount(browser, url)
+    try:
+        page.evaluate("""() => {window.__performance = (dong, qs) => {
+            const all = window.__performanceEmpty ? [] : window.__dongs.filter(d => dong === 'all' || d.id === dong);
+            const current = {received:4,done:3,partial:1,not_collected:0,on_hold:0,cancelled:0,
+                done_rate:75,lead_days:2,visits:4,work_min:90,extra_min:10,min_per_visit:22.5,
+                volume_m3:3.25,heavy_visits:1,units:6,label_used:4,stock:9,levied:7000,unpaid:2000,
+                pay:6000,refund:1000,net:5000,amount_pending:1};
+            const previous = {...current,min_per_visit:20,done_rate:50,volume_m3:2,net:6000};
+            return {start:qs.get('start'),end:qs.get('end'),previous_start:'2026-10-01',previous_end:'2026-10-08',
+                rows:all.map(d => ({id:d.id,name:d.name,current:d.id==='d2'?{...current,min_per_visit:null}:current,previous}))};
+        }}""")
+        calls = "() => window.__calls.filter(c => c.endpoint === 'dong-work/performance')"
+        assert not page.evaluate(calls)
+        toggle = page.get_by_role('button', name='실적 분석', exact=True)
+        toggle.click()
+        panel = page.get_by_role('region', name='동별 실적 분석')
+        expect(panel.get_by_role('table')).to_be_visible()
+        assert set(page.evaluate(calls)[0]['search'][1:].split('&')) == {'start=2026-11-01','end=2026-11-08','dong=all'}
+        expect(panel).to_contain_text('2026-10-01')
+        expect(panel.get_by_role('columnheader', name='방문당 작업시간')).to_be_visible()
+        row = panel.get_by_role('row', name='가상1동', exact=False)
+        expect(row).to_contain_text('22.5분')
+        expect(row).to_contain_text('+2.5분')
+        expect(row).to_contain_text('+1.25㎥')
+        expect(panel.get_by_role('row', name='가상2동', exact=False)).to_contain_text('—')
+        panel.get_by_role('button', name='수거 실적').click()
+        expect(row).to_contain_text('+25%p')
+        panel.get_by_role('button', name='배출표·수납').click()
+        expect(row).to_contain_text('6,000원')
+        expect(row).to_contain_text('−1,000원')
+        assert len(page.evaluate(calls)) == 1
+        ok(True, '실적을 열 때만 조회하고 수거·업무강도·수납 지표의 단위와 이전 기간 증감을 표시한다')
+
+        page.evaluate("window.__hold='dong-work/performance'")
+        panel.get_by_role('button', name='지난달', exact=True).click()
+        page.wait_for_function('window.__gates.length===1')
+        assert 'end=2026-10-31' in page.evaluate(calls)[-1]['search']
+        page.get_by_label('행정동 범위', exact=True).select_option('d2')
+        expect(panel.get_by_role('rowheader', name='가상2동')).to_be_visible()
+        page.evaluate('window.__gates.shift()()')
+        expect(panel.get_by_role('rowheader', name='가상1동')).to_have_count(0)
+        page.get_by_label('업무 기준일', exact=True).fill('2026-12-02')
+        expect(panel.get_by_label('분석 시작일')).to_have_value('2026-11-01')
+        expect(panel.get_by_label('분석 종료일')).to_have_value('2026-11-30')
+        start, end = panel.get_by_label('분석 시작일'), panel.get_by_label('분석 종료일')
+        start.fill('2026-12-05')
+        panel.get_by_role('button', name='기간 조회').click()
+        expect(panel.get_by_role('alert')).to_be_visible()
+        end.fill('2026-12-09')
+        page.evaluate("window.__fail='dong-work/performance'")
+        panel.get_by_role('button', name='기간 조회').click()
+        expect(panel.get_by_role('alert')).to_contain_text('가상 권한')
+        panel.get_by_role('button', name='다시 시도').click()
+        expect(panel.get_by_role('rowheader', name='가상2동')).to_be_visible()
+        assert 'start=2026-12-05' in page.evaluate(calls)[-1]['search']
+        ok(True, '동과 기준일 변경, 직접 조회 검증·재시도 및 늦은 이전 동 응답을 처리한다')
+        page.set_viewport_size({'width':390, 'height':844})
+        assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
+        toggle.click()
+        expect(panel).to_be_hidden()
+        page.evaluate('window.__performanceEmpty=true')
+        toggle.click()
+        expect(panel).to_contain_text('표시할 행정동이 없습니다')
+        expect(panel.get_by_role('table')).to_have_count(0)
+        page.evaluate("window.__performanceEmpty=false;window.__hold='dong-work/performance'")
+        panel.get_by_role('button', name='이번 달', exact=True).click()
+        page.wait_for_function('window.__gates.length===1')
+        page.evaluate("async () => {window.__boot('new-session');await window.__mount();window.__gates.shift()()}")
+        expect(panel).to_be_hidden()
+        expect(panel.get_by_role('table')).to_have_count(0)
+        ok(True, '표시할 동이 없을 때와 계정 전환 시 이전 실적을 비운다')
+        assert all(c['method']=='GET' for c in page.evaluate(calls))
+    finally:
+        context.close()
 
 
 def location_is_new(page):
@@ -608,6 +687,7 @@ def main():
             selected = os.environ.get('DG_DONG_UI_CASE')
             cases = {'cancel': cancel_reason_regressions, 'price': stored_price_regressions, 'duplicate': duplicate_scope_regressions, 'auth': reauthentication_regressions, 'race': pending_save_draft_regression, 'address': address_dong_regressions, 'collection_time': collection_time_regressions}
             cases['boundaries'] = boundary_regressions
+            cases['performance'] = performance_regressions
             if selected:
                 cases[selected](browser, url)
             else:

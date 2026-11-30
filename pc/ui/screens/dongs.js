@@ -9,6 +9,7 @@ import { progressCell, progressPanel } from './request_progress.js';
 import { nearbyRequests } from './nearby_requests.js';
 import { addressDongSelection } from './address_dong.js';
 import { dongAreaMap } from './dong_area_map.js';
+import { dongPerformance } from './dong_performance.js';
 
 const READ = new Set(['ADMIN', 'INTAKE', 'LEAD', 'DONG']);
 const WRITE = new Set(['ADMIN', 'INTAKE', 'DONG']);
@@ -50,6 +51,7 @@ async function screenDongs(arg = null) {
   const calc = canWrite ? btn('노선 계산', () => calculate(), '', { disabled: true }) : null;
   const assign = canWrite ? btn('배정 확정', () => commit(), 'primary', { disabled: true }) : null;
   const scopeText = h('p', { class: 'dw-scope' }, scoped ? '지정된 담당 동의 자료만 표시합니다.' : '전체 동과 개별 동을 한 화면에서 관리합니다.');
+  const performance = dongPerformance({ getScope: () => ({ date: s.date, dong: s.dong }), isCurrent: current, owner: s.owner });
 
   function syncActions() {
     if (!canWrite) return;
@@ -117,6 +119,7 @@ async function screenDongs(arg = null) {
   }
   async function load() {
     if (!current()) return;
+    performance.refreshScope();
     const seq = ++loadSeq, key = scopeKey(), qs = new URLSearchParams({ date: s.date, dong: s.dong });
     const listQs = new URLSearchParams({ ...Object.fromEntries(qs), q: s.q, bucket: s.bucket, page: s.page });
     const valid = () => current() && seq === loadSeq && key === scopeKey();
@@ -466,13 +469,13 @@ async function screenDongs(arg = null) {
   }
   view = h('section', { class: 'dong-workspace' },
     h('div', { class: 'dw-heading' }, h('div', {}, h('span', { class: 'dw-eyebrow' }, '동별 통합 업무'), h('h1', {}, '동별 관리'), scopeText),
-      h('div', { class: 'dw-actions' }, btn('빠른 수수료 계산', () => go('#/calculator')), create, calc, assign)),
+      h('div', { class: 'dw-actions' }, btn('빠른 수수료 계산', () => go('#/calculator')), performance.toggle, create, calc, assign)),
     h('div', { class: 'dw-filters', role: 'search', 'aria-label': '동별 조회조건' }, h('label', { class: 'f' }, '집계·배차 기준일', date), dayOff, h('label', { class: 'f' }, '행정동 범위', dong),
       h('label', { class: 'f dw-search' }, '접수 찾기', search), btn('조회', () => { s.page = 1; load(); }), btn('집계 CSV', exportSummary, 'small')),
     h('div', { class: 'row', role: 'group', 'aria-label': '날짜 빠른 조회' }, btn('이전날', () => selectDay(moveDay(s.date, -1)), 'small'),
       btn('오늘', () => selectDay(kstDay()), 'small'), btn('다음날', () => selectDay(moveDay(s.date, 1)), 'small'),
       btn('전체 기간 조회', () => pickBucket('all'), 'small'), h('span', { class: 'muted small' }, '전체 기간 조회는 완료·취소도 포함합니다. 집계·노선은 기준일을 따릅니다.')),
-    teamBox, msg, body, areaMap, followupQueue({ scoped: true }), list, routes);
+    performance.panel, teamBox, msg, body, areaMap, followupQueue({ scoped: true }), list, routes);
   invalidate(); setTimeout(load, 0);
   return view;
 }

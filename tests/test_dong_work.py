@@ -97,6 +97,36 @@ class DongWorkHTTPTest(SessionHTTPTestCase):
     def change_dongs(self, uid, dongs):
         return self.post(f"users/{uid}/dongs", {"dong_ids": dongs}, self.admin_cookie)
 
+    def test_performance_scope_periods_money_and_stock(self):
+        _, single = self.account()
+        path = "dong-work/performance?start=2026-11-01&end=2026-11-30"
+        with SV.LOCK:
+            self.con.execute("UPDATE request SET received_at='2026-10-31T15:00:00Z' WHERE id=?", (self.ra,))
+            self.con.execute("UPDATE request SET received_at='2026-10-31T14:59:59Z' WHERE id=?", (self.rb,))
+            from dgpc import numbered_labels as labels
+            labels.receive_range(self.con, "81001", "81003", dong_id=self.a, received_on="2026-10-01")
+            labels.use_number(self.con, "81001", self.ra)
+            self.con.execute("UPDATE numbered_label SET used_at='2026-11-08T04:00:00Z' WHERE number_key='81001'")
+            for pid, kind, amount, void in [("p1", "PAY", 9000, None), ("p2", "REFUND", 2000, None), ("p3", "PAY", 1000, "취소")]:
+                self.con.execute("""INSERT INTO payment(id,request_id,kind,amount,method,paid_on,recorded_at,void_reason)
+                    VALUES(?,?,?,?,?,'2026-11-15','2026-11-15T00:00:00Z',?)""",
+                    (pid, self.ra, kind, amount, "CASH", void))
+        status, result = self.get(path, single)
+        self.assertEqual(status, 200, result)
+        self.assertEqual((result["previous_start"], result["previous_end"]), ("2026-10-01", "2026-10-31"))
+        self.assertEqual([r["name"] for r in result["rows"]], ["가상A동"])
+        row = result["rows"][0]
+        self.assertEqual((row["current"]["received"], row["previous"]["received"]), (1, 0))
+        self.assertIsNone(row["previous"]["done_rate"])
+        self.assertIsNone(row["current"]["min_per_visit"])
+        self.assertEqual([row["current"][k] for k in ("pay", "refund", "net", "stock", "label_used")], [9000, 2000, 7000, 2, 1])
+        self.assertNotIn("stock", row["previous"])
+        self.assertEqual(self.get(path + "&dong=" + self.b, single)[0], 403)
+        self.assertEqual(self.get(path + "&dong=-", single)[0], 403)
+        status, result = self.get(path + "&dong=" + self.b)
+        self.assertEqual((status, result["rows"][0]["previous"]["received"]), (200, 1))
+        self.assertEqual(self.get("dong-work/performance?start=2026-11-03&end=2026-11-02", single)[0], 400)
+
     def basis(self, cookie, dong="all", crew=None):
         status, out, _ = self.post("dong-work/route", {"date": self.day, "dong": dong, "crew_ids": [crew or self.crew]}, cookie)
         self.assertEqual(status, 200, out)
@@ -115,6 +145,33 @@ class DongWorkHTTPTest(SessionHTTPTestCase):
         self.assertEqual(S.user_prefs(self.con, self.admin_id), {"theme": "dark", "font": 17})
         self.assertEqual(self.con.execute("PRAGMA foreign_key_check").fetchall(), [])
         self.assertTrue(S.check_login(self.con, "session_admin", "session-admin-test-123"))
+
+    def test_performance_real_partial_then_revisit_across_month(self):
+        from dgpc import numbered_labels, pc_collection, routing
+        request = S.create_request(self.con, self.payload(self.a, extra_work_min=20,
+                                   items=[{**self.request_body()["items"][0], "qty": 3}]))
+        rid = request["id"]
+        with SV.LOCK:
+            numbered_labels.receive_range(self.con, "89001", "89004", dong_id=self.a, received_on="2026-10-01")
+            self.con.execute("UPDATE request SET received_at='2026-10-30T08:00:00Z' WHERE id=?", (rid,))
+            for day, qty in (("2026-10-31", 1), ("2026-11-02", 2)):
+                detail = S.get_request(self.con, rid)
+                line = detail["collection"]["lines"][0]
+                pc_collection.save(self.con, rid, {"req_ver": detail["req_ver"], "basis": detail["collection"]["basis"],
+                    "collected_on": day, "client_req_id": "performance-" + day, "reason": "가상 시험", "labels_checked": True,
+                    "items": [{"line_id": line["line_id"], "qty": qty}]})
+        status, result = self.get("dong-work/performance?start=2026-11-01&end=2026-11-30&dong=" + self.a)
+        self.assertEqual(status, 200, result)
+        row = result["rows"][0]
+        now, prior = row["current"], row["previous"]
+        for metrics, qty, extra in [(now, 2, 0), (prior, 1, 20)]:
+            self.assertEqual([metrics[k] for k in ("visits", "units", "label_used", "extra_min")], [1, qty, qty, extra])
+            work = routing.work_min([{**detail["state"]["lines"][0], "qty": qty}]) + extra
+            self.assertEqual((metrics["work_min"], metrics["min_per_visit"]), (work, work))
+        self.assertEqual(now["stock"], 1)
+        self.assertEqual((prior["done_rate"], prior["lead_days"]), (100, 3))
+        self.assertGreater(prior["levied"], 0)
+        self.assertEqual(prior["unpaid"], prior["levied"])
 
     def test_single_multi_and_global_dong_selection(self):
         _, single = self.account()

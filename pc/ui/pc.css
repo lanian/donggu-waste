@@ -1363,6 +1363,17 @@ table.conflicts tr.grp .row { gap: 6px; align-items: center; }
 .dong-workspace .dw-heading h1 { margin: 0; letter-spacing: -.04em; }
 .dong-workspace .dw-scope { margin: 8px 0 0; color: var(--muted); font-size: .83rem; line-height: 1.6; }
 .dong-workspace .dw-actions { display: flex; flex-wrap: wrap; gap: 8px; align-self: center; }
+.dw-analysis { min-width: 0; margin-block: 12px; }
+.dw-analysis [aria-pressed="true"] { background: var(--navy-tint); color: var(--navy-ink); border-color: var(--link); }
+.dw-analysis-controls, .dw-analysis-views { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 0 14px 10px; }
+.dw-analysis > [role="status"], .dw-analysis-result > p { margin: 3px 14px 8px; }
+.dw-analysis-note { font-size: .87rem; line-height: 1.5; }
+.dw-analysis-basis { margin: 4px 14px 9px; font-size: .83rem; }
+.dw-analysis-basis summary { cursor: pointer; color: var(--link); }
+.dw-analysis-basis p { margin: 5px 0; }
+.dw-analysis td { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.dw-analysis td small { display: block; color: var(--muted); font-size: .79rem; }
+.dw-analysis th { white-space: nowrap; }
 .dong-workspace .dw-actions button { min-height: 40px; padding-inline: 16px; white-space: nowrap; }
 .dong-workspace .dw-actions button:first-child { margin-right: 6px; }
 .dong-workspace .dw-filters { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; padding: 16px 18px; border: 1px solid var(--line-2); background: var(--surface); border-radius: 10px; }
