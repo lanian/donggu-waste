@@ -2349,7 +2349,7 @@ def v13():
        "초성 검색은 저장한 초성 열로(SQL)")
     for _ in range(3):
         mk("쪽나눔", phone="010-0000-9308", planned_date="2026-12-01")
-    pg = S.search_requests(con, {"date": "2026-12-01", "size": 2, "page": 2})
+    pg = S.search_requests(con, {"q": "쪽나눔", "date": "2026-12-01", "size": 2, "page": 2})
     ok(pg["total"] == 3 and pg["pages"] == 2 and len(pg["rows"]) == 1 and pg["counts"]["ALL"] == 3, "목록 쪽 나눔·건수는 SQL(LIMIT/OFFSET·COUNT)")
 
     # 22. 운영 준비 점검
@@ -2692,7 +2692,9 @@ def v13_refactor():
                   "numbered-labels/{id}/void", "numbered-labels/stock-dong", "label-auto/sync", "reports/forms/download", "requests/{id}/collection"), ("ADMIN", "INTAKE")),
         ("POST", ("numbered-labels/{id}/print", "reports/print"), ("ADMIN", "INTAKE", "LEAD")),
         ("GET", ("dong-work", "dong-work/requests", "dong-work/requests/{id}", "dong-work/duplicates",
+                 "dong-work/performance", "dong-work/requests/{id}/nearby",
                  "dong-work/dong-detect", "dong-work/geocode", "dong-work/assignments", "dong-work/summary.csv"), ("ADMIN", "INTAKE", "LEAD", "DONG")),
+        ("GET", ("requests/{id}/nearby",), ("ADMIN", "INTAKE", "FIELD", "LEAD")),
         ("POST", ("dong-work/requests", "dong-work/requests/{id}", "dong-work/requests/{id}/cancel",
                   "dong-work/requests/{id}/collection", "dong-work/route", "dong-work/assign"), ("ADMIN", "INTAKE", "DONG")),
         ("GET", ("dong-work/followups", "dong-work/followups/{id}"), ("ADMIN", "INTAKE", "LEAD", "DONG")),
@@ -2725,6 +2727,7 @@ def v13_refactor():
     ok(all(SV.match(x["method"], sample(x["path"]))[0] is cur[(x["method"], x["path"])] for x in snap),
        "견본 주소가 모두 자기 경로로 맞춰짐(앞 경로에 가려지는 것 없음)")
     scoped_reads = {"bootstrap", "me", "dong-work", "dong-work/requests", "dong-work/requests/{id}", "dong-work/duplicates",
+                    "dong-work/performance", "dong-work/requests/{id}/nearby", "requests/{id}/nearby",
                     "dong-work/dong-detect", "dong-work/geocode", "dong-work/assignments", "dong-work/summary.csv", "dong-work/followups", "dong-work/followups/{id}"}
     ok(all(r.lock == ("write" if r.pattern in scoped_reads else "read") for r in SV.ROUTES if r.method == "GET") and
        {r.pattern for r in SV.ROUTES if r.lock == "none"} == {"import/result", "import/photos", "import/solo", "requests/import", "recon", "addr-import",
