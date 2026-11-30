@@ -13,7 +13,13 @@ function workItems(rows, additions) {
   if ((!additions && !rows.length) || rows.length > 100) throw new Error('품목은 한 기록에 100개까지 입력할 수 있습니다.');
   return rows.map((row) => {
     const name = text(row.name, '품목명', 60), qty = number(row.qty, '품목 수량', 9999, 1);
-    return additions ? {name, qty, collected:number(row.collected, '추가 품목 수거 수량', qty)} : {name, qty};
+    const item = {name, qty};
+    if (row.fee_rate_id != null || row.fee_version_id != null) {
+      item.fee_rate_id = text(row.fee_rate_id, '공식 품목 번호', 80);
+      item.fee_version_id = text(row.fee_version_id, '요금표 버전', 80);
+    }
+    if (additions) item.collected = number(row.collected, '추가 품목 수거 수량', qty);
+    return item;
   });
 }
 export function collectEntry(id, stop, form) {

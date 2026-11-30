@@ -11,6 +11,10 @@ from dgpc.derive import derive
 SOURCE = 'PC-COLLECTION'
 
 
+class LabelsNotChecked(C.UserError):
+    """수거한 수량의 실물 배출표 확인이 필요함."""
+
+
 def revision(con, rid):
     entry = C.one(con, """SELECT json_extract(body_json,'$.pc_req_ver') AS version FROM result_event
         WHERE request_id=? AND device_id=? AND kind='ATTEMPT' AND apply_status='APPLIED' ORDER BY rowid DESC LIMIT 1""", (rid, SOURCE))
@@ -136,8 +140,8 @@ def _save(con, req, data, guest_entry):
     results.extend({'line_id': item['line_id'], 'qty_confirmed': item['qty'], 'qty_collected': qty} for item, qty in additions)
     total = sum(item['qty_collected'] for item in results)
     added = total - current['previous_total']
-    if not guest_entry and added and data.get('labels_checked') is not True:
-        raise C.UserError('이번 수거 수량만큼 실물 배출표를 확인해 주세요.')
+    if added and data.get('labels_checked') is not True:
+        raise LabelsNotChecked('이번 수거 수량만큼 실물 배출표를 확인해 주세요.')
     remaining = sum(item['qty_confirmed'] for item in results) - total
     outcome = 'DONE' if total and remaining == 0 else 'PARTIAL' if total else 'NOT_COLLECTED'
     reason = data.get('reason', '')
@@ -169,12 +173,14 @@ def _save(con, req, data, guest_entry):
     if reason.strip():
         event('FIELD_MEMO', {'text': 'PC 수거 입력: ' + reason.strip(), 'source': 'PC'})
     visit = {'outcome': outcome, 'source': 'PC', 'pc_req_ver': version, 'worker': C.ACTOR.get()}
-    if added and not guest_entry:
+    if added:
         visit['labels_checked'] = True
+        if guest_entry:
+            visit['label_confirmation_source'] = data['label_confirmation_source']
     event_id = event('ATTEMPT', visit)
     _refresh_status(con, rid)
     con.execute('UPDATE request SET completed_at=?,updated_at=? WHERE id=?', (at, imported, rid))
-    counts = label_auto.sync(con, [rid], required_visit=(event_id, added) if added and not guest_entry else None)
+    counts = label_auto.sync(con, [rid], required_visit=(event_id, added) if added else None)
     response = {'id': rid, 'req_ver': version, 'status': outcome, 'collected_on': day, 'added': added, 'total': total,
                 'labels_assigned': counts['new_assigned'], 'labels_pending': counts['pending']}
     if not guest_entry:

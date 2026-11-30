@@ -14,6 +14,10 @@ from dgpc.collection import read_traces
 _ISSUE_PAGE_SIZE = 50
 
 
+class InsufficientStock(C.UserError):
+    """이 방문의 모든 수거품에 배출표를 배정할 수 없음."""
+
+
 def _requests(con, request_ids=None, dong_id=None):
     where, args = [], []
     if request_ids is not None:
@@ -146,7 +150,7 @@ def _insert(con, label, segment, unit, automatic):
 
 
 def sync(con, request_ids=None, *, dong_id=None, required_visit=None):
-    """PC 직접 수거로 추가한 단위는 모두 배정해야 같은 트랜잭션에서 확정한다."""
+    """필수 배정 방문의 수거 단위는 모두 같은 트랜잭션에서 확정한다."""
     from dgpc import numbered_labels as NL
     NL._writable(con)
     changes = {"new_assigned": 0, "adopted": 0, "voided": 0, "updated": 0}
@@ -236,7 +240,7 @@ def sync(con, request_ids=None, *, dong_id=None, required_visit=None):
             covered = sum(coverage[(s["request_id"], s["line_id"], s["start"])]["assigned"]
                           for s in segments if s["source_event"] == event_id)
             if covered < added:
-                raise C.UserError(f"이번 수거 {added}개에 배정할 배출표가 {added - covered}장 부족합니다. "
+                raise InsufficientStock(f"이번 수거 {added}개에 배정할 배출표가 {added - covered}장 부족합니다. "
                                   "수거일과 행정동 재고를 확인하거나 이번 수거 개수를 줄여 주세요.")
         counts["manual_excess"] += _unmatched_manual(con, reqs)
         return {**changes, **counts}

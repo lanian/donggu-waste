@@ -38,10 +38,14 @@ export const isAllowedMapUrl = (url) => {
   return !m || Number(m[1]) <= MAX_TILE_ZOOM;
 };
 
-export async function createMap(container, { center = DEFAULT_CENTER, zoom = 14 } = {}) {
+export const localMapStyle = () => ({ version: 8, sources: {}, layers: [
+  { id: 'local-background', type: 'background', paint: { 'background-color': '#eef1f4' } },
+] });
+
+export async function createMap(container, { center = DEFAULT_CENTER, zoom = 14, online = true } = {}) {
   const ml = await loadLib();
   const map = new ml.Map({
-    container, style: STYLE_URL, center, zoom,
+    container, style: online ? STYLE_URL : localMapStyle(), center, zoom,
     attributionControl: { compact: true },
     localIdeographFontFamily: KO_FONTS, // 한글은 휴대폰 글꼴로 그려 글꼴 요청을 줄인다
     cooperativeGestures: false,

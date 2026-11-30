@@ -127,6 +127,7 @@ def route_histories(result, requests, road_basis, endpoint, road_status):
             'stop_digest': _stop_digest(stops),
             'waypoint_digest': _digest([[s['request_id'] for s in stops], points]),
             'depot': depot, 'end': end, 'unload_site': unload_site, 'path': path,
+            'end_kind': 'end' if result.get('end_site') else 'depot',
             'road_basis': road_basis, 'matrix_source': source,
             'matrix_note': result.get('matrix_note', ''), 'start': route.get('start'), 'end_at': route.get('end'),
             'estimated_legs': route.get('estimated_legs', []),

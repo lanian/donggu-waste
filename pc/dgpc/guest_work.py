@@ -20,13 +20,17 @@ from dgpc import (
     assign,
     core,
     devices,
+    fees,
     guest_list,
+    label_auto,
     pc_collection,
     privacy,
     results,
 )
 
 TICKET_TYPE = b"dg.guest-work-ticket/1"
+ACK_MAGIC = b"DGACKKEY"
+ACK_DOMAIN = b"dg.guest-work-applied/1\0"
 RETURN_SCHEMA = "dg.guest-return/1"
 MAX_WIRE = 2 * 1024 * 1024
 REVIEW_SECONDS = 10 * 60
@@ -55,6 +59,10 @@ def _pc_secret(con, purpose):
     return hmac.digest(secret, purpose, "sha256")
 
 
+def _ticket_header(con):
+    return ACK_MAGIC + devices.P.pub_raw(devices.pc_key(con, "sign"))
+
+
 def _work_fields(con, daylist, batch, issue_no):
     if core.close_info(con, batch["work_date"]):
         raise core.UserError("이미 마감한 날짜의 현장 업무는 발급할 수 없습니다.")
@@ -79,14 +87,16 @@ def _work_fields(con, daylist, batch, issue_no):
         "key": key,
     }
     iv = os.urandom(12)
-    sealed = AESGCM(_pc_secret(con, TICKET_TYPE)).encrypt(iv, zlib.compress(_json(ticket)), TICKET_TYPE)
-    return {"ticket": _encode(iv + sealed), "return_key": key}
+    header = _ticket_header(con)
+    sealed = AESGCM(_pc_secret(con, TICKET_TYPE)).encrypt(iv, zlib.compress(_json(ticket)), TICKET_TYPE + header)
+    return {"ticket": _encode(header + iv + sealed), "return_key": key}
 
 
 def issue(con, body):
     if not isinstance(body, dict):
         raise core.UserError("배차 목록을 선택해 주세요.")
-    return guest_list.issue(con, body.get("batch_id"), work_fields=_work_fields, include_nearby=body.get("include_nearby"))
+    return guest_list.issue(con, body.get("batch_id"), work_fields=_work_fields,
+                            include_nearby=body.get("include_nearby"), include_route=body.get("include_route"))
 
 
 def _open_file(con, file):
@@ -98,7 +108,9 @@ def _open_file(con, file):
         ):
             raise ValueError("schema")
         sealed = _decode(file["ticket"])
-        data = AESGCM(_pc_secret(con, TICKET_TYPE)).decrypt(sealed[:12], sealed[12:], TICKET_TYPE)
+        header = sealed[:len(ACK_MAGIC) + 65] if sealed.startswith(ACK_MAGIC) else b""
+        sealed = sealed[len(header):]
+        data = AESGCM(_pc_secret(con, TICKET_TYPE)).decrypt(sealed[:12], sealed[12:], TICKET_TYPE + header)
         ticket = json.loads(zlib.decompress(data))
         iv = _decode(file["iv"], 16)
         if len(iv) != 12:
@@ -112,7 +124,7 @@ def _open_file(con, file):
         entries = decoded["entries"]
         if not isinstance(entries, list) or not 1 <= len(entries) <= 500:
             raise ValueError("entries")
-        return ticket, entries
+        return ticket, entries, payload
     except (InvalidTag, UnicodeError, ValueError, binascii.Error, zlib.error, RecursionError) as exc:
         raise core.UserError("이 PC에서 발급한 현장 업무의 결과 파일인지 확인해 주세요.") from exc
 
@@ -133,26 +145,51 @@ def _text(value, label, maximum, *, optional=False):
     return value.strip()
 
 
-def _items(items, *, additions=False):
+def _items(con, items, *, additions=False):
     if not isinstance(items, list) or len(items) > 100 or (not additions and not items):
         raise core.UserError("현장 품목을 확인해 주세요. 한 기록에 100종까지 입력할 수 있습니다.")
-    rows = []
+    if not items:
+        return [], []
+    rows, descriptions = [], []
+    fields = {"name", "qty", "collected"} if additions else {"name", "qty"}
+    rate_fields = fields | {"fee_rate_id", "fee_version_id"}
+    catalog, version = fees.fee_rows(con), fees.fee_state(con)
     for item in items:
-        if not isinstance(item, dict) or set(item) != ({"name", "qty", "collected"} if additions else {"name", "qty"}):
+        if not isinstance(item, dict) or set(item) not in (fields, rate_fields):
             raise core.UserError("현장 품목 형식을 확인해 주세요.")
         name = _text(item["name"], "품목명", 60)
         qty = _number(item["qty"], "현장 수량", 1)
         row = {"name": name, "qty": qty}
+        price = "단가 확인 대기"
+        unit = "개"
+        if "fee_rate_id" in item:
+            rate_id = _text(item["fee_rate_id"], "공식 품목 번호", 80)
+            source = _text(item["fee_version_id"], "휴대폰 요금표 버전", 80)
+            base = re.escape(version["base_version"])
+            rate = catalog.get(rate_id) if re.fullmatch(base + r"(?:-r[1-9]\d*)?", source) else None
+            if rate:
+                row.update(name=rate["name"], fee_rate_id=rate_id)
+                name = " ".join(filter(None, (rate["name"], rate["spec"])))
+                unit = rate["unit_label"]
+                if rate["status"] == "CONFIRMED":
+                    price = f"{rate['price']:,}원 × {qty} = {rate['price'] * qty:,}원"
+                if source != version["version_id"]:
+                    price += f" · PC 현행 요금표 {version['version_id']} 적용"
+            else:
+                price += " · PC에서 공식 규격 재확인"
+        description = f"{name} {qty}{unit} · {price}"
         if additions:
             collected = _number(item["collected"], "수거 수량")
             if collected > qty:
                 raise core.UserError("수거 수량이 현장 확인 수량을 넘습니다.")
             row.update(confirmed_qty=qty, qty=collected)
+            description = f"추가 {description} · 수거 {collected}{unit}"
         rows.append(row)
-    return rows
+        descriptions.append(description)
+    return rows, descriptions
 
 
-def _prepare_collection(con, ticket, entry):
+def _prepare_collection(con, ticket, entry, pc_checked):
     ref = ticket["stops"].get(str(entry["seq"]))
     if type(entry["seq"]) is not int or not ref:
         raise core.UserError("이번 배차에 없는 방문 순번입니다.")
@@ -186,11 +223,14 @@ def _prepare_collection(con, ticket, entry):
         items[key].update(qty=n, confirmed_qty=line["previous"] + count)
         changed |= count != line["remaining"]
         detail.append(f"{line['name']} {line['spec'] or ''} · 잔여 {line['remaining']} → 현장 {count}, 수거 {n}")
-    additions = _items(entry["additions"], additions=True)
+    additions, added_details = _items(con, entry["additions"], additions=True)
     reason = _text(entry["reason"], "사유", 200, optional=True)
-    for item in additions:
-        detail.append(f"추가 {item['name']} · 현장 {item['confirmed_qty']}, 수거 {item['qty']}")
+    detail.extend(added_details)
     now_collected = sum(qty) + sum(item["qty"] for item in additions)
+    phone_checked = entry.get("labels_checked") is True
+    if now_collected:
+        source = "휴대폰 확인" if phone_checked else "PC 담당자 확인" if pc_checked else "확인 전"
+        detail.append(f"실물 배출표 {now_collected}장 · {source}")
     total = current["previous_total"] + now_collected
     remaining = sum(confirmed) + sum(item["confirmed_qty"] for item in additions) - now_collected
     outcome = "수거 완료" if total and not remaining else "부분 수거" if total else "미수거"
@@ -201,6 +241,8 @@ def _prepare_collection(con, ticket, entry):
         "basis": ref["basis"],
         "client_req_id": entry["id"],
         "collected_on": ticket["date"],
+        "labels_checked": phone_checked or pc_checked,
+        "label_confirmation_source": "PHONE" if phone_checked else "PC",
         "items": list(items.values()),
         "field_items": additions,
         "reason": reason,
@@ -214,9 +256,9 @@ def _prepare_collection(con, ticket, entry):
     return f"{entry['seq']}번 · {outcome}", " / ".join([req["address"] or "", *detail]), save
 
 
-def _prepare(con, ticket, entry):
+def _prepare(con, ticket, entry, pc_checked=False):
     if entry["kind"] == "collection":
-        return _prepare_collection(con, ticket, entry)
+        return _prepare_collection(con, ticket, entry, pc_checked)
     if entry["kind"] == "unload":
         site = _text(entry["site"], "반입지", 120)
         kg = entry["weight_kg"]
@@ -233,7 +275,7 @@ def _prepare(con, ticket, entry):
     if dong and not area.get_dong(con, dong):
         raise core.UserError("현장 접수의 행정동을 확인해 주세요.")
     dong = results.field_intake_dong(con, address, dong)
-    items = _items(entry["items"])
+    items, descriptions = _items(con, entry["items"])
     data = {
         "name": name,
         "phone": phone,
@@ -242,14 +284,14 @@ def _prepare(con, ticket, entry):
         "items": items,
         "planned_date": ticket["date"],
     }
-    description = " / ".join(f"{i['name']} {i['qty']}개" for i in items)
+    description = " / ".join(descriptions)
 
     def save():
         rid = str(uuid.uuid4())
         results._field_request(con, rid, data, "GUEST-WORK:" + ticket["crew"])
         return rid
 
-    return "현장 접수", f"{name} · {phone} · {address} {dong} · {description} (단가 확인 대기)", save
+    return "현장 접수", f"{name} · {phone} · {address} {dong} · {description}", save
 
 
 _FIELDS = {
@@ -266,6 +308,9 @@ def _validate_entry(entry, ids, visits):
     fields = set(entry) - {"id", "kind"}
     if kind == "collection":
         fields.discard("confirmed")
+        fields.discard("labels_checked")
+        if "labels_checked" in entry and type(entry["labels_checked"]) is not bool:
+            raise core.UserError("실물 배출표 확인 값을 확인해 주세요.")
     if fields != _FIELDS[kind]:
         raise core.UserError("현장 결과의 입력 항목을 확인해 주세요.")
     eid = entry.get("id")
@@ -282,6 +327,25 @@ def _validate_entry(entry, ids, visits):
         visits.add(seq)
 
 
+def _with_work_ack(con, body, ticket, entries, payload, response, *, complete):
+    if not complete or body.get("request_ack") is not True:
+        return response
+    sealed = body["file"]["ticket"]
+    data = ACK_DOMAIN + sealed.encode("ascii") + b"\0" + hashlib.sha256(payload).digest()
+    signer = devices.pc_key(con, "sign")
+    signature = devices.P.sign_raw(signer, data)
+    fields = ["DGACK1", entries[0]["id"], str(len(entries)), _encode(signature)]
+    if not _decode(sealed).startswith(ACK_MAGIC):
+        # 구 배차는 발급할 때 PC 공개키를 받지 않았다. 배차 키로 연결하고 양쪽에서 PC 지문을 대조한다.
+        public = devices.P.pub_raw(signer)
+        binding = hmac.digest(_decode(ticket["key"]), data + public + signature, "sha256")
+        fields.extend([_encode(public), _encode(binding)])
+        fingerprint = hashlib.sha256(public).hexdigest()[:12].upper()
+        response["ack_pc"] = "-".join(fingerprint[i:i + 4] for i in range(0, 12, 4))
+    response["ack"] = ":".join(fields)
+    return response
+
+
 def _review_token(key, file, user, stamp, reviewed):
     proof = hmac.digest(key, _json([user, stamp, hashlib.sha256(_json(file)).hexdigest(), reviewed]), "sha256")
     return f"{stamp}.{_encode(proof)}"
@@ -291,7 +355,13 @@ def review(con, body, user, *, apply=False):
     if not isinstance(body, dict):
         raise core.UserError("현장 결과 파일을 선택해 주세요.")
     file = body.get("file")
-    ticket, entries = _open_file(con, file)
+    ticket, entries, payload = _open_file(con, file)
+    checked = body.get("confirmed_labels", [])
+    if not isinstance(checked, list) or len(checked) > len(entries) or any(not isinstance(eid, str) for eid in checked):
+        raise core.UserError("실물 배출표를 확인한 수거 기록을 다시 선택해 주세요.")
+    confirmed_labels = set(checked)
+    if len(checked) != len(confirmed_labels):
+        raise core.UserError("실물 확인한 수거 기록이 중복되었습니다.")
     proof_key = _pc_secret(con, b"dg.guest-work-review/1")
     now = int(time.time())
     stamp = now
@@ -320,6 +390,8 @@ def review(con, body, user, *, apply=False):
         closed = core.close_info(con, ticket["date"])
         ids, visits, rows, actions = set(), set(), [], []
         reviewed = [batch["crew_name"]]
+        # 각 방문의 실제 배정 로직을 같은 재고에서 순서대로 시험한 뒤, 미리보기 쓰기를 모두 되돌린다.
+        con.execute("SAVEPOINT guest_label_preview")
         for entry in entries:
             _validate_entry(entry, ids, visits)
             # 감사 이력에 개인정보 원문이나 사전 대입 가능한 평문 해시를 남기지 않는다.
@@ -350,20 +422,36 @@ def review(con, body, user, *, apply=False):
             if closed or batch["status"] != "ACTIVE" or ticket["date"] > core.today_kst():
                 raise core.UserError("수거일 전이거나 이미 마감·재배정한 배차입니다. PC 배차 상태를 확인해 주세요.")
             core.require_current_crew(con, ticket["crew"])
-            label, detail, action = _prepare(con, ticket, entry)
-            rows.append({"label": label, "detail": detail, "duplicate": False})
-            view_hash = hmac.digest(proof_key, _json([label, detail]), "sha256").hex()
+            label, detail, action = _prepare(con, ticket, entry, entry["id"] in confirmed_labels)
+            row = {"label": label, "detail": detail, "duplicate": False}
+            if entry["kind"] == "collection":
+                try:
+                    action()
+                except (pc_collection.LabelsNotChecked, label_auto.InsufficientStock) as exc:
+                    row["held"] = str(exc)
+                    if isinstance(exc, pc_collection.LabelsNotChecked):
+                        row["confirm_labels"] = entry["id"]
+            rows.append(row)
+            visible = [label, detail, row["held"]] if "held" in row else [label, detail]
+            view_hash = hmac.digest(proof_key, _json(visible), "sha256").hex()
             reviewed.append(view_hash)
-            actions.append((action, entry, digest, view_hash))
+            if "held" not in row:
+                actions.append((action, entry, digest, view_hash))
+        con.execute("ROLLBACK TO guest_label_preview")
+        con.execute("RELEASE guest_label_preview")
+        if confirmed_labels - {e["id"] for e in entries if e["kind"] == "collection"}:
+            raise core.UserError("이 파일에 있는 수거 기록만 실물 확인할 수 있습니다.")
+        held = sum("held" in row for row in rows)
         expected = _review_token(proof_key, file, user, stamp, reviewed)
         if not apply:
             privacy.record_access(con, "VIEW", ticket["batch"], len(rows), "수거팀 현장 결과 파일 미리보기")
-            return {
+            response = {
                 "work_date": ticket["date"],
                 "crew": batch["crew_name"],
                 "rows": rows,
                 "preview_token": expected,
             }
+            return _with_work_ack(con, body, ticket, entries, payload, response, complete=not actions and not held)
         if not hmac.compare_digest(proof, expected):
             raise core.StaleError("검토한 내용 또는 담당자가 바뀌었습니다. 파일을 다시 미리 보세요.")
         for action, entry, digest, view_hash in actions:
@@ -381,4 +469,7 @@ def review(con, body, user, *, apply=False):
                     "reviewed": view_hash,
                 },
             )
-        return {"applied": len(actions), "duplicates": len(rows) - len(actions)}
+        response = {"applied": len(actions), "duplicates": len(rows) - len(actions) - held}
+        if held:
+            response["held"] = held
+        return _with_work_ack(con, body, ticket, entries, payload, response, complete=not held)

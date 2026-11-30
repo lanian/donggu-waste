@@ -20,7 +20,32 @@ function realDate(s) {
   const value = new Date(s + 'T00:00:00Z');
   return Number.isFinite(value.getTime()) && value.toISOString().slice(0, 10) === s;
 }
-export const isGuestWork = list => list?.schema === 'dg.guest-work/1' || list?.schema === 'dg.guest-work/2';
+export const isGuestWork = list => ['dg.guest-work/1', 'dg.guest-work/2', 'dg.guest-work/3'].includes(list?.schema);
+
+function validRoute(route, stops) {
+  if (!Array.isArray(route)) return false;
+  let visit = 0, ended = false, final = false;
+  for (const node of route) {
+    if (!node || ended) return false;
+    const terminal = node.kind === 'depot' || node.kind === 'end';
+    if (final && !terminal) return false;
+    const keys = ['kind', node.kind === 'stop' ? 'seq' : 'label'];
+    if (Object.hasOwn(node, 'point')) {
+      const p = node.point;
+      if (!Array.isArray(p) || p.length !== 2 || !p.every(Number.isFinite) || Math.abs(p[0]) > 90 || Math.abs(p[1]) > 180) return false;
+      keys.push('point');
+    }
+    if (!fields(node, keys)) return false;
+    if (node.kind === 'stop') {
+      if (!positive(node.seq) || stops[visit++]?.seq !== node.seq) return false;
+    } else {
+      if ((!terminal && node.kind !== 'mid' && node.kind !== 'final') || !named(node.label) || [...node.label].length > 80) return false;
+      final = node.kind === 'final';
+      ended = terminal;
+    }
+  }
+  return visit === stops.length;
+}
 
 function validNearby(nearby, stops) {
   if (!nearby || typeof nearby !== 'object' || Array.isArray(nearby)) return false;
@@ -42,10 +67,13 @@ function validNearby(nearby, stops) {
 export function validateGuestList(list) {
   const bad = () => { throw new Error('조회용 배차 목록 형식이 맞지 않습니다. PC에서 새 QR을 발급해 주세요.'); };
   const work = isGuestWork(list);
-  const withDistances = list?.schema === 'dg.guest-work/2' || list?.schema === 'dg.guest-list/2';
+  const withRoute = list?.schema === 'dg.guest-work/3';
+  const withDistances = list?.schema === 'dg.guest-work/2' || list?.schema === 'dg.guest-list/2' ||
+    (withRoute && Object.hasOwn(list, 'nearby'));
   const names = ['schema', 'work_date', 'crew', 'crew_id', 'assign_ver', 'issue_no', 'stops'];
   if (work) names.push('ticket', 'return_key');
   if (withDistances) names.push('nearby');
+  if (withRoute) names.push('route');
   if (!fields(list, names) || (work ? (!named(list.ticket) || !text(list.return_key) || !/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(list.return_key)) :
       !['dg.guest-list/1', 'dg.guest-list/2'].includes(list.schema)) || !realDate(list.work_date) || !named(list.crew) || !named(list.crew_id) ||
       !positive(list.assign_ver) || !positive(list.issue_no) || !Array.isArray(list.stops)) bad();
@@ -59,6 +87,7 @@ export function validateGuestList(list) {
     }
   }
   if (withDistances && !validNearby(list.nearby, list.stops)) bad();
+  if (withRoute && !validRoute(list.route, list.stops)) bad();
   return list;
 }
 

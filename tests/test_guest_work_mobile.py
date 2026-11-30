@@ -28,9 +28,13 @@ def main():
             route(page, '#/guest-list')
             page.get_by_role('button',name='1번 수거 결과 기록').click(timeout=3000)
             page.get_by_label('의자 수거 수량').fill('1')
+            page.get_by_role('checkbox',name='실물 배출표 확인 · 이번 수거 1장').check()
+            page.get_by_label('의자 수거 수량').fill('2')
+            expect(page.get_by_role('checkbox',name='실물 배출표 확인 · 이번 수거 2장')).not_to_be_checked()
+            page.get_by_label('의자 수거 수량').fill('1')
             page.get_by_label('변동·미수거 사유').fill('1개 미배출')
             page.get_by_role('button',name='수거 결과 저장').click()
-            expect(page.get_by_text('부분 수거',exact=True)).to_be_visible()
+            expect(page.get_by_text('부분 수거 · 배출표 확인 대기',exact=True)).to_be_visible()
             page.get_by_role('button',name='현장 접수 추가').click()
             for label,value in [('신청인','가상 신청인'),('연락처','01000001234'),('배출 주소','시험로 9'),('행정동','시험동'),('품목명','책상')]:
                 page.get_by_label(label,exact=True).fill(value)
@@ -88,8 +92,8 @@ def main():
             retransmit.value.save_as(dest)
             repeat=json.loads(dest.read_text('utf8'))
             assert json.loads(AESGCM(key).decrypt(decode(repeat['iv']),decode(repeat['ciphertext']),work['ticket'].encode()))['entries']==records
-            page.get_by_role('button',name='반영한 기록 정리').click()
-            page.get_by_role('button',name='취소',exact=True).click()
+            expect(page.get_by_role('button',name='반영한 기록 정리')).to_have_count(0)
+            expect(page.get_by_role('button',name='PC 반영 확인 QR 읽기')).to_be_visible()
             expect(page.get_by_role('button',name='결과 파일 저장')).to_be_visible()
             assert page.evaluate("async () => !(await (await import('./store.js')).getRaw('device'))")
             # 이미 그려 둔 화면에서 보관 기록이 외부 정리된 상태를 재현한다.
@@ -122,7 +126,8 @@ def main():
             expect(page.get_by_role('button',name='결과 파일 저장')).to_have_count(1)
             page.evaluate("() => { navigator.share=async()=>{}; }")
             page.get_by_role('button',name='결과 파일 공유').click()
-            expect(page.get_by_role('button',name='반영한 기록 정리')).to_be_visible()
+            expect(page.get_by_role('button',name='반영한 기록 정리')).to_have_count(0)
+            expect(page.get_by_role('button',name='PC 반영 확인 QR 읽기')).to_be_visible()
             print('기기 등록 없이 부분 수거·접수·하차 저장, 목록 교체 뒤 암호화 결과 파일 내보내기 통과')
         finally:
             ctx.close()

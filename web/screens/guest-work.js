@@ -1,8 +1,16 @@
-import { btn, h, handoff, msgBox, say, stepFlush, toast } from '../core.js';
+import { btn, h, handoff, msgBox, say, startCamera, stepFlush, stopCamera, toast } from '../core.js';
+import { markAcknowledged, removableWorkIds, removeAcknowledged, verifyWorkAck } from '../guest-ack.js';
 import { collectEntry, createWorkFile, intakeEntry, outcome, unloadEntry, workFileRanges } from '../guest-work.js';
 
 import { isGuestWork as workList } from '../guest-list.js';
+import { BUILTIN_FEES } from '../fees-data.js';
+import { quoteFees, searchFees, won } from '../fees.js';
 const newItem = (addition) => addition ? {name:'', qty:'1', collected:'1'} : {name:'', qty:'1'};
+const labelBasis = values => JSON.stringify([values.confirmed, values.qty, values.additions]);
+const collectedCount = values => [...values.qty, ...values.additions.map(row => row.collected)].reduce((n, qty) => n + (Number(qty) || 0), 0);
+function recordedOutcome(entry, acknowledged) {
+  return outcome(entry) + (collectedCount(entry) > 0 && !entry.labels_checked && !acknowledged ? ' · 배출표 확인 대기' : '');
+}
 
 // 한 폼으로 수거·접수·하차를 기록한다. 입력 도중 잠긴 경우에도 같은 초안 ID로 다시 연다.
 function editWork({body, group, draft, update, active, finish, confirm}) {
@@ -11,15 +19,22 @@ function editWork({body, group, draft, update, active, finish, confirm}) {
   const title = {collection:'수거 결과',intake:'현장 접수',unload:'하차 기록'}[kind];
   const heading = h('h2', {tabindex:'-1'}, kind === 'collection' ? draft.seq+'번 수거 결과' : title);
   const connected = () => active() && form.isConnected;
+  const checkVisit = current => {
+    if (kind === 'collection' && current.archivedStops?.includes(draft.seq))
+      throw new Error('이 방문은 PC 반영 후 정리한 기록입니다. 배차 화면을 다시 여세요.');
+  };
   // 연속 입력을 합치고, 완료·취소는 이미 시작한 초안 쓰기 뒤에 처리한다.
   let pending = Promise.resolve(), generation = 0, closing = false;
+  let refreshLabels;
   const flushKey = Symbol('guest-work-draft');
   const saveDraft = () => {
     if (closing) return;
+    refreshLabels?.();
     const generationAtInput = ++generation, snapshot = structuredClone(values);
     pending = pending.catch(() => {}).then(async () => {
       if (generationAtInput !== generation) return;
       await update(group.ticket, current => {
+        checkVisit(current);
         if (current.draft && current.draft.id !== draft.id) throw new Error('다른 기록을 입력 중입니다. 배차 화면을 다시 여세요.');
         current.draft = {...draft, values:snapshot};
       });
@@ -37,20 +52,78 @@ function editWork({body, group, draft, update, active, finish, confirm}) {
     return h('label', {}, label, field);
   }
   function itemList(rows, addition) {
-    const area = h('div'), cards = h('div');
-    const paint = () => {
-      cards.replaceChildren(...rows.map((row,i) => h('fieldset', {},
-        h('legend', {}, (addition ? '추가 품목 ' : '품목 ') + (i+1)),
-        input('품목명',row,'name',{maxlength:60}),
-        input('품목 수량',row,'qty',{inputmode:'numeric'}),
-        addition ? input('추가 품목 수거 수량',row,'collected',{inputmode:'numeric'}) : null,
-        rows.length > 1 || addition ? btn('품목 삭제', () => { rows.splice(i,1); paint(); saveDraft(); }, 'ghost') : null)));
-    };
+    const cards = h('div'), summary = h('p', {role:'status'});
+    const table = BUILTIN_FEES;
+    const official = new Map(table.rows.map(rate => [rate.id, rate]));
+    const selectedRate = row => row.fee_version_id === table.version_id && official.get(row.fee_rate_id);
+    function calculate() {
+      const entered = rows.filter(row => row.name.trim());
+      summary.hidden = !entered.length;
+      if (!entered.length) return;
+      if (entered.some(row => !/^\d+$/.test(String(row.qty)) || Number(row.qty) < 1 || Number(row.qty) > 9999)) {
+        summary.textContent = '품목 수량은 1~9999 사이의 정수로 입력하세요.';
+        return;
+      }
+      try {
+        const chosen = entered.filter(selectedRate);
+        const quote = quoteFees(table, chosen);
+        const pending = entered.length - chosen.length + quote.pendingCount;
+        const amount = pending ? '단가 확인 대기 ' + pending + '종 · 확정 소계 ' + won(quote.confirmedSubtotal) : won(quote.total);
+        summary.textContent = (addition ? '추가 품목 예상액' : '예상 수수료') + ' (감면 전) · ' + amount;
+      } catch (error) { summary.textContent = error.message; }
+    }
+    function itemCard(row, index) {
+      const field = h('input', {type:'text',value:row.name,maxlength:60,autocomplete:'off',placeholder:'예: 의자, 매트리스, ㅈㄹ'});
+      const name = h('label', {}, '품목명', field), choices = h('div');
+      const qty = input('품목 수량',row,'qty',{inputmode:'numeric'});
+      let visible = 6;
+      const rateLabel = rate => [rate.spec, rate.unit_label, rate.status === 'CONFIRMED' ? won(rate.price) : '단가 확인 대기'].filter(Boolean).join(' · ');
+      function clearSelection() {
+        delete row.fee_rate_id; delete row.fee_version_id;
+        visible = 6; saveDraft(); showChoices(); calculate();
+      }
+      function showChoices() {
+        const rate = selectedRate(row);
+        choices.replaceChildren();
+        if (rate) {
+          choices.append(h('strong', {}, rateLabel(rate)), btn('규격 다시 선택', () => {
+            clearSelection(); choices.querySelector('button')?.focus();
+          }, 'ghost'));
+          return;
+        }
+        if (!row.name.trim()) return;
+        const matches = searchFees(table, row.name);
+        choices.append(h('p', {class:'small'}, matches.length ?
+          '공식 규격을 선택하세요. 직접 입력한 품목은 PC에서 단가를 확인합니다.' : '직접 입력 품목 · PC에서 단가 확인'));
+        for (const match of matches.slice(0, visible)) {
+          const label = match.name + ' · ' + rateLabel(match);
+          choices.append(btn(label, () => {
+            Object.assign(row, {name:match.name, fee_rate_id:match.id, fee_version_id:table.version_id});
+            field.value = row.name;
+            saveDraft(); showChoices(); calculate(); qty.querySelector('input').focus();
+          }, 'big'));
+        }
+        if (matches.length > visible) choices.append(btn('규격 더 보기', () => {
+          const next = visible;
+          visible += 12; showChoices(); choices.querySelectorAll('button')[next]?.focus();
+        }, 'ghost'));
+      }
+      field.addEventListener('input', () => {
+        row.name = field.value; clearSelection();
+      });
+      qty.addEventListener('input', calculate);
+      showChoices();
+      return h('fieldset', {}, h('legend', {}, (addition ? '추가 품목 ' : '품목 ') + (index+1)),
+        name, choices, qty, addition ? input('추가 품목 수거 수량',row,'collected',{inputmode:'numeric'}) : null,
+        rows.length > 1 || addition ? btn('품목 삭제', () => { rows.splice(index,1); paint(); saveDraft(); }, 'ghost') : null);
+    }
+    function paint() { cards.replaceChildren(...rows.map(itemCard)); calculate(); }
     const add = btn(addition ? '현장 품목 추가' : '품목 추가', () => {
       if (rows.length >= 100) { say(message,'품목은 100개까지 추가할 수 있습니다.',true); return; }
       rows.push(newItem(addition)); paint(); saveDraft(); cards.lastElementChild.querySelector('input').focus();
     }, 'big');
-    paint(); area.append(cards, add); return area;
+    paint();
+    return h('div', {}, cards, summary, add);
   }
   if (kind === 'collection') {
     const lines = h('div');
@@ -61,9 +134,24 @@ function editWork({body, group, draft, update, active, finish, confirm}) {
         input(name+' 수거 수량',values.qty,i,{inputmode:'numeric'}));
     }));
     paint();
+    const check = h('input', {type:'checkbox'});
+    const caption = h('span');
+    refreshLabels = () => {
+      const count = collectedCount(values);
+      check.disabled = count <= 0;
+      if (check.disabled || values.labelsSignature !== labelBasis(values)) delete values.labelsSignature;
+      check.checked = !!values.labelsSignature;
+      caption.textContent = '실물 배출표 확인 · 이번 수거 ' + count + '장';
+    };
+    check.addEventListener('change', () => {
+      values.labelsSignature = check.checked ? labelBasis(values) : null;
+      saveDraft();
+    });
+    refreshLabels();
     content.append(h('div', {class:'actions'}, btn('모두 수거', () => { values.qty=[...values.confirmed]; paint(); saveDraft(); }),
       btn('모두 미수거', () => { values.qty=values.qty.map(()=>'0'); paint(); saveDraft(); })),
-      lines, itemList(values.additions,true), input('변동·미수거 사유',values,'reason',{maxlength:200}));
+      lines, itemList(values.additions,true), input('변동·미수거 사유',values,'reason',{maxlength:200}),
+      h('label',{},check,caption), h('p',{class:'small'},'확인 전에도 현장 기록을 저장할 수 있습니다. PC에서는 실물 확인과 수거일의 동 재고를 확인한 뒤 수거를 확정합니다.'));
   } else if (kind === 'intake') {
     content.append(input('신청인',values,'name',{maxlength:60}), input('연락처',values,'phone',{type:'tel',maxlength:20}),
       input('배출 주소',values,'address',{maxlength:300}), input('행정동',values,'dong',{maxlength:20}), itemList(values.items,false));
@@ -94,8 +182,11 @@ function editWork({body, group, draft, update, active, finish, confirm}) {
     try {
       const entry = kind === 'collection' ? collectEntry(draft.id,draft.stop,values) :
         kind === 'intake' ? intakeEntry(draft.id,values) : unloadEntry(draft.id,values);
+      if (kind === 'collection' && collectedCount(entry) > 0)
+        entry.labels_checked = values.labelsSignature === labelBasis(values);
       await pending.catch(() => {});
       await update(group.ticket, current => {
+        checkVisit(current);
         if (current.draft && current.draft.id !== draft.id) throw new Error('다른 초안이 열려 있습니다. 목록을 다시 여세요.');
         const index = current.entries.findIndex(e => e.id === entry.id || (kind==='collection' && e.kind===kind && e.seq===entry.seq));
         if (index < 0) current.entries.push(entry);
@@ -124,8 +215,9 @@ export function guestWorkControls({list, groups, update, body, active, finish, c
     if (kind === 'collection') {
       draft.seq = stop.seq;
       draft.stop = {seq:stop.seq,items:stop.items};
-      draft.values = {confirmed:previous?.confirmed.map(String) ?? stop.items.map(it=>String(it.qty)),
+      draft.values = {confirmed:previous?.confirmed?.map(String) ?? stop.items.map(it=>String(it.qty)),
         qty:previous?.qty.map(String) ?? stop.items.map(()=>'0'), additions:structuredClone(previous?.additions || []), reason:previous?.reason || ''};
+      if (previous?.labels_checked) draft.values.labelsSignature = labelBasis(draft.values);
     } else if (kind === 'intake') draft.values = previous ?
       {name:previous.name,phone:previous.phone,address:previous.address,dong:previous.dong,items:structuredClone(previous.items)} :
       {name:'',phone:'',address:'',dong:'',items:[newItem(false)]};
@@ -134,18 +226,59 @@ export function guestWorkControls({list, groups, update, body, active, finish, c
   };
   function resume(group) { editWork({body,group,draft:group.draft,update,active,finish,confirm}); }
   function stopAction(stop) {
-    if (!current || current.closed) return null;
+    if (!current) return null;
+    if (current.archivedStops?.includes(stop.seq)) return h('p', {class:'small'}, 'PC 반영 확인 · 방문 기록 정리 완료');
+    if (current.closed) return null;
     const index = current.entries.findIndex(e => e.kind==='collection' && e.seq===stop.seq);
     const previous = current.entries[index];
-    return h('div', {}, previous ? h('strong',{},outcome(previous)) : null,
+    return h('div', {}, previous ? h('strong',{},recordedOutcome(previous, current.acknowledged?.includes(previous.id))) : null,
       previous && index < current.exported ? h('p',{class:'small'},'결과 파일에 담았습니다.') :
       btn(stop.seq+'번 수거 결과 '+(previous ? '수정':'기록'), () => start('collection',stop,previous),'big',{disabled:!!(current.draft || current.delivery)}));
   }
   const actions = current && !current.closed ? h('div', {class:'guest-work-actions'},
     btn('현장 접수 추가', () => start('intake'),'big',{disabled:!!(current.draft || current.delivery)}),
     btn('하차 기록 추가', () => start('unload'),'big',{disabled:!!(current.draft || current.delivery)})) : null;
+  function readAck(group) {
+    const video = h('video', {playsinline:true, muted:true, class:'cam'}), message = msgBox();
+    const title = h('h2', {tabindex:'-1'}, 'PC 반영 확인 QR 읽기');
+    const code = h('textarea', {rows:3, maxlength:320, 'aria-label':'PC 반영 확인 코드', autocapitalize:'none', spellcheck:'false'});
+    const visible = () => active() && video.isConnected;
+    let checking = false, previous = '';
+    async function receive(text) {
+      if (checking || !visible()) return;
+      checking = true;
+      try {
+        const proof = await verifyWorkAck(group, text);
+        if (!visible()) return;
+        stopCamera();
+        if (proof.fingerprint && !group.ack_pc &&
+            !await confirm('이전 배차의 PC 확인', '결과를 반영한 PC 화면과 이 지문이 같은지 확인하세요. '+proof.fingerprint, '지문 일치', 'primary')) return;
+        if (!visible()) return;
+        await update(group.ticket, target => markAcknowledged(target, proof));
+        if (visible()) { toast('PC 반영 확인 '+proof.ids.length+'건'); finish(); }
+      } catch (e) {
+        if (visible()) say(message, e.message, true);
+      } finally { checking = false; }
+    }
+    async function camera() {
+      if (checking || !visible()) return;
+      previous = ''; say(message, 'PC 화면의 반영 확인 QR을 비추세요.');
+      try { await startCamera(video, text => {
+        if (!checking && text !== previous) { previous = text; receive(text); }
+      }); }
+      catch (e) { if (visible()) say(message, e.message+' 아래에 확인 코드를 붙여넣어도 됩니다.', true); }
+    }
+    body.replaceChildren(title, h('p', {}, group.crew+' · '+group.work_date), video, message,
+      btn('카메라 다시 열기', camera, 'big'),
+      h('details', {}, h('summary', {}, '카메라 없이 확인 코드 입력'), code,
+        btn('확인 코드 적용', () => receive(code.value), 'big')),
+      btn('배차로 돌아가기', () => { stopCamera(); finish(); }, 'ghost big'));
+    title.focus(); camera();
+  }
   function history(group) {
     const msg = msgBox(), files = [];
+    const acknowledged = new Set(group.acknowledged);
+    const removable = removableWorkIds(group);
     const ranges = workFileRanges(group.entries);
     for (const [from,end] of ranges) {
       const suffix=ranges.length>1 ? ' ('+(from+1)+'~'+end+'건)' : '';
@@ -158,7 +291,8 @@ export function guestWorkControls({list, groups, update, body, active, finish, c
         try {
           const envelope=await createWorkFile({...group,entries:group.entries.slice(from,end)});
           if (!active() || !button.isConnected) return;
-          const file=new File([JSON.stringify(envelope)],'수거결과_'+group.work_date+'_'+group.issue_no+'_'+(from+1)+'-'+end+'.dgwork',{type:'application/octet-stream'});
+          const afterCleanup = group.archivedCount ? '_'+group.archivedCount+'건정리후' : '';
+          const file=new File([JSON.stringify(envelope)],'수거결과_'+group.work_date+'_'+group.issue_no+afterCleanup+'_'+(from+1)+'-'+end+'.dgwork',{type:'application/octet-stream'});
           if (share && !navigator.canShare?.({files:[file]})) throw new DOMException('파일 공유 불가','NotAllowedError');
           await update(group.ticket, target => {
             if (target.exported < from || JSON.stringify(target.entries.slice(from,end)) !== JSON.stringify(group.entries.slice(from,end)))
@@ -211,24 +345,36 @@ export function guestWorkControls({list, groups, update, body, active, finish, c
     const past = group.ticket !== current?.ticket;
     return h('section',{class:'card guest-work-log'},h('h3',{},past ? group.crew+' · '+group.work_date+' 현장 기록' : '이 배차의 현장 기록'),
       group.draft ? btn('입력 중인 '+({collection:'수거 결과',intake:'현장 접수',unload:'하차 기록'}[group.draft.kind])+' 이어쓰기',()=>resume(group),'primary big') : null,
-      group.entries.length ? h('p',{},'저장 '+group.entries.length+'건 · 파일에 담은 기록 '+group.exported+'건') : null,
+      group.entries.length ? h('p',{},'저장 '+group.entries.length+'건 · 파일에 담은 기록 '+group.exported+'건 · PC 반영 확인 '+acknowledged.size+'건') : null,
+      group.archivedCount ? h('p',{class:'small'},'이 배차에서 이미 정리한 기록 '+group.archivedCount+'건') : null,
       group.delivery ? h('p',{class:'small',role:'status'},'전달을 마치려면 같은 결과 파일을 다시 저장하거나 공유하세요.') : null,
       group.entries.length ? h('ul',{},...group.entries.map((entry,i) => {
-        if (entry.kind === 'collection') return h('li',{},entry.seq+'번 · '+outcome(entry));
+        const state = i < group.exported ? (acknowledged.has(entry.id) ? ' · PC 반영 확인' : ' · PC 확인 대기') : '';
+        if (entry.kind === 'collection') return h('li',{},entry.seq+'번 · '+recordedOutcome(entry, acknowledged.has(entry.id))+state);
         const isIntake = entry.kind === 'intake', label = isIntake ? '현장 접수' : '하차 기록';
         const detail = isIntake ? entry.address+' · '+entry.items.map(it=>it.name+' '+it.qty+'개').join(', ') :
           entry.site+' · '+entry.weight_kg+'kg';
-        return h('li',{},label+' · '+detail, i>=group.exported && !group.draft && !group.delivery ?
+        return h('li',{},label+' · '+detail+state, i>=group.exported && !group.draft && !group.delivery ?
           btn(label+' 수정',()=>start(entry.kind,null,entry,group),'ghost') : null);
       })) : null,
       ...files, group.entries.length ? h('p',{class:'small'},'파일을 PC 담당자에게 전달하세요. PC의 [결과 가져오기 → 현장 업무 결과 확인]에서 반영합니다.') : null,
-      group.entries.length && group.exported===group.entries.length && !group.draft ? btn('반영한 기록 정리', async () => {
-        if (!await confirm('PC 반영을 확인했나요?',group.crew+'의 현장 기록 '+group.entries.length+'건을 이 휴대폰에서 지웁니다.','반영 확인 후 정리','danger')) return;
+      group.exported > acknowledged.size && !group.delivery ? btn('PC 반영 확인 QR 읽기', () => readAck(group), 'big') : null,
+      group.exported > acknowledged.size ? h('p',{class:'small'},group.archivedCount ?
+        '정리한 건이 섞인 이전 QR은 남은 기록으로 새 결과 파일을 저장하고 PC에서 다시 열어 확인하세요.' :
+        'PC에서 같은 결과 파일을 다시 열면 반영 확인 QR을 다시 받을 수 있습니다.') : null,
+      removable.length ? btn('반영한 기록 정리', async () => {
+        const remaining = group.entries.length - removable.length;
+        const detail = group.crew+'의 PC 반영을 확인한 '+removable.length+'건을 이 휴대폰에서 지웁니다.' +
+          (remaining ? ' 나머지 '+remaining+'건은 보관합니다.' : '') + (group.draft ? ' 입력 중인 초안도 보관합니다.' : '');
+        if (!await confirm('확인된 현장 기록을 정리할까요?',detail,'반영 확인 후 정리','danger')) return;
         try {
           await update(group.ticket, target => {
-            if (target.entries.length!==group.entries.length || target.draft || target.exported!==target.entries.length)
-              throw new Error('기록이 바뀌었습니다. 다시 확인하세요.');
-            target.closed=true; target.entries=[]; target.exported=0; delete target.return_key;
+            removeAcknowledged(target, removable);
+            const visitsFinished = past || list.stops.every(stop => target.archivedStops.includes(stop.seq));
+            if (visitsFinished && !target.entries.length && !target.draft) {
+              target.closed=true;
+              delete target.return_key; delete target.ack_pc;
+            }
           });
           if (active()) finish();
         } catch (e) { if (active()) say(msg,e.message,true); }

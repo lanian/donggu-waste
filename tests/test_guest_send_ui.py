@@ -13,9 +13,10 @@ def check_work_results(page, url):
     envelope = {'schema': 'dg.guest-return/1', 'ticket': 'test-ticket', 'iv': 'test-iv', 'ciphertext': 'synthetic-cipher'}
     calls = []
     fail_preview = False
+    options = {'file': envelope, 'request_ack': True, 'confirmed_labels': []}
 
     def preview(route):
-        assert route.request.post_data_json == {'file': envelope}
+        assert route.request.post_data_json == options
         calls.append('preview')
         if fail_preview:
             route.fulfill(status=503, json={'error': '파일 미리보기 연결 실패'})
@@ -25,7 +26,7 @@ def check_work_results(page, url):
                                      {'label': '하차', 'detail': '시험 반입장 1kg', 'duplicate': True}]})
 
     def apply(route):
-        assert route.request.post_data_json == {'file': envelope, 'preview_token': 'test-preview'}
+        assert route.request.post_data_json == {**options, 'preview_token': 'test-preview'}
         calls.append('apply')
         route.fulfill(json={'applied': 1, 'duplicates': 1})
 
@@ -96,6 +97,24 @@ def check_work_results(page, url):
     expect(card.get_by_text('시험로 1 · 의자 1개', exact=True)).to_have_count(0)
     expect(apply_btn).to_have_count(0)
     assert calls.count('apply') == 1
+
+    # 한 방문만 실물 확인해도 다른 보류 건은 계속 남는다.
+    def held_preview(route):
+        selected = route.request.post_data_json["confirmed_labels"]
+        assert selected in ([], ["visit-one"])
+        rows = [{"label": label, "detail": "의자 1개", "duplicate": False,
+                 **({} if key in selected else {"held": "실물 확인 전", "confirm_labels": key})}
+                for key, label in (("visit-one", "1번 수거"), ("visit-two", "2번 수거"))]
+        route.fulfill(json={"crew": "가상팀", "work_date": DAY, "preview_token": "confirmed-one", "rows": rows})
+
+    page.route('**/api/guest-work-preview', held_preview)
+    picker.set_input_files(file)
+    expect(card).to_contain_text('반영 예정 0건 · 보류 2건')
+    expect(apply_btn).to_have_count(0)
+    card.get_by_role('listitem').filter(has_text='1번 수거').get_by_role('button', name='이 건의 실물 배출표 확인').click()
+    expect(card).to_contain_text('반영 예정 1건 · 보류 1건')
+    expect(apply_btn).to_be_enabled()
+    expect(card.get_by_role('img', name='PC 반영 확인 QR')).to_have_count(0)
 
 
 def main():

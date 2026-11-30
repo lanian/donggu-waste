@@ -8,9 +8,11 @@ async function screenSend(batchArg) {
   const body = h('div');
   const includeOther = h('input', { type: 'checkbox' });
   const includeNearby = h('input', { type: 'checkbox', checked: true });
+  const includeRoute = h('input', { type: 'checkbox', checked: true });
   const filter = h('label', { hidden: true }, includeOther, ' 배차 없는 팀·이전 목록 보기');
   let all = [], generation = 0, guest;
   includeNearby.addEventListener('change', () => guest?.abort());
+  includeRoute.addEventListener('change', () => guest?.abort());
   async function showGuest(batch, button, workBadge) {
     guest?.abort();
     const request = guest = new AbortController(), owner = sessionOwner(), epoch = routeEpoch, hash = location.hash;
@@ -21,7 +23,8 @@ async function screenSend(batchArg) {
       if (!current()) return;
       const issueTime = Date.now();
       const pack = await api(workBadge ? 'guest-work-lists' : 'guest-lists',
-        { method: 'POST', body: { batch_id: batch.id, include_nearby: includeNearby.checked }, retry: !workBadge, signal: request.signal });
+        { method: 'POST', body: { batch_id: batch.id, include_nearby: includeNearby.checked,
+          ...(workBadge ? { include_route: includeRoute.checked } : {}) }, retry: !workBadge, signal: request.signal });
       if (!current()) return;
       if (workBadge) {
         batch.guest_work_issued = true;
@@ -111,7 +114,8 @@ async function screenSend(batchArg) {
     selected ? h('div', { class: 'notice info row' }, '변경 팀의 최신 목록', btn('전체 팀 보기', showAll, 'small')) : null,
     h('div', { class: 'card searchbox', role: 'search', 'aria-label': '조회조건' }, h('div', { class: 'cond' }, h('label', { class: 'cond-l', for: 'send-date' }, '수거일'), h('div', { class: 'cond-v' }, date),
       h('span', { class: 'cond-l' }, '안내'), h('div', { class: 'cond-v wide2' }, h('span', { class: 'muted small' }, '수거팀은 기기 등록 없이 [현장 업무 QR]로 배차를 받아 기록합니다. 담당자는 [결과 가져오기]에서 현장 기록을 확인한 뒤 반영합니다. 열람만 할 때는 [미등록폰 조회용 QR]을 사용하세요.'))),
-      h('label', {}, includeNearby, ' 화면 QR에 주변 수거지 거리 포함 (이전 버전 휴대폰은 해제)'), filter), body);
+      h('label', {}, includeNearby, ' 화면 QR에 주변 수거지 거리 포함 (이전 버전 휴대폰은 해제)'),
+      h('label', {}, includeRoute, ' 현장 업무 QR에 수거 지도·하차/복귀 포함 (휴대폰 0.14.52 이하는 해제)'), filter), body);
 }
 
 // ------------------------------------------------------------ 결과·사진 가져오기, 충돌함

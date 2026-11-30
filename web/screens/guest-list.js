@@ -1,6 +1,7 @@
 import { GuestScan, guestUpdate, isGuestWork } from '../guest-list.js';
 import * as S from '../store.js';
 import { guestWorkControls } from './guest-work.js';
+import { destinationActions, destinationTitle, showGuestMap } from './guest-route.js';
 import { nearbyPanel, sameDisposalAddress } from '../widgets.js';
 import { backBtn, btn, go, h, msgBox, onLock, render, say, sheet, st, startCamera, stopCamera, toast, todayKST } from '../core.js';
 
@@ -69,9 +70,10 @@ export async function screenGuestList() {
   const sameSession = () => st === owner && S.isUnlocked();
   const alive = () => !controller.signal.aborted && sameSession() && location.hash === route;
   const shown = () => alive() && view.isConnected;
-  let dayTimer, saved = null, decoded = null;
+  let dayTimer, saved = null, decoded = null, closeMap;
   leaveView = () => {
     controller.abort(); clearTimeout(dayTimer);
+    closeMap?.();
     if (view.isConnected && body.querySelector('video')) stopCamera();
     scan.clear(); saved = null; decoded = null;
     body.replaceChildren(); view.replaceChildren();
@@ -80,7 +82,7 @@ export async function screenGuestList() {
     const today = todayKST();
     const list = await readCurrent(today);
     const all = await S.getSecure(WORK) || [];
-    const kept = all.filter(g => !g.closed || g.work_date >= today);
+    const kept = all.filter(g => g.work_date >= today || (!g.closed && (g.entries.length || g.draft || g.delivery)));
     if (kept.length !== all.length) await S.putSecure(WORK, kept, {recoverOnFailure:false});
     return [list, kept];
   });
@@ -129,13 +131,15 @@ export async function screenGuestList() {
   });
 
   function showList() {
+    closeMap?.(); closeMap = null;
     scan.clear(); decoded = null;
     const message = msgBox();
     const work = isGuestWork(saved);
     const controls = guestWorkControls({list:saved,groups,update:updateWork,body,active:shown,finish:showList,confirm});
     const bySeq = new Map((saved?.stops || []).map(stop => [stop.seq, stop]));
     const group = work && groups.find(g => g.ticket === saved.ticket);
-    const recorded = new Set((group?.entries || []).filter(entry => entry.kind === 'collection').map(entry => entry.seq));
+    const recorded = new Set(group?.archivedStops);
+    for (const entry of group?.entries || []) if (entry.kind === 'collection') recorded.add(entry.seq);
     function neighbours(stop) {
       const pairs = saved.nearby?.[stop.seq];
       const distances = Array.isArray(pairs);
@@ -147,17 +151,38 @@ export async function screenGuestList() {
       return {rows: rows.slice(0, 10), distances, fromQr: true, address: stop.address, readOnly: !work || !!group?.closed,
         missing: distances && saved.stops.some(other => !recorded.has(other.seq) && !Object.hasOwn(saved.nearby, other.seq))};
     }
+    const nodes = saved?.route || (saved?.stops || []).map(s => ({ kind: 'stop', seq: s.seq }));
+    function openMap(node, address, id) {
+      closeMap = showGuestMap(body, node, address, { online: !!st.mapEnabled && navigator.onLine, close: () => {
+        showList(); document.getElementById(id)?.focus();
+      } });
+    }
+    function visitCard(node, index) {
+      const mapId = 'guest-destination-' + index;
+      if (node.kind !== 'stop') return h('li', { class: 'card' },
+        h('h3', {}, destinationTitle(node)), destinationActions(node, '', openMap, mapId));
+      const stop = bySeq.get(node.seq);
+      return h('li', { class: 'card', value: stop.seq },
+        h('h3', {id: 'guest-visit-' + stop.seq, tabindex: '-1'}, stop.seq + '번 · ' + (stop.address || stop.dong || '주소 미입력')),
+        stop.dong && stop.address ? h('p', { class: 'small' }, stop.dong) : null,
+        ...stop.items.map((item) => h('p', {}, [item.name, item.spec, item.qty + item.unit].filter(Boolean).join(' · '))),
+        work ? destinationActions(node, stop.address, openMap, mapId) : null,
+        nearbyPanel(() => neighbours(stop), seq => view.querySelector('#guest-visit-' + seq)?.focus()),
+        controls.stopAction(stop));
+    }
+    const nextIndex = work && !group?.closed ? nodes.findIndex(n => n.kind === 'stop' && !recorded.has(n.seq)) : -1;
+    const next = nodes[nextIndex], beforeNext = nodes[nextIndex - 1];
+    const nextId = 'guest-next-collection';
     body.replaceChildren(...(saved ? [
       h('h2', {}, titleOf(saved)),
       h('p', { class: 'small' }, (work ? '현장 업무 · ' : '조회 전용 · ') + saved.assign_ver + '차 배차 · 방문 ' + saved.stops.length + '곳'),
       controls.actions,
-      saved.stops.length ? h('ol', { class: 'stops', 'aria-label': '방문 순서' }, ...saved.stops.map((stop) =>
-        h('li', { class: 'card', value: stop.seq },
-          h('h3', {id: 'guest-visit-' + stop.seq, tabindex: '-1'}, stop.seq + '번 · ' + (stop.address || stop.dong || '주소 미입력')),
-          stop.dong && stop.address ? h('p', { class: 'small' }, stop.dong) : null,
-          ...stop.items.map((item) => h('p', {}, [item.name, item.spec, item.qty + item.unit].filter(Boolean).join(' · '))),
-          nearbyPanel(() => neighbours(stop), seq => view.querySelector('#guest-visit-' + seq)?.focus()),
-          controls.stopAction(stop)))) :
+      next && beforeNext?.kind === 'mid' ? h('p', {class:'small'}, next.seq + '번 수거 전 예정된 중간 하차 · ' + beforeNext.label) : null,
+      next ? btn('다음 수거지 · ' + next.seq + '번' + (next.point ? ' 지도 보기' : ' 주소 보기'), () => {
+        if (next.point) openMap(next, bySeq.get(next.seq).address, nextId);
+        else view.querySelector('#guest-visit-' + next.seq)?.focus();
+      }, 'big', { id: nextId }) : null,
+      nodes.length ? h('ol', { class: 'stops', 'aria-label': '방문 순서' }, ...nodes.map(visitCard)) :
         h('p', {}, '이번 배차에는 방문할 수거지가 없습니다.'),
     ].filter(Boolean) : [h('p', {}, '받은 배차 목록이 없습니다. PC의 목록 전송 화면에서 배차 QR을 여세요.')]),
     ...controls.logs,

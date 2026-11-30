@@ -10,7 +10,7 @@ from unittest.mock import patch
 import test_guest_list as lists
 import test_label_usage_api as fixtures
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-from dgpc import close, core, ops, server, service
+from dgpc import area, close, core, ops, server, service
 
 
 def encode(data):
@@ -56,6 +56,7 @@ class GuestWorkTests(fixtures.UsageHTTPCase):
         return {"id": str(uuid.uuid4()), "kind": kind, **fields}
 
     def test_review_apply_idempotence_and_fields(self):
+        self.receive_collection_stock()
         pack = self.work_list()
         entries = [
             self.entry(
@@ -63,6 +64,7 @@ class GuestWorkTests(fixtures.UsageHTTPCase):
                 seq=1,
                 qty=[1],
                 confirmed=[2],
+                labels_checked=True,
                 additions=[{"name": "가상 의자", "qty": 1, "collected": 1}],
                 reason="현장 수량 확인",
             ),
@@ -152,6 +154,72 @@ class GuestWorkTests(fixtures.UsageHTTPCase):
         )
         self.assertEqual(self.con.execute("SELECT COUNT(*) FROM unload_log").fetchone()[0], 0)
 
+    def test_legacy_collection_needs_confirmation_and_stock_then_retries_once(self):
+        pack = self.work_list()
+        item = self.entry("collection", seq=1, qty=[3], reason="", additions=[])
+        unload = self.entry("unload", site="가상 반입지", weight_kg=22)
+        file = self.file(pack, [item, unload])
+        preview = self.post_ok("guest-work-preview", file)
+        held = preview["rows"][0]
+        self.assertIn("실물", held["held"])
+        self.assertEqual(held["confirm_labels"], item["id"])
+        result = self.post_ok("guest-work-apply", {**file, "preview_token": preview["preview_token"]})
+        self.assertEqual((result["applied"], result["held"], result["duplicates"]), (1, 1, 0))
+        checked = {**file, "confirmed_labels": [item["id"]]}
+        preview = self.post_ok("guest-work-preview", checked)
+        self.assertIn("3장 부족", preview["rows"][0]["held"])
+        self.assertTrue(preview["rows"][1]["duplicate"])
+        self.assertNotEqual(service.get_request(self.con, self.req["id"])["status"], "DONE")
+        self.receive_collection_stock()
+        self.assertNotEqual(self.post("guest-work-apply", {**checked, "preview_token": preview["preview_token"]}, self.worker_cookie)[0], 200)
+        preview = self.post_ok("guest-work-preview", checked)
+        self.assertFalse(preview["rows"][0].get("held"))
+        self.assertEqual(self.con.execute("SELECT COUNT(*) FROM numbered_label_allocation").fetchone()[0], 0)
+        result = self.post_ok("guest-work-apply", {**checked, "preview_token": preview["preview_token"]})
+        self.assertEqual((result["applied"], result["duplicates"]), (1, 1))
+        self.assertEqual(service.get_request(self.con, self.req["id"])["status"], "DONE")
+        duplicate = self.post_ok("guest-work-preview", file)
+        self.assertTrue(all(row["duplicate"] for row in duplicate["rows"]))
+        self.assertEqual(self.con.execute("SELECT COUNT(*) FROM numbered_label_allocation").fetchone()[0], 3)
+
+    def test_zero_collection_needs_no_labels(self):
+        pack = self.work_list()
+        item = self.entry("collection", seq=1, qty=[0], additions=[], reason="현장에 없음")
+        file = self.file(pack, [item])
+        for bad in ("yes", 1, None):
+            invalid = self.file(pack, [{**item, "labels_checked": bad}])
+            self.assertEqual(self.post("guest-work-preview", invalid, self.worker_cookie)[0], 400)
+        unrelated = {**file, "confirmed_labels": [str(uuid.uuid4())]}
+        self.assertEqual(self.post("guest-work-preview", unrelated, self.worker_cookie)[0], 400)
+        preview = self.post_ok("guest-work-preview", file)
+        self.assertFalse(preview["rows"][0].get("held"))
+        result = self.post_ok("guest-work-apply", {**file, "preview_token": preview["preview_token"]})
+        self.assertEqual(result["applied"], 1)
+        self.assertEqual(self.con.execute("SELECT COUNT(*) FROM numbered_label_allocation").fetchone()[0], 0)
+
+    def test_two_visits_cannot_spend_the_same_labels(self):
+        second, _ = self.request()
+        self.batch = self.assign(self.req, second)
+        visit = lambda seq: self.entry("collection", seq=seq, qty=[3], additions=[], reason="", labels_checked=True)
+        body = {**self.file(self.work_list(), [visit(1), visit(2)]), "request_ack": True}
+        dong = area.get_dong(self.con, "충장동")["id"]
+        service.receive_range(self.con, "1001", "1004", dong_id=dong, received_on=self.day)
+        service.receive_range(self.con, "2001", "2003", dong_id=area.get_dong(self.con, "동명동")["id"], received_on=self.day)
+        preview = self.post_ok("guest-work-preview", body)
+        self.assertFalse(preview["rows"][0].get("held"))
+        self.assertIn("2장 부족", preview["rows"][1]["held"])
+        result = self.post_ok("guest-work-apply", {**body, "preview_token": preview["preview_token"]})
+        self.assertEqual(result, {"applied": 1, "duplicates": 0, "held": 1})
+        self.assertEqual(self.con.execute("SELECT COUNT(*) FROM numbered_label_allocation").fetchone()[0], 3)
+        service.receive_range(self.con, "1005", "1006", dong_id=dong, received_on=self.day)
+        preview = self.post_ok("guest-work-preview", body)
+        self.assertTrue(preview["rows"][0]["duplicate"])
+        self.assertNotIn("ack", preview)
+        result = self.post_ok("guest-work-apply", {**body, "preview_token": preview["preview_token"]})
+        self.assertTrue(result["ack"].startswith("DGACK1:"))
+        self.assertEqual((result["applied"], result["duplicates"]), (1, 1))
+        self.assertEqual(self.con.execute("SELECT COUNT(*) FROM numbered_label_allocation").fetchone()[0], 6)
+
     def test_work_permissions(self):
         for path in ("guest-work-lists", "guest-work-preview", "guest-work-apply"):
             for role in ("ADMIN", "INTAKE", "FIELD", "DONG", "LEAD"):
@@ -231,6 +299,7 @@ class GuestWorkTests(fixtures.UsageHTTPCase):
         )
 
     def test_team_close_distinguishes_issue_from_receipt_and_recovers_guest_results(self):
+        self.receive_collection_stock()
         row = lambda: close.day_summary(self.con, self.day, self.team)["result_recovery"][0]
         self.assertEqual(row()["receipt_status"], "UNSENT")
         self.post_ok("guest-lists", {"batch_id": self.batch})
@@ -246,7 +315,7 @@ class GuestWorkTests(fixtures.UsageHTTPCase):
 
         self.assertEqual(pending_count(), 1)
         self.assertEqual(close.day_summary(self.con, self.day, "other-team")["result_recovery"], [])
-        body = self.file(pack, [self.entry("collection", seq=1, qty=[3], reason="", additions=[])])
+        body = self.file(pack, [self.entry("collection", seq=1, qty=[3], reason="", additions=[], labels_checked=True)])
         review = self.post_ok("guest-work-preview", body)
         self.assertEqual(row()["missing"], 1)
         self.post_ok("guest-work-apply", {**body, "preview_token": review["preview_token"]})

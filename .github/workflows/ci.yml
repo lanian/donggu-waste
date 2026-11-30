@@ -85,6 +85,9 @@ jobs:
       - run: python tests/test_pc_device_revocation.py
       - run: python tests/test_guest_list.py
       - run: python tests/test_guest_work.py
+      - run: python tests/test_guest_work_ack.py
+      - run: python tests/test_guest_work_fees.py
+      - run: python tests/test_guest_route.py
       - run: |
           python tests/test_pairing_relay.py
           python tests/test_pairing_pc.py
@@ -199,6 +202,7 @@ jobs:
           - test_mobile_map_pick_layout
           - test_mobile_intake_picker
           - test_mobile_result_confirmation
+          - test_mobile_result_release
           - test_mobile_field_layout
           - test_mobile_photo_preview
           - test_dispatch_workflow_ui
@@ -210,6 +214,9 @@ jobs:
           - test_first_use_paper
           - test_guest_work_flow
           - test_guest_work_mobile
+          - test_guest_work_ack_ui
+          - test_guest_fee_picker_ui
+          - test_guest_route_mobile
           - test_guest_mobile_guards
           - test_collection_help_mobile
           - test_mobile_pc_input_help

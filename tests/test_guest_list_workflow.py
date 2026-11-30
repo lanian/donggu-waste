@@ -88,20 +88,20 @@ def cancel_during_permission_prompt(phone):
     assert phone.evaluate("newTrack.readyState") == "ended"
 
 
-def assign_visit(pc, office):
+def assign_visit(pc, office, *, dong=""):
     api(pc, office, "setup", {"username": "guest_fixture", "display_name": "가상 담당자",
                               "password": "guest-list-fixture-password"})
     day = api(pc, office, "bootstrap")["today"]
     crew = api(pc, office, "crews", {"name": "가상 방문팀", "capacity_m3": 12})["id"]
-    return add_visit(pc, office, day, crew)
+    return add_visit(pc, office, day, crew, dong=dong)
 
 
-def add_visit(pc, office, day, crew):
+def add_visit(pc, office, day, crew, *, dong=""):
     fee = next(r for r in json.loads((ROOT / "data/fee_table.json").read_text(encoding="utf8"))["rows"]
                if r["status"] == "CONFIRMED" and r["price"] > 0)
     address = "가상구 시험로 123"
     req = api(pc, office, "requests", {"name": "가상 비공개 신청인", "address": address,
-        "phone": "01000001234", "memo": "시험용 비공개 메모", "planned_date": day,
+        "phone": "01000001234", "memo": "시험용 비공개 메모", "planned_date": day, "dong": dong,
         "lat": 35.146, "lon": 126.922, "items": [{"fee_rate_id": fee["id"], "qty": 3}]})
     api(pc, office, "assign", {"date": day, "plan": {crew: [{"request_id": req["id"]}]}})
     return day, crew, req, fee, address

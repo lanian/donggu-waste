@@ -10,6 +10,12 @@ includeNearby.checked = true;
 const nearbyOption = document.createElement('label');
 nearbyOption.append(includeNearby, ' 팀 목록 QR에 주변 수거지 거리 포함 (이전 버전 휴대폰은 해제)');
 issue.before(nearbyOption);
+const includeRoute = document.createElement('input');
+includeRoute.type = 'checkbox';
+includeRoute.checked = true;
+const routeOption = document.createElement('label');
+routeOption.append(includeRoute, ' 수거 지도·하차/복귀 포함 (휴대폰 0.14.52 이하는 해제)');
+issue.before(routeOption);
 const attached = issue.hasAttribute('data-stamp');
 let timer, deadline = 0, request;
 
@@ -77,10 +83,12 @@ function checkDeadline() {
 window.addEventListener('pagehide', clearPaper);
 window.addEventListener('focus', checkDeadline);
 window.addEventListener('beforeprint', checkDeadline);
-includeNearby.addEventListener('change', () => {
+function optionsChanged() {
   clearPaper();
   status.textContent = '선택한 방식으로 팀 목록 QR을 다시 발급하세요.';
-});
+}
+includeNearby.addEventListener('change', optionsChanged);
+includeRoute.addEventListener('change', optionsChanged);
 if (!attached) printButton.addEventListener('click', () => { checkDeadline(); if (!printButton.disabled) window.print(); });
 issue.addEventListener('click', async () => {
   if (issue.disabled) return;
@@ -89,7 +97,7 @@ issue.addEventListener('click', async () => {
   const controller = request = new AbortController();
   status.textContent = '팀 목록을 준비하고 있습니다.';
   try {
-    const body = { batch_id: issue.dataset.batch, include_nearby: includeNearby.checked };
+    const body = { batch_id: issue.dataset.batch, include_nearby: includeNearby.checked, include_route: includeRoute.checked };
     if (attached) body.print_stamp = issue.dataset.stamp;
     const response = await fetch('/api/guest-work-lists', { method: 'POST', signal: controller.signal,
       headers: { 'X-DG-CSRF': '1', 'Content-Type': 'application/json' }, body: JSON.stringify(body) });

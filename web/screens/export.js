@@ -82,9 +82,17 @@ async function screenExport() {
     const sealed = await P.seal(payload, header, await P.importEcdhPub(pc.pcKexPub), dev.sign.privateKey);
     checkResultReady();
     const name = `DG_R_${P.uuidStr(dev.id).slice(0, 8)}_${from}-${to}.dgr`;
-    st.exports.push({ from, to, code: sealed.receipt, name, at: new Date().toISOString(), confirmed: false });
+    const entry = { from, to, code: sealed.receipt, name, at: new Date().toISOString(), confirmed: false };
+    st.exports.push(entry);
     await commit();
-    return { sealed, name, bundleId: header.bundleId };
+    return { sealed, name, bundleId: header.bundleId, entry };
+  };
+  // 공유창에서 취소해 파일이 이 휴대폰을 떠나지 않았으면 방금 만든 파일의 확인 정보를 거둔다: '보낼 기록'으로 남고 현장 접수도 계속 고칠 수 있다.
+  // 앞서 실제로 내보낸 파일(다른 항목)은 건드리지 않으므로 그 파일의 결과 반영 코드는 계속 유효하다.
+  const dropUnsentFile = async (entry) => {
+    if (st !== targetState || entry.confirmed || !st.exports.includes(entry)) return;
+    st.exports = st.exports.filter((x) => x !== entry);
+    await commit();
   };
   const showQr = btn('PC 화면 카메라로 보내기 (QR)', async () => {
     showQr.disabled = true;
@@ -98,12 +106,12 @@ async function screenExport() {
   const make = btn(pending.length ? `결과 파일 만들어 보내기 (${pending.length}건)` : '보낼 결과 없음', async () => {
     make.disabled = true; note('암호화하는 중…');
     try {
-      const { sealed, name } = await buildResult();
+      const { sealed, name, entry } = await buildResult();
       const file = new File([sealed.bytes], name, { type: 'application/octet-stream' });
       if (navigator.canShare && navigator.canShare({ files: [file] })) {
         try { await navigator.share({ files: [file], title: '수거 결과 파일' }); note('업무 메일로 보냈다면, PC 담당자가 알려 주는 결과 반영 코드(D-)를 아래에 입력하세요.'); }
         catch (e) {
-          if (e.name === 'AbortError') note('보내기를 취소했습니다. 결과 반영 코드를 받기 전에는 다시 만들어 보낼 수 있습니다.');
+          if (e.name === 'AbortError') { await dropUnsentFile(entry); note('보내기를 취소했습니다. 보낸 파일이 없어 기록은 보낼 기록으로 남아 있습니다. 다시 만들어 보낼 수 있습니다.'); }
           else saveResultFile(file, name, '공유창을 열 수 없어 파일을 저장했습니다. 업무 메일에 첨부해 보내 주세요.');
         }
       } else {
@@ -118,16 +126,37 @@ async function screenExport() {
   const codeBox = (kind, input) => h('div', { class: 'code-entry k-' + kind }, h('span', { class: 'code-kind', 'aria-hidden': 'true' }, F.CODE_KINDS[kind].prefix + '-'), input);
   const codeIn = h('input', { type: 'text', placeholder: '결과 반영 코드 8자리', 'aria-label': '결과 반영 코드 (D-)', class: 'code-in', autocapitalize: 'characters', autocomplete: 'off' });
   const codeMsg = h('p', { class: 'msg err', role: 'alert' });
+  // 저장 실패 뒤 다시 그린 화면: 넣었던 코드와 안내를 그대로 둔다(같은 코드로 바로 다시 시도)
+  if (ui.exportCodeRetry) { codeIn.value = ui.exportCodeRetry.code; codeMsg.textContent = ui.exportCodeRetry.msg; ui.exportCodeRetry = null; }
+  let confirmingResult = false;
   const confirm = btn('결과 반영 코드 입력', async () => {
+    if (confirmingResult || st !== targetState) return;
     const r = F.checkCode(codeIn.value, 'RESULT', knownCodes());
     codeMsg.textContent = r.error || '';
     if (r.error) return toast(r.error, 'bad');
-    const ex = st.exports.find((x) => x.code === r.code);
-    ex.confirmed = true; st.releasedSeq = Math.max(st.releasedSeq, ex.to);
-    // 공유를 취소했거나 다시 만든 예전 결과 파일은 이 확인으로 보낸 범위에 들어가므로 '대체됨'으로 끝낸다
-    for (const x of st.exports) if (!x.confirmed && x.to <= st.releasedSeq) { x.confirmed = true; x.superseded = true; }
-    const n = purgeReleased();
-    await commit(); toast('PC 반영이 확인되었습니다' + (n ? ` · 끝난 ${n}곳의 개인정보를 이 휴대폰에서 지웠습니다` : '')); render();
+    confirmingResult = true; confirm.disabled = true;
+    // 확인·개인정보 정리는 저장에 성공해야 끝난 것이다. 저장에 실패하면 화면의 상태도 저장된 내용(미확인·개인정보 유지)으로 되돌려,
+    // 안내와 실제 상태가 어긋나지 않게 하고 같은 코드를 다시 넣을 수 있게 한다.
+    const before = JSON.stringify(st);
+    try {
+      const ex = st.exports.find((x) => x.code === r.code);
+      ex.confirmed = true; st.releasedSeq = Math.max(st.releasedSeq, ex.to);
+      // 다시 만든 예전 결과 파일은 이 확인으로 보낸 범위에 들어가므로 '대체됨'으로 끝낸다
+      for (const x of st.exports) if (!x.confirmed && x.to <= st.releasedSeq) { x.confirmed = true; x.superseded = true; }
+      const n = purgeReleased();
+      if (!await commit()) {
+        if (st !== targetState || !S.isUnlocked()) return;
+        for (const k of Object.keys(st)) delete st[k];
+        Object.assign(st, JSON.parse(before));
+        ui.exportCodeRetry = { code: codeIn.value, msg: 'PC 반영 확인을 이 휴대폰에 저장하지 못했습니다. 결과는 아직 확인 전이고 개인정보도 지워지지 않았습니다. 저장 공간을 확인한 뒤 같은 코드를 다시 입력해 주세요.' };
+        toast('저장하지 못했습니다. 같은 코드를 다시 입력해 주세요.', 'bad');
+        return render();  // 되돌린 상태로 화면을 다시 만든다(정리 전 기록을 가리키던 이전 화면을 쓰지 않게)
+      }
+      toast('PC 반영이 확인되었습니다' + (n ? ` · 끝난 ${n}곳의 개인정보를 이 휴대폰에서 지웠습니다` : '')); render();
+    } finally {
+      confirmingResult = false;
+      if (view?.isConnected) confirm.disabled = false;
+    }
   }, 'primary huge');
 
   // 사진: 결과 파일과 따로, PC 공개키로 암호화한 사진 파일(.dgp)을 승인된 보안 매체로 옮긴다.

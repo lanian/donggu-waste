@@ -46,7 +46,47 @@ def _nearby(daylist, visits):
     return nearby
 
 
-def issue(con, batch_id: str, *, work_fields=None, include_nearby=False):
+def _point(site):
+    if geo.valid_point(site.get("lat"), site.get("lon")):
+        return {"point": [round(float(site["lat"]), 6), round(float(site["lon"]), 6)]}
+    return {}
+
+
+def _route(daylist, visits, batch):
+    planned, history = assign._route_record(batch["route_json"])
+    history = history or {}
+    final = assign._last_final_unload(planned) or history.get("final_unload") or {}
+    facility = history.get("unload_site") or {}
+    destination = history.get("end") or final.get("depot")
+    numbers = {visit["seq"] for visit in visits}
+    nodes = []
+
+    def add_unload(unload, is_final):
+        # 구형 배차의 daylist에는 현재 설정 좌표가 보충되기도 한다. QR 지도는 확정 시점의 위치만 사용한다.
+        site = {**facility, **final} if is_final else facility
+        label = unload.get("label") or site.get("label") or "반입지"
+        nodes.append({"kind": "final" if is_final else "mid", "label": label[:80], **_point(site)})
+
+    for stop in daylist["stops"]:
+        if stop["seq"] in numbers:
+            nodes.append({"kind": "stop", "seq": stop["seq"], **_point(stop)})
+        if unload := stop.get("unload_after"):
+            add_unload(unload, unload.get("final") is True)
+    if detached := daylist.get("final_unload"):
+        add_unload(detached, True)
+    if nodes and destination:
+        kind = history.get("end_kind")
+        point = _point(destination)
+        if kind not in ("depot", "end"):
+            # 이전 계산의 최종 하차는 차고지 복귀 전용이다. 현장 재계산 출발지는 차고지가 아닐 수 있다.
+            known_depot = bool(point) and "initial_load" not in history and history.get("depot") == destination
+            kind = "depot" if final or known_depot else "end"
+        label = destination.get("label") or ("차고지" if kind == "depot" else "종료지")
+        nodes.append({"kind": kind, "label": label[:80], **point})
+    return nodes
+
+
+def issue(con, batch_id: str, *, work_fields=None, include_nearby=False, include_route=False):
     if not isinstance(batch_id, str) or not 1 <= len(batch_id) <= 36:
         raise UserError("배차 목록을 선택해 주세요.")
     with tx(con):
@@ -71,8 +111,12 @@ def issue(con, batch_id: str, *, work_fields=None, include_nearby=False):
             nearby = _nearby(daylist, visits)
             if nearby:
                 projection.update(schema="dg.guest-work/2" if work_fields else "dg.guest-list/2", nearby=nearby)
+        if work_fields and include_route is True:
+            projection.update(schema="dg.guest-work/3", route=_route(daylist, visits, batch))
         plain = json.dumps(projection, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         size_error = "조회용 QR로 보내기에는 목록이 너무 큽니다. 배차표 인쇄를 이용해 주세요."
+        if "route" in projection:
+            size_error = "목록 QR의 크기 한도를 넘었습니다. 수거 지도·하차/복귀 또는 주변 수거지 거리 옵션을 해제한 뒤 다시 발급하세요."
         if len(plain) > MAX_PLAINTEXT:
             raise UserError(size_error)
         bundle_id = uuid.uuid4()
