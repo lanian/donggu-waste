@@ -394,8 +394,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
+      actions: read
       pages: write
       id-token: write
+    env:
+      PAGES_ARTIFACT: github-pages-${{ github.run_attempt }}
     # 저장소 관리자: Settings → Environments → github-pages 에서
     #   Required reviewers(승인자) 지정, Deployment branches and tags 에 main 과 태그 규칙 v* 추가.
     environment:
@@ -407,10 +410,28 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: actions/configure-pages@v6
-      - uses: actions/upload-pages-artifact@v5
-        with: { path: web }
+      - id: upload
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: web
+          name: ${{ env.PAGES_ARTIFACT }}
+      - name: 이번 시도의 배포 파일 확인
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_ID: ${{ steps.upload.outputs.artifact_id }}
+        run: |
+          for delay in 2 4 8 16 30 30; do
+            sleep "$delay"
+            found=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$PAGES_ARTIFACT" \
+              --jq '.artifacts[] | select(.expired == false) | .id') || continue
+            if [[ -n "$EXPECTED_ID" && "$found" == "$EXPECTED_ID" ]]; then exit 0; fi
+          done
+          echo "::error::업로드한 배포 파일 $EXPECTED_ID ($PAGES_ARTIFACT)을 확인하지 못했습니다."
+          exit 1
       - id: deployment
         uses: actions/deploy-pages@v4
+        with:
+          artifact_name: ${{ env.PAGES_ARTIFACT }}
       - name: 배포 기록
         run: |
           {
