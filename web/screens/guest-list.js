@@ -130,7 +130,8 @@ export async function screenGuestList() {
     else groups.push(group);
   });
 
-  function showList() {
+  const expandedVisits = new Set();
+  function showList(focusSeq) {
     closeMap?.(); closeMap = null;
     scan.clear(); decoded = null;
     const message = msgBox();
@@ -152,6 +153,7 @@ export async function screenGuestList() {
         missing: distances && saved.stops.some(other => !recorded.has(other.seq) && !Object.hasOwn(saved.nearby, other.seq))};
     }
     const nodes = saved?.route || (saved?.stops || []).map(s => ({ kind: 'stop', seq: s.seq }));
+    const nextIndex = work && !group?.closed ? nodes.findIndex(n => n.kind === 'stop' && !recorded.has(n.seq)) : -1;
     function openMap(node, address, id) {
       closeMap = showGuestMap(body, node, address, { online: !!st.mapEnabled && navigator.onLine, close: () => {
         showList(); document.getElementById(id)?.focus();
@@ -159,35 +161,64 @@ export async function screenGuestList() {
     }
     function visitCard(node, index) {
       const mapId = 'guest-destination-' + index;
-      if (node.kind !== 'stop') return h('li', { class: 'card' },
+      if (node.kind !== 'stop') return h('li', { class: 'dispatch-waypoint' },
         h('h3', {}, destinationTitle(node)), destinationActions(node, '', openMap, mapId));
       const stop = bySeq.get(node.seq);
-      return h('li', { class: 'card', value: stop.seq },
-        h('h3', {id: 'guest-visit-' + stop.seq, tabindex: '-1'}, stop.seq + '번 · ' + (stop.address || stop.dong || '주소 미입력')),
-        stop.dong && stop.address ? h('p', { class: 'small' }, stop.dong) : null,
-        ...stop.items.map((item) => h('p', {}, [item.name, item.spec, item.qty + item.unit].filter(Boolean).join(' · '))),
-        work ? destinationActions(node, stop.address, openMap, mapId) : null,
-        nearbyPanel(() => neighbours(stop), seq => view.querySelector('#guest-visit-' + seq)?.focus()),
-        controls.stopAction(stop));
+      const record = controls.stopControls(stop);
+      const panel = h('div',{class:'dispatch-detail',id:'guest-detail-'+stop.seq,hidden:true});
+      const label = stop.address || stop.dong || '주소 미입력';
+      const toggle = h('button',{type:'button',class:'dispatch-address','aria-controls':panel.id,
+        'aria-expanded':'false'}, h('span',{class:'sr-only'},stop.seq+'번 · '), label);
+      function setExpanded(open) {
+        if (open && !panel.hasChildNodes()) {
+          if (stop.items.length) panel.append(h('ul',{class:'dispatch-items','aria-label':'배차 품목'},
+            ...stop.items.map(item => h('li',{},[item.name,item.spec,item.qty+item.unit].filter(Boolean).join(' · ')))));
+          if (work) panel.append(destinationActions(node,stop.address,openMap,mapId));
+          panel.append(nearbyPanel(() => neighbours(stop), seq => view.querySelector('#guest-visit-'+seq)?.focus()));
+        }
+        panel.hidden = !open;
+        toggle.setAttribute('aria-expanded',String(open));
+        if (open) expandedVisits.add(stop.seq); else expandedVisits.delete(stop.seq);
+      }
+      toggle.addEventListener('click',() => setExpanded(panel.hidden));
+      if (expandedVisits.has(stop.seq)) setExpanded(true);
+      return h('li',{class:'card dispatch-visit'+(index===nextIndex ? ' dispatch-next' : ''),value:stop.seq},
+        h('div',{class:'dispatch-row'},
+          h('span',{class:'dispatch-number','aria-hidden':'true'},String(stop.seq)),
+          h('div',{class:'dispatch-info'},
+            h('h3',{id:'guest-visit-'+stop.seq,tabindex:'-1'},toggle),
+            h('div',{class:'dispatch-meta'},
+              record ? h('span',{class:'dispatch-state '+record.tone},record.status) : null,
+              record?.transfer ? h('span',{},record.transfer) : null,
+              index===nextIndex ? h('span',{class:'dispatch-next-label'},'다음 수거지') : null,
+              stop.dong && stop.address ? h('span',{},stop.dong) : null)),
+          record?.action),panel);
     }
-    const nextIndex = work && !group?.closed ? nodes.findIndex(n => n.kind === 'stop' && !recorded.has(n.seq)) : -1;
     const next = nodes[nextIndex], beforeNext = nodes[nextIndex - 1];
     const nextId = 'guest-next-collection';
+    const count = saved?.stops.filter(s => recorded.has(s.seq)).length || 0;
+    const toolsHeading = h('h3',{tabindex:'-1'},work ? '현장 업무' : '배차 관리');
+    const manage = h('section',{class:saved ? 'card dispatch-tools' : ''},saved ? toolsHeading : null,
+      controls.actions, ...controls.logs,
+      btn('배차 QR 읽기', () => showScanner(), 'primary big'),
+      saved ? btn('목록 지우기', clearList, 'ghost big') : null,message);
     body.replaceChildren(...(saved ? [
-      h('h2', {}, titleOf(saved)),
-      h('p', { class: 'small' }, (work ? '현장 업무 · ' : '조회 전용 · ') + saved.assign_ver + '차 배차 · 방문 ' + saved.stops.length + '곳'),
-      controls.actions,
+      h('div',{class:'dispatch-overview'},
+        h('div',{class:'dispatch-header'},h('div',{},h('h2',{},saved.crew),
+          h('p',{},saved.work_date+' · '+saved.assign_ver+'차 배차 · '+(work ? '현장 업무' : '조회 전용'))),
+          btn(work ? '업무 메뉴' : '배차 관리',() => toolsHeading.focus(),'ghost dispatch-tools-link')),
+        h('div',{class:'dispatch-counts'},h('strong',{},'방문 '+saved.stops.length+'곳'),
+          work ? h('span',{},'기록 '+count+'곳 · 미기록 '+(saved.stops.length-count)+'곳') : null)),
+      nodes.length ? h('ol', { class: 'stops dispatch-itinerary', 'aria-label': '방문 순서' }, ...nodes.map(visitCard)) :
+        h('p', {}, '이번 배차에는 방문할 수거지가 없습니다.'),
       next && beforeNext?.kind === 'mid' ? h('p', {class:'small'}, next.seq + '번 수거 전 예정된 중간 하차 · ' + beforeNext.label) : null,
       next ? btn('다음 수거지 · ' + next.seq + '번' + (next.point ? ' 지도 보기' : ' 주소 보기'), () => {
         if (next.point) openMap(next, bySeq.get(next.seq).address, nextId);
         else view.querySelector('#guest-visit-' + next.seq)?.focus();
       }, 'big', { id: nextId }) : null,
-      nodes.length ? h('ol', { class: 'stops', 'aria-label': '방문 순서' }, ...nodes.map(visitCard)) :
-        h('p', {}, '이번 배차에는 방문할 수거지가 없습니다.'),
-    ].filter(Boolean) : [h('p', {}, '받은 배차 목록이 없습니다. PC의 목록 전송 화면에서 배차 QR을 여세요.')]),
-    ...controls.logs,
-    btn('배차 QR 읽기', () => showScanner(), 'primary big'),
-    ...(saved ? [btn('목록 지우기', async () => {
+    ].filter(Boolean) : [h('p', {}, '받은 배차 목록이 없습니다. PC의 목록 전송 화면에서 배차 QR을 여세요.')]),manage);
+    if (focusSeq != null) view.querySelector('#guest-visit-'+focusSeq)?.focus();
+    async function clearList() {
       if (!await confirm('조회 목록을 지울까요?', titleOf(saved) + ' 배차를 이 휴대폰에서 지웁니다.' + (work ? ' 저장한 현장 기록과 초안은 별도로 보관됩니다.' : ''), '지우기', 'danger')) return;
       try {
         await withStore(async () => {
@@ -198,8 +229,7 @@ export async function screenGuestList() {
         });
         if (shown()) { toast('조회 목록을 지웠습니다'); render(); }
       } catch (e) { if (shown()) say(message, readableError(e), true); }
-    }, 'ghost big')] : []),
-    message);
+    }
   }
   function showScanner(fromHome = false) {
     scan.clear(); decoded = null;

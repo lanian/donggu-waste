@@ -328,21 +328,35 @@ export function guestWorkControls({list, groups, update, body, active, finish, c
       {name:previous.name,phone:previous.phone,address:previous.address,dong:previous.dong,items:structuredClone(previous.items)} :
       {name:'',phone:'',address:'',dong:'',items:[newItem(false)]};
     else draft.values = {site:previous?.site || '',weight_kg:previous?.weight_kg ?? ''};
-    editWork({body,group,draft,address:stop?.address,update,active,finish,confirm});
+    openDraft(group,draft,stop?.address);
   };
+  function openDraft(group,draft,address) {
+    editWork({body,group,draft,address,update,active,confirm,
+      finish:() => finish(draft.kind === 'collection' && group.ticket === list?.ticket ? draft.seq : undefined)});
+  }
   function resume(group) {
     const address = group.ticket === list?.ticket && list.stops.find(stop => stop.seq === group.draft.seq)?.address;
-    editWork({body,group,draft:group.draft,address,update,active,finish,confirm});
+    openDraft(group,group.draft,address);
   }
-  function stopAction(stop) {
+  const visits = new Map(), archived = new Set(current?.archivedStops), acknowledged = new Set(current?.acknowledged);
+  current?.entries.forEach((entry,index) => { if (entry.kind === 'collection') visits.set(entry.seq,{entry,index}); });
+  function stopControls(stop) {
     if (!current) return null;
-    if (current.archivedStops?.includes(stop.seq)) return h('p', {class:'small'}, 'PC 반영 확인 · 방문 기록 정리 완료');
+    if (archived.has(stop.seq)) return {status:'PC 반영 확인 · 방문 기록 정리 완료',tone:'done'};
     if (current.closed) return null;
-    const index = current.entries.findIndex(e => e.kind==='collection' && e.seq===stop.seq);
-    const previous = current.entries[index];
-    return h('div', {}, previous ? h('strong',{},recordedOutcome(previous, current.acknowledged?.includes(previous.id))) : null,
-      previous && index < current.exported ? h('p',{class:'small'},'결과 파일에 담았습니다.') :
-      btn(stop.seq+'번 수거 결과 '+(previous ? '수정':'기록'), () => start('collection',stop,previous),'big',{disabled:!!(current.draft || current.delivery)}));
+    const visit = visits.get(stop.seq), previous = visit?.entry;
+    const ack = previous && acknowledged.has(previous.id);
+    const status = previous ? recordedOutcome(previous,ack) : '미기록';
+    const complete = previous && (previous.labels_checked || ack) && outcome(previous) === '수거 완료';
+    const tone = previous ? (complete ? 'done' : 'attention') : 'pending';
+    if (previous && visit.index < current.exported)
+      return {status,tone,transfer:ack ? 'PC 반영 확인' : '결과 파일에 담았습니다.'};
+    const editing = current.draft?.kind === 'collection' && current.draft.seq === stop.seq;
+    const label = editing ? '이어쓰기' : previous ? '수정' : '기록';
+    const draftStatus = previous ? status+' · 수정 중' : '작성 중';
+    return {status:editing ? draftStatus : status,tone:editing ? 'editing' : tone,
+      action:btn(label, () => editing ? resume(current) : start('collection',stop,previous),'dispatch-record',
+        {'aria-label':stop.seq+'번 수거 결과 '+label,disabled:!!(current.delivery || (current.draft && !editing))})};
   }
   const actions = current && !current.closed ? h('div', {class:'guest-work-actions'},
     btn('현장 접수 추가', () => start('intake'),'big',{disabled:!!(current.draft || current.delivery)}),
@@ -489,5 +503,5 @@ export function guestWorkControls({list, groups, update, body, active, finish, c
         } catch (e) { if (active()) say(msg,e.message,true); }
       },'ghost big') : null, msg);
   }
-  return {actions, stopAction, logs:groups.filter(g=>!g.closed && (g.entries.length || g.draft)).map(history)};
+  return {actions, stopControls, logs:groups.filter(g=>!g.closed && (g.entries.length || g.draft)).map(history)};
 }

@@ -79,6 +79,8 @@ def nearby_lists(page, today):
         exported:0,revision:1,entries:[{id:'result4',kind:'collection',seq:4,qty:[1],confirmed:[1],additions:[]}]}]);}""", guest)
     route(page, '#/guest-list')
     first = page.get_by_role('list', name='방문 순서').locator(':scope > li').first
+    address = first.get_by_role('heading').get_by_role('button')
+    address.click()
     first.locator('summary').click()
     matches = first.locator('details')
     expect(matches).to_contain_text('같은 배출 주소')
@@ -89,6 +91,9 @@ def nearby_lists(page, today):
     del guest['ticket'], guest['return_key']
     page.evaluate("async list => (await import('./store.js')).putSecure('guestList',list)", guest)
     route(page, '#/guest-list')
+    expect(first.get_by_text('미기록', exact=True)).to_have_count(0)
+    expect(first.get_by_role('button', name='1번 수거 결과 기록')).to_have_count(0)
+    address.click()
     first.locator('summary').click()
     expect(matches).to_contain_text('처리 여부')
     expect(matches.get_by_role('listitem')).to_have_count(2)
@@ -96,6 +101,7 @@ def nearby_lists(page, today):
                 'nearby': {'1': [[2, 18], [3, 67]], '2': [[1, 18]], '3': [[1, 67]]}}
     page.evaluate("async list => (await import('./store.js')).putSecure('guestList',(await import('./guest-list.js')).validateGuestList(list))", version2)
     route(page, '#/guest-list')
+    address.click()
     first.locator('summary').click()
     expect(matches).to_contain_text('직선 500m')
     expect(matches).to_contain_text('QR 발급 때 가까운 10곳 중')
@@ -106,6 +112,7 @@ def nearby_lists(page, today):
              'nearby': {'1': [[4, 2], [3, 67]], '3': [[1, 67]], '4': [[1, 2]]}}
     page.evaluate("async list => (await import('./store.js')).putSecure('guestList',(await import('./guest-list.js')).validateGuestList(list))", work2)
     route(page, '#/guest-list')
+    address.click()
     first.locator('summary').click()
     expect(matches.get_by_role('listitem')).to_have_count(1)
     expect(matches.get_by_role('listitem')).to_contain_text('3번')

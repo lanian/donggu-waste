@@ -48,7 +48,10 @@ def main():
             page.get_by_label('의자 수거 수량').fill('1')
             page.get_by_label('변동·미수거 사유').fill('1개 미배출')
             page.get_by_role('button',name='수거 결과 저장').click()
-            expect(page.get_by_text('부분 수거 · 배출표 확인 대기',exact=True)).to_be_visible()
+            itinerary = page.get_by_role('list', name='방문 순서')
+            expect(itinerary.get_by_text('부분 수거 · 배출표 확인 대기',exact=True)).to_be_visible()
+            expect(itinerary.get_by_role('heading',name='1번 · 시험길 1')).to_be_focused()
+            expect(page.get_by_text('기록 1곳 · 미기록 0곳',exact=True)).to_be_visible()
             page.get_by_role('button',name='현장 접수 추가').click()
             for label,value in [('신청인','가상 신청인'),('연락처','01000001234'),('배출 주소','시험로 9'),('행정동','시험동'),('품목명','책상')]:
                 page.get_by_label(label,exact=True).fill(value)
@@ -63,6 +66,7 @@ def main():
             page.get_by_role('button',name='하차 기록 수정').click(timeout=3000)
             page.get_by_label('하차 중량(kg)').fill('18.5')
             page.get_by_role('button',name='하차 기록 저장').click()
+            expect(page.get_by_text('기록 1곳 · 미기록 0곳',exact=True)).to_be_visible()
             # 목록 삭제·만료와 별개로 저장한 기록을 다시 열고 파일로 전달할 수 있다.
             page.evaluate("async ()=>(await import('./store.js')).putSecure('guestList',null)")
             route(page, '#/home')

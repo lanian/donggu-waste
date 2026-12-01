@@ -202,6 +202,8 @@ def main():
             phone_ctx.set_offline(True)
             read_screen_frames(phone, dialog)
             expect(phone.get_by_text(address, exact=False).first).to_be_visible(timeout=20000)
+            first_address = phone.get_by_role('button', name='1번 · ' + address, exact=True)
+            first_address.click()
             nearby = phone.locator('li.card').filter(has=phone.get_by_role('heading', name='1번 · ' + address)).locator('details')
             nearby.locator('summary').click()
             expect(nearby).to_contain_text('111m')
@@ -211,6 +213,7 @@ def main():
             expect(phone.get_by_text(address, exact=False).first).to_be_visible()
             expect(phone.locator("video")).to_have_count(0)
             assert phone.evaluate("window.cameraStarts") == 4
+            first_address.click()
             assert fee["name"] in phone.locator("main").inner_text()
             for private in ("가상 비공개 신청인", "01000001234", "시험용 비공개 메모"):
                 assert private not in phone.locator("main").inner_text()

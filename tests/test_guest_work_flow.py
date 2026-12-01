@@ -67,7 +67,9 @@ def main():
                     upload.set_input_files(image_file)
                     expect(preview).to_be_visible()
             phone.get_by_role("button", name="배차로 돌아가기").click()
-            phone.get_by_role("button", name="입력 중인 수거 결과 이어쓰기").click()
+            visits = phone.get_by_role("list", name="방문 순서")
+            expect(visits.get_by_text("작성 중", exact=True)).to_be_visible()
+            visits.get_by_role("button", name="1번 수거 결과 이어쓰기").click()
             expect(phone.get_by_role("img", name="수거 전 사진")).to_be_visible()
             expect(phone.get_by_role("img", name="수거 후 사진")).to_be_visible()
             # 사진 변환 중 화면을 바꿔도, 선택한 방문의 초안에 교체 사진을 저장한다.

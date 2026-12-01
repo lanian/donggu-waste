@@ -22,7 +22,7 @@ export function destinationActions(node, address, openMap, id) {
   if (node.point) return btn('지도 보기', () => openMap(node, address, id), 'ghost', { id, 'aria-label': destinationTitle(node) + ' 지도 보기' });
   return h('div', {}, h('p', { class: 'small' }, node.kind === 'stop'
     ? (address ? '이 수거지의 지도 좌표가 없습니다.' : '배차표에서 수거 위치를 확인하세요.')
-    : '확정 배차에 이 장소의 좌표가 없습니다. 배차표에서 위치를 확인하세요.'), address ? copyAddress(address) : null);
+    : '좌표 없음 · 배차표에서 위치 확인'), address ? copyAddress(address) : null);
 }
 
 // 화면을 닫거나 잠글 때, 불러오는 도중이더라도 지도와 타이머를 정리한다.
