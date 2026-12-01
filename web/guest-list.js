@@ -157,7 +157,9 @@ export class GuestScan {
       throw new Error('목록 조각이 일치하지 않습니다. PC에서 발급한 QR을 다시 읽어 주세요.');
     this.total = f.total;
     this.parts.set(f.idx, f.body);
-    return { kind: 'frame', got: this.parts.size, total: this.total };
+    let missing = 0;
+    while (this.parts.has(missing)) missing++;
+    return { kind: 'frame', got: this.parts.size, total: this.total, nextNumber: missing < this.total ? missing + 1 : null };
   }
   async open() {
     if (!this.key || !this.total || this.parts.size !== this.total) throw new Error('목록 QR 조각을 모두 읽어 주세요.');

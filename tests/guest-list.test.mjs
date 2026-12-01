@@ -25,7 +25,9 @@ test('키, 순서가 뒤바뀐 조각과 중복, 중간에 섞인 다른 팀 QR'
   assert.equal(scan.add(keyText()).kind, 'key');
   assert.equal(scan.add(keyText()).kind, 'key');
   assert.throws(() => scan.add(keyText(otherId)), /다른/);
-  assert.equal(scan.add(f[0]).got, 1);
+  const lastFirst = scan.add(f[0]);
+  assert.equal(lastFirst.got, 1);
+  assert.equal(lastFirst.nextNumber, 1);
   assert.equal(scan.add(f[0]).got, 1);
   assert.throws(() => scan.add('DGV1.' + splitFrames(new Uint8Array([42]), uuidBytes(otherId))[0]), /다른/);
   await assert.rejects(scan.open(), /조각/);

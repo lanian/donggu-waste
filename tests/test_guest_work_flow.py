@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 from playwright.sync_api import expect, sync_playwright
 
 from test_dong_work_e2e import api
-from test_guest_list_workflow import assign_visit, open_scanner, send_camera_image
+from test_guest_list_workflow import assign_visit, open_scanner, read_screen_frames, send_camera_image
 from test_review_ui import mobile_server, pc_server
 
 
@@ -30,16 +30,7 @@ def main():
             dlg.get_by_role("button", name="목록 QR 표시").click()
             phone.wait_for_function("!!navigator.serviceWorker.controller")
             mobile.set_offline(True)
-            qr = dlg.get_by_role("img", name="목록 QR", exact=True)
-            send_camera_image(phone, qr.screenshot())
-            # 업무 QR은 발급 당시 접수 버전도 포함하여 여러 장이 될 수 있다.
-            next_frame = dlg.get_by_role("button", name="다음 QR")
-            if next_frame.count():
-                total = int(dlg.get_by_label("현재 QR 번호").inner_text().split("/")[1])
-                for index in range(1, total):
-                    expect(phone.get_by_text(f"목록 QR {index} / {total}", exact=True)).to_be_visible()
-                    next_frame.click()
-                    send_camera_image(phone, qr.screenshot())
+            read_screen_frames(phone, dlg)
             phone.get_by_role("button", name="1번 수거 결과 기록").click()
             item_name = " · ".join(filter(None, [fee["name"], fee.get("spec")]))
             phone.get_by_label(item_name + " 수거 수량", exact=True).fill("2")

@@ -19,7 +19,17 @@ def send_camera_image(phone, image):
     }""", src)
 
 
-def open_scanner(phone, pwa, *, deny_first=False):
+def read_screen_frames(phone, dialog):
+    qr = dialog.get_by_role("img", name="목록 QR", exact=True)
+    total = int(dialog.get_by_label("현재 QR 번호").inner_text().split("/")[1])
+    for number in range(1, total + 1):
+        send_camera_image(phone, qr.screenshot())
+        if number < total:
+            expect(phone.get_by_text(f"목록 QR {number} / {total}", exact=True)).to_be_visible()
+            dialog.get_by_role("button", name="다음 QR").click()
+
+
+def open_scanner(phone, pwa, *, deny_first=False, camera_size=(820, 820)):
     phone.goto(pwa)
     phone.get_by_placeholder("숫자 6자리 이상").fill(PIN)
     phone.get_by_placeholder("한 번 더", exact=True).fill(PIN)
@@ -27,7 +37,7 @@ def open_scanner(phone, pwa, *, deny_first=False):
     phone.get_by_role("button", name="수거팀으로 시작", exact=True).click()
     entry = phone.get_by_role("button", name="배차 QR로 업무 시작", exact=True)
     expect(entry).to_be_visible()
-    install_camera(phone, deny_first)
+    install_camera(phone, deny_first, size=camera_size)
     entry.click()
     expect(phone).to_have_url(pwa + "#/guest-list")
     steps = phone.get_by_role("list", name="배차 QR 읽는 순서")
@@ -40,9 +50,9 @@ def open_scanner(phone, pwa, *, deny_first=False):
     assert phone.evaluate("window.cameraStarts") == (2 if deny_first else 1)
 
 
-def install_camera(phone, deny_first=False):
-    phone.evaluate("""denyFirst => {
-        const canvas = document.createElement('canvas'); canvas.width = canvas.height = 820;
+def install_camera(phone, deny_first=False, *, size=(820, 820)):
+    phone.evaluate("""([denyFirst, width, height]) => {
+        const canvas = document.createElement('canvas'); canvas.width = width; canvas.height = height;
         window.cameraCanvas = canvas;
         window.cameraStarts = 0;
         navigator.mediaDevices.getUserMedia = async () => {
@@ -57,7 +67,41 @@ def install_camera(phone, deny_first=False):
             };
             redraw(); return stream;
         };
-    }""", deny_first)
+    }""", [deny_first, *size])
+
+
+def read_dense_legacy_frame(browser, pwa):
+    # 0.14.53에서 발급한 700바이트 조각이 카메라 중앙의 일부만 차지하는 경우.
+    with browser.new_context() as mobile:
+        phone = mobile.new_page()
+        open_scanner(phone, pwa, camera_size=(1920, 1080))
+        phone.evaluate("""async () => {
+            const { default: qrcode } = await import('./vendor/qrcode.mjs');
+            const { splitFrames } = await import('./proto.js');
+            const id = new Uint8Array(16);
+            const data = Uint8Array.from({length: 701}, (_, i) => (197*i + 123*(i>>3)) % 256);
+            const frames = splitFrames(data, id, 700);
+            function show(value, mode) {
+                const qr = qrcode(0, 'M'); qr.addData(value, mode); qr.make();
+                const source = document.createElement('canvas');
+                source.width = source.height = (qr.getModuleCount() + 8) * 5;
+                const ctx = source.getContext('2d');
+                ctx.fillStyle = 'white'; ctx.fillRect(0, 0, source.width, source.height);
+                ctx.translate(20, 20); qr.renderTo2dContext(ctx, 5);
+                const camera = window.cameraCanvas, view = camera.getContext('2d');
+                view.fillStyle = 'white'; view.fillRect(0, 0, camera.width, camera.height);
+                view.imageSmoothingQuality = 'high';
+                view.drawImage(source, (camera.width - 226)/2, (camera.height - 226)/2, 226, 226);
+            }
+            window.showLegacyFrame = () => show('DGV1.' + frames[0], 'Alphanumeric');
+            show('DGVIEW1:' + '0'.repeat(32) + ':' + 'A'.repeat(43), 'Byte');
+        }""")
+        expect(phone.get_by_text("열쇠 읽음", exact=True)).to_be_visible()
+        phone.evaluate("showLegacyFrame()")
+        expect(phone.get_by_text("목록 QR 1 / 2", exact=True)).to_be_visible(timeout=6500)
+        expect(phone.get_by_text("2번 목록 QR", exact=False)).to_contain_text("자동 재생")
+        phone.get_by_role("button", name="촬영 취소").click()
+        expect(phone.locator("video")).to_have_count(0)
 
 
 def cancel_during_permission_prompt(phone):
@@ -113,6 +157,7 @@ def main():
         phone_ctx = browser.new_context(viewport={"width": 360, "height": 640})
         pc = browser.new_context()
         try:
+            read_dense_legacy_frame(browser, pwa)
             phone = phone_ctx.new_page()
             open_scanner(phone, pwa, deny_first=True)
             phone.evaluate("window.firstTrack = document.querySelector('video').srcObject.getVideoTracks()[0]")
@@ -155,7 +200,7 @@ def main():
             expect(qr).to_be_visible()
             phone.wait_for_function("navigator.serviceWorker.controller !== null")
             phone_ctx.set_offline(True)
-            send_camera_image(phone, qr.screenshot())
+            read_screen_frames(phone, dialog)
             expect(phone.get_by_text(address, exact=False).first).to_be_visible(timeout=20000)
             nearby = phone.locator('li.card').filter(has=phone.get_by_role('heading', name='1번 · ' + address)).locator('details')
             nearby.locator('summary').click()

@@ -549,12 +549,14 @@ const dongOf = (s) => (s.dong || '').trim();
 function stopCamera() {
   if (camera) { camera.stop = true; camera.stream && camera.stream.getTracks().forEach((t) => t.stop()); camera = null; }
 }
-async function startCamera(video, onText) {
+async function startCamera(video, onText, { denseQr = false } = {}) {
   stopCamera();
   const cam = { stop: false };
   camera = cam;
   try {
-    cam.stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } } });
+    cam.stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: {
+      facingMode: { ideal: 'environment' }, width: { ideal: denseQr ? 1920 : 1280 }, height: { ideal: denseQr ? 1080 : 720 },
+    } });
   } catch (e) {
     if (cam.stop) return;  // 취소한 권한 요청이 뒤늦게 끝나도 새 촬영의 종료 핸들을 보존한다.
     camera = null;
@@ -564,14 +566,20 @@ async function startCamera(video, onText) {
   video.srcObject = cam.stream; await video.play().catch(() => {});
   const canvas = document.createElement('canvas'), ctx = canvas.getContext('2d', { willReadFrequently: true });
   // 배터리 절약: QR을 못 찾는 동안은 읽는 간격을 90ms → 최대 450ms로 늘리고, 찾으면 바로 빠르게 돌아간다
-  let misses = 0;
+  let misses = 0, scanCenter = false;
   const loop = () => {
     if (cam.stop) return;
     let found = false;
     if (video.readyState >= 2 && video.videoWidth) {
-      const scale = Math.min(1, 1280 / Math.max(video.videoWidth, video.videoHeight)); // 촘촘한 QR(버전 20 이상)도 읽히도록 1280까지 원본 크기로
-      canvas.width = Math.round(video.videoWidth * scale); canvas.height = Math.round(video.videoHeight * scale);
-      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+      const width = video.videoWidth, height = video.videoHeight;
+      // 전체 화면과 중앙의 원본 픽셀을 번갈아 읽어 작은 목록 QR의 칸을 보존한다.
+      const side = Math.max(1, Math.min(960, Math.round(Math.min(width, height) * 2 / 3)));
+      const sw = scanCenter ? side : width, sh = scanCenter ? side : height;
+      const scale = Math.min(1, 1280 / Math.max(sw, sh));
+      canvas.width = Math.round(sw * scale); canvas.height = Math.round(sh * scale);
+      ctx.drawImage(video, Math.floor((width - sw) / 2), Math.floor((height - sh) / 2), sw, sh,
+        0, 0, canvas.width, canvas.height);
+      scanCenter = denseQr && !scanCenter;
       const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
       const code = window.jsQR(img.data, img.width, img.height, { inversionAttempts: 'dontInvert' });
       if (code && code.data) { found = true; try { onText(code.data); } catch (e) { console.warn(e.code || e.message); } }

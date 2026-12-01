@@ -67,6 +67,7 @@ def main():
                     send_camera_image(phone, frame.screenshot())
                     if i + 1 < parts.count():
                         expect(phone.get_by_text(f"목록 QR {i+1} / {parts.count()}", exact=True)).to_be_visible()
+                        expect(phone.get_by_text(f"{i+2}번 목록 QR", exact=False)).to_contain_text("배차표")
                 confirm = phone.get_by_role("dialog")
                 expect(confirm).to_contain_text("종이 시험팀", timeout=20000)
                 expect(confirm).to_contain_text(day)

@@ -290,7 +290,12 @@ export async function screenGuestList() {
         }
         updateProgress('목록 QR ' + step.got + ' / ' + step.total);
         say(message, '');
-        if (step.got < step.total) return;
+        if (step.got < step.total) {
+          const next = paper ? `배차표의 ${step.nextNumber}번 목록 QR을 가운데에 맞추세요.`
+            : `PC에서 ${step.nextNumber}번 목록 QR을 표시하거나 [자동 재생]을 누르세요.`;
+          if (hint.textContent !== next) hint.textContent = next;
+          return;
+        }
         busy = true; stopCamera();
         try {
           const opened = await scan.open();
@@ -309,7 +314,7 @@ export async function screenGuestList() {
     const camera = async () => {
       if (!active() || busy) return;
       retry.hidden = true; preview.hidden = false; say(message, '');
-      try { await startCamera(video, receive); }
+      try { await startCamera(video, receive, { denseQr: true }); }
       catch (e) {
         if (active()) {
           preview.hidden = true; say(message, readableError(e), true); retry.hidden = false;

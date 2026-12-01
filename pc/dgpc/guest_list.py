@@ -13,7 +13,8 @@ from dgpc import assign, geo, privacy, routing
 from dgpc.core import UserError, audit, require_current_crew, today_kst, tx
 
 
-CHUNK_SIZE = 700
+READABLE_CHUNK_SIZE = 320
+MAX_CHUNK_SIZE = 700
 MAX_FRAMES = 256
 MAX_PLAINTEXT = 1024 * 1024
 
@@ -124,9 +125,11 @@ def issue(con, batch_id: str, *, work_fields=None, include_nearby=False, include
         key = AESGCM.generate_key(bit_length=256)
         nonce = os.urandom(12)
         envelope = nonce + AESGCM(key).encrypt(nonce, zlib.compress(plain), context.encode("ascii"))
-        if len(envelope) > CHUNK_SIZE * MAX_FRAMES:
+        if len(envelope) > MAX_CHUNK_SIZE * MAX_FRAMES:
             raise UserError(size_error)
-        frames = ["DGV1." + frame for frame in dgproto.split_frames(envelope, bundle_id.bytes, CHUNK_SIZE)]
+        # 큰 목록도 기존 휴대폰의 256장 한도 안에 담는다.
+        chunk_size = max(READABLE_CHUNK_SIZE, (len(envelope) + MAX_FRAMES - 1) // MAX_FRAMES)
+        frames = ["DGV1." + frame for frame in dgproto.split_frames(envelope, bundle_id.bytes, chunk_size)]
         purpose = "수거팀 현장 업무 QR 발급" if work_fields else "등록 없이 배차 목록 조회용 QR 발급"
         privacy.record_access(con, "EXPORT", batch_id, len(visits), purpose)
     encoded_key = base64.urlsafe_b64encode(key).decode("ascii").rstrip("=")

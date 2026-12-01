@@ -75,6 +75,7 @@ class GuestListTests(fixture.UsageHTTPCase):
         self.assertEqual((reply["count"], reply["work_date"], reply["crew"], reply["assign_ver"]),
                          (2, self.day, "가상 조회팀", 1))
         self.assertGreater(len(reply["frames"]), 1)
+        self.assertLessEqual(max(len(dgproto.parse_frame(frame[5:])[3]) for frame in reply["frames"]), 320)
         opened = self.open(reply)
         self.assertEqual(set(opened), {"schema", "crew_id", "crew", "work_date", "assign_ver", "issue_no", "stops"})
         self.assertEqual((opened["schema"], opened["crew_id"]), ("dg.guest-list/1", self.team))
@@ -131,6 +132,16 @@ class GuestListTests(fixture.UsageHTTPCase):
         with core.tx(self.con):
             self.con.execute("UPDATE crew SET archived_at=? WHERE id=?", (core.now(), self.team))
         self.assertEqual(self.post("guest-lists", {"batch_id": batch}, self.admin_cookie)[0], 400)
+
+    def test_large_list_still_fits_existing_frame_limit(self):
+        req, _ = self.request()
+        batch = self.assign(req)
+        address = base64.b64encode(os.urandom(90000)).decode("ascii")
+        with core.tx(self.con):
+            self.con.execute("UPDATE request SET address=? WHERE id=?", (address, req["id"]))
+        pack = self.issue(batch)
+        self.assertLessEqual(len(pack["frames"]), 256)
+        self.assertEqual(self.open(pack)["stops"][0]["address"], address)
 
     def test_oversized_list_returns_actionable_error_and_no_issuance(self):
         req, _ = self.request()
