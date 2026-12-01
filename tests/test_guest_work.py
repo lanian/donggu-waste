@@ -2,6 +2,7 @@
 
 import base64
 import json
+from io import BytesIO
 import os
 import unittest
 import uuid
@@ -11,6 +12,7 @@ import test_guest_list as lists
 import test_label_usage_api as fixtures
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from dgpc import area, close, core, ops, server, service
+from PIL import Image
 
 
 def encode(data):
@@ -196,6 +198,31 @@ class GuestWorkTests(fixtures.UsageHTTPCase):
         result = self.post_ok("guest-work-apply", {**file, "preview_token": preview["preview_token"]})
         self.assertEqual(result["applied"], 1)
         self.assertEqual(self.con.execute("SELECT COUNT(*) FROM numbered_label_allocation").fetchone()[0], 0)
+
+    def test_collection_photo_integrity_and_replay(self):
+        pack = self.work_list()
+        jpeg = BytesIO()
+        Image.new("RGB", (16, 12), "green").save(jpeg, "JPEG")
+        photo = {"phase": "BEFORE", "jpeg": base64.b64encode(jpeg.getvalue()).decode()}
+        entry = self.entry("collection", seq=1, qty=[3], additions=[], reason="", photos=[photo])
+        for photos in ([{**photo, "phase": "UNKNOWN"}], [photo, photo], [{**photo, "jpeg": "YWJj"}]):
+            bad = self.file(pack, [{**entry, "photos": photos}])
+            self.assertEqual(self.post("guest-work-preview", bad, self.worker_cookie)[0], 400)
+        body = self.file(pack, [entry])
+        held = self.post_ok("guest-work-preview", body)
+        self.assertTrue(held["rows"][0]["held"])
+        self.post_ok("guest-work-apply", {**body, "preview_token": held["preview_token"]})
+        self.assertEqual(self.con.execute("SELECT COUNT(*) FROM photo").fetchone()[0], 0)
+        self.receive_collection_stock()
+        body["confirmed_labels"] = [entry["id"]]
+        preview = self.post_ok("guest-work-preview", body)
+        self.assertEqual(self.con.execute("SELECT COUNT(*) FROM photo").fetchone()[0], 0)
+        apply = {**body, "preview_token": preview["preview_token"]}
+        self.assertEqual(self.post_ok("guest-work-apply", apply)["applied"], 1)
+        again = self.post_ok("guest-work-preview", body)
+        self.assertEqual(self.post_ok("guest-work-apply", {**body, "preview_token": again["preview_token"]})["duplicates"], 1)
+        rows = self.con.execute("SELECT request_id, phase, data FROM photo").fetchall()
+        self.assertEqual([tuple(row) for row in rows], [(self.req["id"], "BEFORE", jpeg.getvalue())])
 
     def test_two_visits_cannot_spend_the_same_labels(self):
         second, _ = self.request()

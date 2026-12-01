@@ -690,13 +690,27 @@ let lowSpaceWarned = 0;
 async function storageLeft() {
   try { if (!navigator.storage || !navigator.storage.estimate) return null; const e = await navigator.storage.estimate(); return e.quota ? e.quota - (e.usage || 0) : null; } catch { return null; }
 }
+// 카메라의 원본 위치·기기 정보는 전달하지 않고, 화면에 그린 픽셀만 JPEG로 저장한다.
+export async function photoJpeg(file, maxEdge = 1600, maxBytes = Infinity) {
+  const bmp = await createImageBitmap(file);
+  try {
+    let scale = Math.min(1, maxEdge / Math.max(bmp.width, bmp.height));
+    const canvas = document.createElement('canvas');
+    for (;;) {
+      canvas.width = Math.max(1, Math.round(bmp.width * scale));
+      canvas.height = Math.max(1, Math.round(bmp.height * scale));
+      canvas.getContext('2d').drawImage(bmp, 0, 0, canvas.width, canvas.height);
+      const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.8));
+      if (!blob) throw new Error('사진을 변환할 수 없습니다. 다시 촬영해 주세요.');
+      if (blob.size <= maxBytes) return blob;
+      if (Math.max(canvas.width, canvas.height) <= 320) throw new Error('사진 용량을 줄일 수 없습니다. 다시 촬영해 주세요.');
+      scale *= 0.75;
+    }
+  } finally { bmp.close(); }
+}
 async function savePhoto(stop, phase, file, lineId = null, meta = {}) {
   if (!meta.bytes) {
-    const bmp = await createImageBitmap(file);
-    const scale = Math.min(1, 1600 / Math.max(bmp.width, bmp.height));
-    const c = document.createElement('canvas'); c.width = Math.round(bmp.width * scale); c.height = Math.round(bmp.height * scale);
-    c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
-    const blob = await new Promise((res) => c.toBlob(res, 'image/jpeg', 0.8));
+    const blob = await photoJpeg(file);
     meta.bytes = new Uint8Array(await blob.arrayBuffer());
     meta.sha = P.toHex(await P.sha256(meta.bytes));
     meta.photoId = meta.photoId || crypto.randomUUID();

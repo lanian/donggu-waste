@@ -11,9 +11,11 @@ import re
 import time
 import uuid
 import zlib
+from io import BytesIO
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from PIL import Image
 
 from dgpc import (
     area,
@@ -189,6 +191,33 @@ def _items(con, items, *, additions=False):
     return rows, descriptions
 
 
+def _collection_photos(value):
+    if not isinstance(value, list) or len(value) > 2:
+        raise core.UserError("수거 전·후 사진은 각각 한 장씩 첨부할 수 있습니다.")
+    photos = {}
+    for photo in value:
+        if not isinstance(photo, dict) or set(photo) != {"phase", "jpeg"}:
+            raise core.UserError("수거 사진의 종류와 파일을 확인해 주세요.")
+        phase = photo["phase"]
+        if phase not in ("BEFORE", "AFTER") or phase in photos:
+            raise core.UserError("수거 전·후 사진의 구분을 확인해 주세요.")
+        try:
+            encoded = photo["jpeg"]
+            if not isinstance(encoded, str) or not 0 < len(encoded) <= 320 * 1024:
+                raise ValueError
+            data = base64.b64decode(encoded, validate=True)
+            if not data.endswith(b"\xff\xd9"):
+                raise ValueError
+            with Image.open(BytesIO(data), formats=["JPEG"]) as image:
+                if max(image.size) > 1280:
+                    raise ValueError
+                image.load()
+        except (OSError, ValueError, Image.DecompressionBombError) as exc:
+            raise core.UserError("수거 사진을 읽을 수 없습니다. 휴대폰에서 사진을 다시 첨부해 주세요.") from exc
+        photos[phase] = data
+    return photos
+
+
 def _prepare_collection(con, ticket, entry, pc_checked):
     ref = ticket["stops"].get(str(entry["seq"]))
     if type(entry["seq"]) is not int or not ref:
@@ -249,9 +278,21 @@ def _prepare_collection(con, ticket, entry, pc_checked):
     }
     if reason:
         detail.append(reason)
+    photos = _collection_photos(entry.get("photos", []))
+    if photos:
+        detail.append(f"수거 전 {int('BEFORE' in photos)}장 · 수거 후 {int('AFTER' in photos)}장")
 
-    def save():
-        return pc_collection.save(con, req["id"], data, guest_entry=entry["id"])["id"]
+    def save(*, preview=False):
+        record = pc_collection.save(con, req["id"], data, guest_entry=entry["id"])
+        if not preview:
+            for phase, jpeg in photos.items():
+                con.execute(
+                    """INSERT INTO photo (photo_id, request_id, phase, sha256, bytes, device_id, data,
+                                          recovery_status, recovered_at) VALUES (?,?,?,?,?,?,?,'RECOVERED',?)""",
+                    (str(uuid.uuid4()), req["id"], phase, hashlib.sha256(jpeg).hexdigest(), len(jpeg),
+                     "GUEST-WORK:" + ticket["crew"], jpeg, core.now()),
+                )
+        return record["id"]
 
     return f"{entry['seq']}번 · {outcome}", " / ".join([req["address"] or "", *detail]), save
 
@@ -309,6 +350,7 @@ def _validate_entry(entry, ids, visits):
     if kind == "collection":
         fields.discard("confirmed")
         fields.discard("labels_checked")
+        fields.discard("photos")
         if "labels_checked" in entry and type(entry["labels_checked"]) is not bool:
             raise core.UserError("실물 배출표 확인 값을 확인해 주세요.")
     if fields != _FIELDS[kind]:
@@ -426,7 +468,7 @@ def review(con, body, user, *, apply=False):
             row = {"label": label, "detail": detail, "duplicate": False}
             if entry["kind"] == "collection":
                 try:
-                    action()
+                    action(preview=True)
                 except (pc_collection.LabelsNotChecked, label_auto.InsufficientStock) as exc:
                     row["held"] = str(exc)
                     if isinstance(exc, pc_collection.LabelsNotChecked):

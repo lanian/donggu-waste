@@ -1,4 +1,4 @@
-import { btn, h, handoff, msgBox, say, startCamera, stepFlush, stopCamera, toast } from '../core.js';
+import { btn, h, handoff, msgBox, photoJpeg, say, startCamera, stepFlush, stopCamera, toast } from '../core.js';
 import { markAcknowledged, removableWorkIds, removeAcknowledged, verifyWorkAck } from '../guest-ack.js';
 import { collectEntry, createWorkFile, intakeEntry, outcome, unloadEntry, workFileRanges } from '../guest-work.js';
 
@@ -9,7 +9,8 @@ const newItem = (addition) => addition ? {name:'', qty:'1', collected:'1'} : {na
 const labelBasis = values => JSON.stringify([values.confirmed, values.qty, values.additions]);
 const collectedCount = values => [...values.qty, ...values.additions.map(row => row.collected)].reduce((n, qty) => n + (Number(qty) || 0), 0);
 function recordedOutcome(entry, acknowledged) {
-  return outcome(entry) + (collectedCount(entry) > 0 && !entry.labels_checked && !acknowledged ? ' · 배출표 확인 대기' : '');
+  const labels = collectedCount(entry) > 0 && !entry.labels_checked && !acknowledged ? ' · 배출표 확인 대기' : '';
+  return outcome(entry) + labels + (entry.photos?.length ? ' · 사진 '+entry.photos.length+'장' : '');
 }
 
 // 한 폼으로 수거·접수·하차를 기록한다. 입력 도중 잠긴 경우에도 같은 초안 ID로 다시 연다.
@@ -25,7 +26,7 @@ function editWork({body, group, draft, update, active, finish, confirm}) {
   };
   // 연속 입력을 합치고, 완료·취소는 이미 시작한 초안 쓰기 뒤에 처리한다.
   let pending = Promise.resolve(), generation = 0, closing = false;
-  let refreshLabels;
+  let refreshLabels, paintAdditions, processingPhoto = false;
   const flushKey = Symbol('guest-work-draft');
   const saveDraft = () => {
     if (closing) return;
@@ -118,6 +119,7 @@ function editWork({body, group, draft, update, active, finish, confirm}) {
         rows.length > 1 || addition ? btn('품목 삭제', () => { rows.splice(index,1); paint(); saveDraft(); }, 'ghost') : null);
     }
     function paint() { cards.replaceChildren(...rows.map(itemCard)); calculate(); }
+    if (addition) paintAdditions = paint;
     const add = btn(addition ? '현장 품목 추가' : '품목 추가', () => {
       if (rows.length >= 100) { say(message,'품목은 100개까지 추가할 수 있습니다.',true); return; }
       rows.push(newItem(addition)); paint(); saveDraft(); cards.lastElementChild.querySelector('input').focus();
@@ -148,10 +150,67 @@ function editWork({body, group, draft, update, active, finish, confirm}) {
       saveDraft();
     });
     refreshLabels();
-    content.append(h('div', {class:'actions'}, btn('모두 수거', () => { values.qty=[...values.confirmed]; paint(); saveDraft(); }),
-      btn('모두 미수거', () => { values.qty=values.qty.map(()=>'0'); paint(); saveDraft(); })),
+    function collectAll(collect) {
+      values.qty = values.confirmed.map(qty => collect ? qty : '0');
+      for (const item of values.additions) item.collected = collect ? String(item.qty) : '0';
+      paint(); paintAdditions(); saveDraft();
+    }
+    content.append(h('div', {class:'actions'}, btn('모두 수거', () => collectAll(true)),
+      btn('모두 미수거', () => collectAll(false))),
       lines, itemList(values.additions,true), input('변동·미수거 사유',values,'reason',{maxlength:200}),
       h('label',{},check,caption), h('p',{class:'small'},'확인 전에도 현장 기록을 저장할 수 있습니다. PC에서는 실물 확인과 수거일의 동 재고를 확인한 뒤 수거를 확정합니다.'));
+    values.photos ??= [];
+    const photos = h('fieldset', {}, h('legend', {}, '현장 사진'),
+      h('p', {class:'small'}, '수거 전·후 한 장씩 첨부할 수 있습니다. 사진은 결과 파일에 담기며 PC 0.14.55 이상에서 반영할 수 있습니다.'));
+    for (const [phase, title] of [['BEFORE','수거 전 사진'], ['AFTER','수거 후 사진']]) {
+      const file = h('input', {type:'file', accept:'image/*', capture:'environment', hidden:true, 'aria-label':title+' 첨부'});
+      const pick = btn(title+' 첨부', () => { handoff(); file.click(); }, 'big');
+      const preview = h('div', {class:'thumbs'});
+      function paintPhoto() {
+        const photo = values.photos.find(p => p.phase === phase);
+        pick.textContent = title + (photo ? ' 교체' : ' 첨부');
+        preview.replaceChildren();
+        if (photo) preview.append(h('img', {src:'data:image/jpeg;base64,'+photo.jpeg, alt:title}),
+          btn(title+' 삭제', () => {
+            values.photos = values.photos.filter(p => p.phase !== phase);
+            paintPhoto(); saveDraft(); pick.focus();
+          }, 'ghost'));
+      }
+      file.addEventListener('change', () => {
+        const selected = file.files[0]; file.value = '';
+        if (!selected || closing || processingPhoto || !connected()) return;
+        processingPhoto = true; photos.disabled = true; submit.disabled = back.disabled = discard.disabled = true;
+        say(message, '사진을 준비하고 있습니다.');
+        const photoKey = Symbol('guest-photo');
+        const operation = (async () => {
+          try {
+            const jpeg = await photoJpeg(selected, 1280, 240 * 1024);
+            const url = await new Promise((resolve, reject) => {
+              const reader = new FileReader();
+              reader.onload = () => resolve(reader.result);
+              reader.onerror = () => reject(reader.error);
+              reader.readAsDataURL(jpeg);
+            });
+            values.photos = [...values.photos.filter(p => p.phase !== phase), {phase, jpeg:url.split(',')[1]}];
+            if (connected()) paintPhoto();
+            // 화면을 바꿔도 결과는 선택한 초안에 저장한다. update가 로그인 세션과 배차·초안 ID를 대조한다.
+            saveDraft(); await pending;
+            if (connected()) say(message, title+' 첨부 완료');
+          } catch (error) {
+            const hint = error.name === 'InvalidStateError' ? '다시 촬영하거나 다른 사진을 골라 주세요.' :
+              error.name === 'QuotaExceededError' ? '휴대폰 저장 공간을 확보한 뒤 결과를 다시 저장하세요.' : error.message;
+            if (connected()) say(message, '사진 첨부를 완료하지 못했습니다. ' + (hint || '다시 시도해 주세요.'), true);
+          } finally {
+            stepFlush.delete(photoKey);
+            processingPhoto = false; photos.disabled = false; submit.disabled = back.disabled = discard.disabled = false;
+          }
+        })();
+        stepFlush.set(photoKey, () => operation);
+      });
+      paintPhoto();
+      photos.append(file, pick, preview);
+    }
+    content.append(photos);
   } else if (kind === 'intake') {
     content.append(input('신청인',values,'name',{maxlength:60}), input('연락처',values,'phone',{type:'tel',maxlength:20}),
       input('배출 주소',values,'address',{maxlength:300}), input('행정동',values,'dong',{maxlength:20}), itemList(values.items,false));
@@ -160,14 +219,14 @@ function editWork({body, group, draft, update, active, finish, confirm}) {
   }
   const submit = h('button', {type:'submit',class:'btn primary big'}, title+' 저장');
   const back = btn('배차로 돌아가기', async () => {
-    if (closing) return;
+    if (closing || processingPhoto) return;
     closing = true;
     try { await pending; if (connected()) finish(); }
     catch (e) { if (connected()) say(message,e.message,true); }
     finally { closing = false; }
   }, 'ghost big');
   const discard = btn('초안 버리기', async () => {
-    if (closing || !await confirm('초안을 버릴까요?',title+' 입력 내용을 지웁니다. 저장을 마친 기록은 보관됩니다.','초안 버리기','danger')) return;
+    if (closing || processingPhoto || !await confirm('초안을 버릴까요?',title+' 입력 내용을 지웁니다. 저장을 마친 기록은 보관됩니다.','초안 버리기','danger')) return;
     closing = true;
     try {
       await pending.catch(() => {});
@@ -177,13 +236,14 @@ function editWork({body, group, draft, update, active, finish, confirm}) {
   }, 'ghost big');
   form.addEventListener('submit', async event => {
     event.preventDefault();
-    if (closing) return;
+    if (closing || processingPhoto) return;
     closing = true; submit.disabled = true;
     try {
       const entry = kind === 'collection' ? collectEntry(draft.id,draft.stop,values) :
         kind === 'intake' ? intakeEntry(draft.id,values) : unloadEntry(draft.id,values);
       if (kind === 'collection' && collectedCount(entry) > 0)
         entry.labels_checked = values.labelsSignature === labelBasis(values);
+      workFileRanges([entry]);
       await pending.catch(() => {});
       await update(group.ticket, current => {
         checkVisit(current);
@@ -216,7 +276,8 @@ export function guestWorkControls({list, groups, update, body, active, finish, c
       draft.seq = stop.seq;
       draft.stop = {seq:stop.seq,items:stop.items};
       draft.values = {confirmed:previous?.confirmed?.map(String) ?? stop.items.map(it=>String(it.qty)),
-        qty:previous?.qty.map(String) ?? stop.items.map(()=>'0'), additions:structuredClone(previous?.additions || []), reason:previous?.reason || ''};
+        qty:previous?.qty.map(String) ?? stop.items.map(()=>'0'), additions:structuredClone(previous?.additions || []),
+        reason:previous?.reason || '', photos:structuredClone(previous?.photos || [])};
       if (previous?.labels_checked) draft.values.labelsSignature = labelBasis(draft.values);
     } else if (kind === 'intake') draft.values = previous ?
       {name:previous.name,phone:previous.phone,address:previous.address,dong:previous.dong,items:structuredClone(previous.items)} :

@@ -31,7 +31,9 @@ export function collectEntry(id, stop, form) {
   const reasonNeeded = additions.length > 0 || qty.every(n => n === 0) ||
     stop.items.some((it,i) => it.qty !== confirmed[i] || qty[i] !== confirmed[i]);
   const reason = text(form.reason, '변동·미수거 사유', 200, reasonNeeded);
-  return {id, kind:'collection', seq:stop.seq, qty, confirmed, additions, reason};
+  const entry = {id, kind:'collection', seq:stop.seq, qty, confirmed, additions, reason};
+  if (form.photos?.length) entry.photos = form.photos;
+  return entry;
 }
 export function intakeEntry(id, form) {
   const phone = form.phone.trim().replace(/[- ()]/g, '');
