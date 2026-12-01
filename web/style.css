@@ -514,6 +514,57 @@ main.center > p { color: var(--muted); }
 .guest-work-form legend { font-weight: 700; }
 .guest-work-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .guest-work-actions .btn { flex: 1 1 8em; }
+/* 배차 QR 수거 기록. 배출장소·수량 입력·저장 위치를 품목 수에 관계없이 찾을 수 있게 한다. */
+main:has(.pickup-form) { padding-bottom: calc(var(--actionbar-space) + var(--safe-bottom) + 20px); }
+.card:has(> .pickup-form) { padding: 0; box-shadow: none; background: transparent; }
+.pickup-form { min-width: 0; }
+.pickup-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between;
+  gap: 6px 12px; margin: 0 0 12px; padding: 16px; border-inline-start: 4px solid var(--brand);
+  border-radius: var(--r-control); background: var(--brand-soft); color: var(--brand-soft-ink); overflow-wrap: anywhere; }
+.pickup-head > div { min-width: 0; flex: 1 1 10em; }
+.pickup-head h2 { margin: 0; color: var(--ink); font-size: var(--t-xl); line-height: 1.25; }
+.pickup-head p { margin: 5px 0 0; font-weight: 700; }
+.pickup-crew { font-size: var(--t-sm); }
+.pickup-section, .pickup-form fieldset.pickup-photos { margin: 0 0 12px; padding: 14px; border-radius: var(--r-card);
+  background: var(--card); border: 1px solid var(--line); }
+.pickup-section h3, .pickup-form .pickup-photos legend { margin: 0; font-size: var(--t-lg); font-weight: 800; }
+.pickup-bulk, .pickup-pair, .pickup-photo-pair, .pickup-secondary { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; }
+.pickup-bulk { margin: 10px 0; }
+.pickup-bulk .btn { min-width: 0; padding: 8px 4px; margin: 0; }
+.pickup-bulk .btn:first-child { background: var(--brand-soft); color: var(--brand-soft-ink); border-color: var(--brand); }
+.pickup-form .pickup-label-check { display: flex; align-items: center; gap: 10px; min-height: var(--tap); padding: 8px 10px;
+  margin: 8px 0 10px; background: var(--neutral-bg); border-radius: var(--r-control); font-weight: 700; cursor: pointer; }
+.pickup-label-check input { width: 22px; height: 22px; flex: none; margin: 0; accent-color: var(--brand); }
+.pickup-label-check:has(:checked) { background: var(--ok-bg); color: var(--ok-ink); }
+.pickup-label-check:has(:disabled) { color: var(--muted); cursor: default; }
+.pickup-form .pickup-item { margin: 14px 0 0; padding: 8px 0 12px; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; }
+.pickup-item legend { padding: 0; max-width: 100%; overflow-wrap: anywhere; }
+.pickup-batch { display: inline-block; margin-inline-start: 8px; color: var(--muted); font-weight: 400; font-size: var(--t-sm); }
+.pickup-form .pickup-pair label { min-width: 0; margin: 0; font-size: var(--t-sm); color: var(--muted); }
+.pickup-pair input { width: 100%; min-width: 0; margin: 0; font-size: var(--t-lg); font-weight: 700; font-variant-numeric: tabular-nums; }
+.pickup-pair label:last-child input { border-color: var(--brand); color: var(--brand-soft-ink); }
+.pickup-form .pickup-reason label { margin: 0; }
+.pickup-label-title { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; font-size: var(--t-lg); font-weight: 800; }
+.pickup-label-title small { color: var(--muted); font-size: var(--t-sm); font-weight: 400; }
+.pickup-form textarea, .pickup-form input { max-width: 100%; }
+.pickup-form [aria-invalid="true"] { border-color: var(--bad); }
+.pickup-form .pickup-photos { min-inline-size: 0; }
+.pickup-photos > legend { padding-inline: 4px; }
+.pickup-photos > p { margin: 0 0 8px; color: var(--muted); }
+.pickup-photo-slot { min-width: 0; }
+.pickup-photo-slot .btn.big { height: auto; min-height: var(--tap); margin: 0; padding-inline: 5px; }
+.pickup-photo-slot .thumbs { justify-content: center; }
+.pickup-photo-slot .thumbs:empty, .pickup-form > .msg:empty { display: none; }
+.pickup-secondary .btn { margin: 0; min-width: 0; font-size: var(--t-sm); }
+.footbar.pickup-footer { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1.4fr); align-items: center; gap: 12px; }
+.pickup-footer .btn { min-height: var(--tap); padding: 8px; }
+.pickup-total { display: grid; min-width: 0; line-height: 1.25; }
+.pickup-total > span { color: var(--muted); font-size: var(--t-xs); }
+.pickup-total > strong { color: var(--brand-soft-ink); font-size: var(--t-xl); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+@media (max-height: 420px) {
+  .footbar.pickup-footer { position: static; margin-top: 8px; padding: 8px; border-radius: var(--r-control); }
+  main:has(.pickup-form) { padding-bottom: calc(16px + var(--safe-bottom)); }
+}
 .toast { position: fixed; left: 50%; bottom: calc(24px + var(--safe-bottom)); transform: translateX(-50%); background: var(--ink); color: var(--card);
   padding: 12px 20px; border-radius: var(--r-pill); font-weight: 700; z-index: 20; max-width: 90vw; pointer-events: none; box-shadow: 0 8px 24px rgba(0, 0, 0, .18); }
 .toast.bad { background: var(--bad); color: var(--on-bad); border-radius: var(--r-card); pointer-events: auto; cursor: pointer; display: flex; gap: 12px; align-items: center; min-height: var(--tap); }

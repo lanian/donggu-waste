@@ -22,14 +22,19 @@ function workItems(rows, additions) {
     return item;
   });
 }
+export function collectionNeedsReason(stop, confirmed, qty, additions) {
+  return additions.length > 0 || qty.every(n => Number(n) === 0) ||
+    stop.items.some((it,i) => it.qty !== Number(confirmed[i]) || Number(qty[i]) !== Number(confirmed[i]));
+}
 export function collectEntry(id, stop, form) {
   if (form.confirmed.length !== stop.items.length || form.qty.length !== stop.items.length)
     throw new Error('배차 품목을 다시 확인하세요.');
   const confirmed = form.confirmed.map((n) => number(n, '현장 확인 수량'));
   const qty = form.qty.map((n,i) => number(n, '수거 수량', confirmed[i]));
   const additions = workItems(form.additions, true);
-  const reasonNeeded = additions.length > 0 || qty.every(n => n === 0) ||
-    stop.items.some((it,i) => it.qty !== confirmed[i] || qty[i] !== confirmed[i]);
+  const reasonNeeded = collectionNeedsReason(stop, confirmed, qty, additions);
+  if (reasonNeeded && !String(form.reason ?? '').trim())
+    throw Object.assign(new Error('변동·미수거 사유를 입력하세요.'), {field:'reason'});
   const reason = text(form.reason, '변동·미수거 사유', 200, reasonNeeded);
   const entry = {id, kind:'collection', seq:stop.seq, qty, confirmed, additions, reason};
   if (form.photos?.length) entry.photos = form.photos;

@@ -1,6 +1,6 @@
 import { btn, h, handoff, msgBox, photoJpeg, say, startCamera, stepFlush, stopCamera, toast } from '../core.js';
 import { markAcknowledged, removableWorkIds, removeAcknowledged, verifyWorkAck } from '../guest-ack.js';
-import { collectEntry, createWorkFile, intakeEntry, outcome, unloadEntry, workFileRanges } from '../guest-work.js';
+import { collectEntry, collectionNeedsReason, createWorkFile, intakeEntry, outcome, unloadEntry, workFileRanges } from '../guest-work.js';
 
 import { isGuestWork as workList } from '../guest-list.js';
 import { BUILTIN_FEES } from '../fees-data.js';
@@ -14,11 +14,12 @@ function recordedOutcome(entry, acknowledged) {
 }
 
 // 한 폼으로 수거·접수·하차를 기록한다. 입력 도중 잠긴 경우에도 같은 초안 ID로 다시 연다.
-function editWork({body, group, draft, update, active, finish, confirm}) {
+function editWork({body, group, draft, address, update, active, finish, confirm}) {
   const form = h('form', {class:'guest-work-form'}), content = h('div'), message = msgBox();
   const kind = draft.kind, values = structuredClone(draft.values);
   const title = {collection:'수거 결과',intake:'현장 접수',unload:'하차 기록'}[kind];
   const heading = h('h2', {tabindex:'-1'}, kind === 'collection' ? draft.seq+'번 수거 결과' : title);
+  let summary, reasonInput, reasonError;
   const connected = () => active() && form.isConnected;
   const checkVisit = current => {
     if (kind === 'collection' && current.archivedStops?.includes(draft.seq))
@@ -128,22 +129,49 @@ function editWork({body, group, draft, update, active, finish, confirm}) {
     return h('div', {}, cards, summary, add);
   }
   if (kind === 'collection') {
-    const lines = h('div');
+    form.classList.add('pickup-form');
+    const lines = h('div', {class:'pickup-lines'});
     const paint = () => lines.replaceChildren(...draft.stop.items.map((it,i) => {
       const name = [it.name,it.spec].filter(Boolean).join(' · ');
-      return h('fieldset', {}, h('legend', {}, name+' · 배차 '+it.qty+it.unit),
-        input(name+' 현장 확인 수량',values.confirmed,i,{inputmode:'numeric'}),
-        input(name+' 수거 수량',values.qty,i,{inputmode:'numeric'}));
+      return h('fieldset', {class:'pickup-item'}, h('legend', {}, name, h('span',{class:'pickup-batch'},'배차 '+it.qty+it.unit)),
+        h('div',{class:'pickup-pair'},
+          input('현장 확인 수량',values.confirmed,i,{inputmode:'numeric','aria-label':name+' 현장 확인 수량'}),
+          input('수거 수량',values.qty,i,{inputmode:'numeric','aria-label':name+' 수거 수량'})));
     }));
     paint();
     const check = h('input', {type:'checkbox'});
     const caption = h('span');
+    const totals = h('strong');
+    summary = h('div', {class:'pickup-total',role:'status','aria-label':'현장 수거 수량','aria-atomic':'true'},
+      h('span',{},'수거 / 현장 확인'), totals);
+    const reasonHint = h('small');
+    const reasonLabel = input(h('span',{class:'pickup-label-title'},'변동·미수거 사유',reasonHint),
+      values,'reason',{maxlength:200,placeholder:'예: 의자 1개 미배출','aria-label':'변동·미수거 사유'});
+    reasonInput = reasonLabel.querySelector('input');
+    reasonError = msgBox('', {id:'pickup-reason-error',hidden:true});
+    const labelHint = h('p',{class:'small pickup-label-hint',id:'pickup-label-hint'},
+      '실물 확인 전에도 저장할 수 있습니다. PC에서 실물과 재고를 확인한 뒤 수거를 확정합니다.');
+    check.setAttribute('aria-describedby',labelHint.id);
+    function total(quantities) {
+      return quantities.every(q => /^\d+$/.test(String(q)) && Number(q) <= 9999) ?
+        quantities.reduce((sum,q) => sum + Number(q),0) : '—';
+    }
     refreshLabels = () => {
-      const count = collectedCount(values);
-      check.disabled = count <= 0;
+      const actual = total([...values.qty,...values.additions.map(it=>it.collected)]);
+      const confirmed = total([...values.confirmed,...values.additions.map(it=>it.qty)]);
+      const reading = actual+' / '+confirmed;
+      if (totals.textContent !== reading) totals.textContent = reading;
+      const required = collectionNeedsReason(draft.stop,values.confirmed,values.qty,values.additions);
+      reasonHint.textContent = required ? '필수' : '선택';
+      reasonInput.setAttribute('aria-required', String(required));
+      if (!required || String(values.reason).trim()) {
+        reasonError.hidden = true; reasonInput.removeAttribute('aria-invalid'); reasonInput.removeAttribute('aria-describedby');
+      }
+      check.disabled = actual === '—' || actual <= 0;
       if (check.disabled || values.labelsSignature !== labelBasis(values)) delete values.labelsSignature;
       check.checked = !!values.labelsSignature;
-      caption.textContent = '실물 배출표 확인 · 이번 수거 ' + count + '장';
+      labelHint.hidden = check.disabled || check.checked;
+      caption.textContent = '실물 배출표 확인 · ' + (actual === '—' ? '수거 수량 확인 필요' : '이번 수거 '+actual+'장');
     };
     check.addEventListener('change', () => {
       values.labelsSignature = check.checked ? labelBasis(values) : null;
@@ -155,13 +183,16 @@ function editWork({body, group, draft, update, active, finish, confirm}) {
       for (const item of values.additions) item.collected = collect ? String(item.qty) : '0';
       paint(); paintAdditions(); saveDraft();
     }
-    content.append(h('div', {class:'actions'}, btn('모두 수거', () => collectAll(true)),
-      btn('모두 미수거', () => collectAll(false))),
-      lines, itemList(values.additions,true), input('변동·미수거 사유',values,'reason',{maxlength:200}),
-      h('label',{},check,caption), h('p',{class:'small'},'확인 전에도 현장 기록을 저장할 수 있습니다. PC에서는 실물 확인과 수거일의 동 재고를 확인한 뒤 수거를 확정합니다.'));
+    content.append(h('section',{class:'pickup-section'}, h('h3',{},'수거 품목'),
+      h('div', {class:'pickup-bulk'}, btn('모두 수거', () => collectAll(true)),
+        btn('모두 미수거', () => collectAll(false))),
+      h('label',{class:'pickup-label-check'},check,caption),labelHint,
+      lines, itemList(values.additions,true)),
+      h('section',{class:'pickup-section pickup-reason'},reasonLabel,reasonError));
     values.photos ??= [];
-    const photos = h('fieldset', {}, h('legend', {}, '현장 사진'),
-      h('p', {class:'small'}, '수거 전·후 한 장씩 첨부할 수 있습니다. 사진은 결과 파일에 담기며 PC 0.14.55 이상에서 반영할 수 있습니다.'));
+    const slots = h('div', {class:'pickup-photo-pair'});
+    const photos = h('fieldset', {class:'pickup-photos'}, h('legend', {}, '현장 사진'),
+      h('p', {class:'small'}, '전·후 각 1장 · PC 0.14.55 이상에서 결과 파일로 확인'), slots);
     for (const [phase, title] of [['BEFORE','수거 전 사진'], ['AFTER','수거 후 사진']]) {
       const file = h('input', {type:'file', accept:'image/*', capture:'environment', hidden:true, 'aria-label':title+' 첨부'});
       const pick = btn(title+' 첨부', () => { handoff(); file.click(); }, 'big');
@@ -208,7 +239,7 @@ function editWork({body, group, draft, update, active, finish, confirm}) {
         stepFlush.set(photoKey, () => operation);
       });
       paintPhoto();
-      photos.append(file, pick, preview);
+      slots.append(h('div',{class:'pickup-photo-slot'},file,pick,preview));
     }
     content.append(photos);
   } else if (kind === 'intake') {
@@ -257,10 +288,24 @@ function editWork({body, group, draft, update, active, finish, confirm}) {
         current.draft = null;
       });
       if (connected()) { toast(title+' 저장 완료'); finish(); }
-    } catch (e) { if (connected()) say(message,e.message,true); }
+    } catch (e) {
+      if (connected() && kind === 'collection' && e.field === 'reason') {
+        reasonError.hidden = false; say(reasonError,e.message,true);
+        reasonInput.setAttribute('aria-invalid','true'); reasonInput.setAttribute('aria-describedby',reasonError.id);
+        reasonInput.focus(); reasonInput.scrollIntoView({block:'center'});
+      } else if (connected()) {
+        say(message,e.message,true);
+        if (kind === 'collection') { message.tabIndex = -1; message.focus(); message.scrollIntoView({block:'center'}); }
+      }
+    }
     finally { closing=false; submit.disabled=false; }
   });
-  form.append(heading, content, message, submit, back, discard);
+  if (kind === 'collection') {
+    const head = h('header',{class:'pickup-head'},h('div',{},heading,address ? h('p',{},address) : null),
+      h('span',{class:'pickup-crew'},group.crew));
+    form.append(head, content, message, h('div',{class:'pickup-secondary'},back,discard),
+      h('div',{class:'footbar pickup-footer'},summary,submit));
+  } else form.append(heading, content, message, submit, back, discard);
   body.replaceChildren(form); heading.focus();
 }
 
@@ -283,9 +328,12 @@ export function guestWorkControls({list, groups, update, body, active, finish, c
       {name:previous.name,phone:previous.phone,address:previous.address,dong:previous.dong,items:structuredClone(previous.items)} :
       {name:'',phone:'',address:'',dong:'',items:[newItem(false)]};
     else draft.values = {site:previous?.site || '',weight_kg:previous?.weight_kg ?? ''};
-    editWork({body,group,draft,update,active,finish,confirm});
+    editWork({body,group,draft,address:stop?.address,update,active,finish,confirm});
   };
-  function resume(group) { editWork({body,group,draft:group.draft,update,active,finish,confirm}); }
+  function resume(group) {
+    const address = group.ticket === list?.ticket && list.stops.find(stop => stop.seq === group.draft.seq)?.address;
+    editWork({body,group,draft:group.draft,address,update,active,finish,confirm});
+  }
   function stopAction(stop) {
     if (!current) return null;
     if (current.archivedStops?.includes(stop.seq)) return h('p', {class:'small'}, 'PC 반영 확인 · 방문 기록 정리 완료');
