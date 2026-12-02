@@ -1,5 +1,6 @@
 // PC 화면: 목록 전송
 import { api, boot, btn, chip, go, h, pagehead, post, routeEpoch, sessionOwner, toast, wrap } from '../core.js';
+import { moveDay } from '../date_filters.js';
 
 async function screenSend(batchArg) {
   const s = (screenSend.s ||= { date: boot.today });
@@ -13,7 +14,7 @@ async function screenSend(batchArg) {
   let all = [], generation = 0, guest;
   includeNearby.addEventListener('change', () => guest?.abort());
   includeRoute.addEventListener('change', () => guest?.abort());
-  async function showGuest(batch, button, workBadge) {
+  async function showGuest(batch, button, workBadge, previousDay = false) {
     guest?.abort();
     const request = guest = new AbortController(), owner = sessionOwner(), epoch = routeEpoch, hash = location.hash;
     const current = () => !request.signal.aborted && button.isConnected && owner === sessionOwner() && epoch === routeEpoch && hash === location.hash;
@@ -24,7 +25,8 @@ async function screenSend(batchArg) {
       const issueTime = Date.now();
       const pack = await api(workBadge ? 'guest-work-lists' : 'guest-lists',
         { method: 'POST', body: { batch_id: batch.id, include_nearby: includeNearby.checked,
-          ...(workBadge ? { include_route: includeRoute.checked } : {}) }, retry: !workBadge, signal: request.signal });
+          ...(workBadge ? { include_route: !previousDay && includeRoute.checked, ...(previousDay ? { previous_day: true } : {}) } : {}) },
+          retry: !workBadge, signal: request.signal });
       if (!current()) return;
       if (workBadge) {
         batch.guest_work_issued = true;
@@ -63,7 +65,10 @@ async function screenSend(batchArg) {
     body.replaceChildren(...(batches.length ? batches.map((b) => {
       const last = b.bundles[0];
       const canSend = b.status === 'ACTIVE' && !b.crew_archived;
-      const past = date.value < boot.today;
+      const past = b.previous_day || date.value < boot.today;
+      const previousDay = canSend && b.previous_day;
+      const previousStops = previousDay ? b.stops.filter(x => x.planned_date === b.work_date && !['DONE','CANCELLED'].includes(x.status)) : [];
+      const lateEntry = !b.previous_day_closed && previousStops.length > 0;
       const code = h('input', { placeholder: '휴대폰 화면의 수신 코드 (R-XXXX XXXX)', 'aria-label': '수신 코드', style: 'width:260px' });
       const msg = h('span', { class: 'msg' });
       const workBadge = chip('현장 업무 QR 발급됨', 'info');
@@ -73,6 +78,7 @@ async function screenSend(batchArg) {
           h('h2', {}, `${b.crew_name} · ${b.stops.length}곳 `, b.assign_ver > 1 ? h('span', { class: 'muted' }, `${b.assign_ver}차 목록 `) : null, b.crew_archived ? chip('보관된 팀') : b.status === 'ACTIVE' ? chip('현재', 'ok') : chip('이전 목록')),
           h('div', { class: 'row' },
           canSend && !past ? btn('현장 업무 QR', wrap((e) => showGuest(b, e.currentTarget, workBadge), msg), 'primary') : null,
+          lateEntry ? btn('전일 수거 결과 QR', wrap((e) => showGuest(b, e.currentTarget, workBadge, true), msg), 'primary') : null,
           canSend && !past ? btn('팀 목록 QR 인쇄', () => window.open('/print/batch/' + b.id.slice(0, 8) + '?mode=team', 'dg-print')) : null,
           canSend && !past ? btn('미등록폰 조회용 QR', wrap((e) => showGuest(b, e.currentTarget), msg)) : null,
           b.status === 'ACTIVE' ? btn('배차표 인쇄', () => window.open('/print/batch/' + b.id.slice(0, 8), 'dg-print'), 'small') : null,
@@ -82,7 +88,11 @@ async function screenSend(batchArg) {
             toast(`QR ${r.frames}장 (${r.count}건) 표시`); load();
           }, msg))) : null)),
         workBadge,
-        canSend && past ? h('p', { class: 'muted small' }, '현장 업무 QR과 조회용 QR은 오늘 이후 배차에서 발급할 수 있습니다.') : null,
+        canSend && past ? h('p', { class: 'muted small' }, '일반 현장 업무 QR과 조회용 QR은 오늘 이후 배차에서 발급할 수 있습니다.') : null,
+        previousDay ? h('div', { class: 'notice info' },
+          h('p', {}, lateEntry ? '어제 실제 수거한 건은 [전일 수거 결과 QR]로 입력해 PC에서 반영하세요. 오늘 방문할 건은 미수거 접수만 골라 일정을 옮기세요.' :
+            b.previous_day_closed ? '전일 마감이 완료되었습니다. 수거 실적을 정정할 때에는 PC 접수 상세의 수거 처리를 확인하세요.' : '전일 배차에 입력할 수거지가 없습니다.'),
+          h('a', { href: '#/dispatch?date=' + moveDay(b.work_date, 1) }, '오늘 배정·노선 열기')) : null,
         b.resend_needed && canSend ? h('div', { class: 'notice' }, '전송 뒤에 수정된 접수가 있습니다. QR을 다시 표시해 새 목록을 전달하세요. 급한 변경은 수거팀에 전화로 먼저 알리세요.') : null,
         b.final_unload ? h('p', { class: 'notice info small' }, [b.final_unload.eta, b.final_unload.label, '최종 하차 후 차고지 복귀'].filter(Boolean).join(' · ')) : null,
         b.status === 'ACTIVE' && !b.stops.length && !b.final_unload && needsCard(b)
@@ -90,6 +100,14 @@ async function screenSend(batchArg) {
             ? '빈 목록 QR을 표시했습니다. 휴대폰의 수신 코드를 확인하세요.'
             : '배차가 0곳입니다. 휴대폰에 이전 배차가 남지 않도록 빈 목록을 전달하세요.') : null,
         h('div', { class: 'stopchain', 'aria-label': '방문 순서' }, ...b.stops.map((x) => h('span', { class: 'node' }, h('b', {}, x.seq), x.name))),
+        lateEntry ? h('details', {},
+          h('summary', {}, '미수거 접수 일정 옮기기'),
+          h('ul', {}, ...previousStops.map((x) => h('li', {}, x.seq + '번 · ' + (x.address || x.receipt_no) + ' ',
+            btn('수거 일정 변경', wrap(async () => {
+              const { postponeDlg } = await import('./dispatch.js');
+              const result = await postponeDlg([x.request_id], x.dong, b.work_date, x.receipt_no + ' · ' + (x.address || '주소 미입력'), true);
+              if (result?.changed) load();
+            }, msg), 'small', { 'aria-label': x.seq + '번 수거 일정 변경' }))))) : null,
         last ? h('div', { class: 'row' }, last.receipt_confirmed_at ? chip('휴대폰 수신 확인됨', 'ok') : [chip('QR 표시함 · 수신 미확인', 'warn'), h('span', { class: 'muted small' }, '수신 코드(R-):')],
           last.receipt_confirmed_at ? null : code, last.receipt_confirmed_at ? null : btn('수신 확인', wrap(async () => { await post(`bundles/${last.id}/receipt`, { code: code.value }); toast('수신이 확인되었습니다'); load(); }, msg)), msg)
           : [b.device_id ? h('p', { class: 'muted' }, '등록폰 · ', h('span', {}, '아직 전송하지 않았습니다.')) : null, msg]);

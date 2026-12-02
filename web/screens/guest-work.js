@@ -301,7 +301,8 @@ function editWork({body, group, draft, address, update, active, finish, confirm}
     finally { closing=false; submit.disabled=false; }
   });
   if (kind === 'collection') {
-    const head = h('header',{class:'pickup-head'},h('div',{},heading,address ? h('p',{},address) : null),
+    const head = h('header',{class:'pickup-head'},h('div',{},heading,address ? h('p',{},address) : null,
+      group.entry_until ? h('p',{},'실제 수거일 '+group.work_date) : null),
       h('span',{class:'pickup-crew'},group.crew));
     form.append(head, content, message, h('div',{class:'pickup-secondary'},back,discard),
       h('div',{class:'footbar pickup-footer'},summary,submit));
@@ -312,7 +313,7 @@ function editWork({body, group, draft, address, update, active, finish, confirm}
 export function guestWorkControls({list, groups, update, body, active, finish, confirm}) {
   const current = workList(list) ? (groups.find(g => g.ticket === list.ticket) || {
     ticket:list.ticket, return_key:list.return_key, crew:list.crew, work_date:list.work_date, issue_no:list.issue_no,
-    entries:[], exported:0, draft:null, revision:0,
+    entries:[], exported:0, draft:null, revision:0, entry_until:list.entry_until,
   }) : null;
   const start = (kind, stop, previous, group = current) => {
     if (group.draft) { resume(group); return; }
@@ -358,7 +359,7 @@ export function guestWorkControls({list, groups, update, body, active, finish, c
       action:btn(label, () => editing ? resume(current) : start('collection',stop,previous),'dispatch-record',
         {'aria-label':stop.seq+'번 수거 결과 '+label,disabled:!!(current.delivery || (current.draft && !editing))})};
   }
-  const actions = current && !current.closed ? h('div', {class:'guest-work-actions'},
+  const actions = current && !list.entry_until && !current.closed ? h('div', {class:'guest-work-actions'},
     btn('현장 접수 추가', () => start('intake'),'big',{disabled:!!(current.draft || current.delivery)}),
     btn('하차 기록 추가', () => start('unload'),'big',{disabled:!!(current.draft || current.delivery)})) : null;
   function readAck(group) {

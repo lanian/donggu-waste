@@ -1,5 +1,6 @@
 """PC에서 개인 휴대폰으로 건네는 배차 조회용 QR. 발급마다 새 열쇠를 메모리에만 둔다."""
 import base64
+import datetime as dt
 import heapq
 import json
 import os
@@ -87,17 +88,39 @@ def _route(daylist, visits, batch):
     return nodes
 
 
-def issue(con, batch_id: str, *, work_fields=None, include_nearby=False, include_route=False):
+def is_previous_day(work_date: str, today: str) -> bool:
+    return work_date == (dt.date.fromisoformat(today) - dt.timedelta(days=1)).isoformat()
+
+
+def issue(con, batch_id: str, *, work_fields=None, include_nearby=False, include_route=False, previous_day=False):
     if not isinstance(batch_id, str) or not 1 <= len(batch_id) <= 36:
         raise UserError("배차 목록을 선택해 주세요.")
     with tx(con):
         daylist, batch = assign.build_daylist(con, batch_id)
         require_current_crew(con, batch["crew_id"])
-        if daylist["work_date"] < today_kst():
+        today = today_kst()
+        entry_until = None
+        if previous_day:
+            if not work_fields or not is_previous_day(daylist["work_date"], today):
+                raise UserError("전일 수거 결과 QR은 어제 배차에서 발급할 수 있습니다.")
+            entry_until = today
+        elif daylist["work_date"] < today:
             raise UserError("지난 날짜의 배차 목록입니다. 오늘 이후의 배차를 선택해 주세요.")
         info = {"work_date": daylist["work_date"], "crew": daylist["crew"], "assign_ver": daylist["assign_ver"]}
+        if entry_until:
+            current_ids = {row[0] for row in con.execute(
+                """SELECT a.request_id FROM active_assignment a JOIN request r ON r.id=a.request_id
+                WHERE a.batch_id=? AND r.planned_date=? AND r.status NOT IN ('DONE','CANCELLED') AND r.pii_purged_at IS NULL""",
+                (batch_id, daylist["work_date"]),
+            )}
+            daylist = {**daylist, "stops": [stop for stop in daylist["stops"] if stop["request_id"] in current_ids]}
+            info["entry_until"] = entry_until
         visits = _visits(daylist)
+        if entry_until and not visits:
+            raise UserError("전일 배차에 입력할 수거지가 없습니다.")
         detail = {"crew_id": batch["crew_id"], "work_date": info["work_date"], "count": len(visits)}
+        if entry_until:
+            detail["entry_until"] = entry_until
         entity = "guest_work_list" if work_fields else "guest_list"
         audit(con, entity, batch_id, "ISSUE", detail)
         # 같은 배정 차수 안에서도 주소와 잔여 수량이 바뀐다. 이번 발급 이력의 순번으로 이전 QR을 구분한다.
@@ -107,12 +130,12 @@ def issue(con, batch_id: str, *, work_fields=None, include_nearby=False, include
         ).fetchone()[0]
         projection = {"schema": "dg.guest-list/1", **info, "crew_id": batch["crew_id"], "issue_no": issue_no, "stops": visits}
         if work_fields:
-            projection.update(schema="dg.guest-work/1", **work_fields(con, daylist, batch, issue_no))
+            projection.update(schema="dg.guest-work/1", **work_fields(con, daylist, batch, issue_no, entry_until=entry_until))
         if include_nearby is True:
             nearby = _nearby(daylist, visits)
             if nearby:
                 projection.update(schema="dg.guest-work/2" if work_fields else "dg.guest-list/2", nearby=nearby)
-        if work_fields and include_route is True:
+        if work_fields and not entry_until and include_route is True:
             projection.update(schema="dg.guest-work/3", route=_route(daylist, visits, batch))
         plain = json.dumps(projection, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         size_error = "조회용 QR로 보내기에는 목록이 너무 큽니다. 배차표 인쇄를 이용해 주세요."

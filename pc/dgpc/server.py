@@ -1392,10 +1392,17 @@ class Handler(BaseHTTPRequestHandler):
     def ep_batches(self, qs):
         """그날 배정 목록(수거팀은 자기 팀만)."""
         route_map = qs.get('route_map') == '1'
-        out = S.list_batches(self.c, qs["date"], route_map=route_map, for_send=not route_map and qs.get('for_send') == '1',
+        for_send = not route_map and qs.get('for_send') == '1'
+        day = qs["date"]
+        out = S.list_batches(self.c, day, route_map=route_map, for_send=for_send,
                              current_road=DW.road_history_basis(self.c) if route_map else None)
         if self.crew_scope() is not None:
             out = [b for b in out if b["crew_id"] == self.crew_scope()]
+        if for_send and guest_list.is_previous_day(day, S.today_kst()):
+            closed = bool(S.close_info(self.c, day))
+            for batch in out:
+                batch["previous_day"] = True
+                batch["previous_day_closed"] = closed
         return out
 
     @endpoint("GET", "conflicts", VIEW, access=("LIST", lambda h, out, qs: ("", len(out), "충돌함·현장 요청") if out else None))
@@ -2528,7 +2535,8 @@ class Handler(BaseHTTPRequestHandler):
         """일괄 처리: 예정일 변경·취소·동 지정 (한 트랜잭션, 건별 이력)."""
         act, ids = d.get("action"), d.get("ids")
         if act == "reschedule":
-            return S.reschedule_requests(CON, ids, d.get("date", ""), d.get("code") or None, d.get("text", ""))
+            return S.reschedule_requests(CON, ids, d.get("date", ""), d.get("code") or None, d.get("text", ""),
+                                         from_date=d.get("from_date"))
         if act == "cancel":
             return S.cancel_requests(CON, ids, d.get("code") or None, d.get("text", ""))
         if act == "dong":

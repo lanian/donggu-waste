@@ -21,6 +21,7 @@ function realDate(s) {
   return Number.isFinite(value.getTime()) && value.toISOString().slice(0, 10) === s;
 }
 export const isGuestWork = list => ['dg.guest-work/1', 'dg.guest-work/2', 'dg.guest-work/3'].includes(list?.schema);
+export const guestListExpiry = list => list.entry_until ?? list.work_date;
 
 function validRoute(route, stops) {
   if (!Array.isArray(route)) return false;
@@ -72,6 +73,10 @@ export function validateGuestList(list) {
     (withRoute && Object.hasOwn(list, 'nearby'));
   const names = ['schema', 'work_date', 'crew', 'crew_id', 'assign_ver', 'issue_no', 'stops'];
   if (work) names.push('ticket', 'return_key');
+  if (work && Object.hasOwn(list, 'entry_until')) {
+    names.push('entry_until');
+    if (!realDate(list.entry_until) || Date.parse(list.entry_until) - Date.parse(list.work_date) !== 86_400_000) bad();
+  }
   if (withDistances) names.push('nearby');
   if (withRoute) names.push('route');
   if (!fields(list, names) || (work ? (!named(list.ticket) || !text(list.return_key) || !/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(list.return_key)) :
@@ -92,8 +97,10 @@ export function validateGuestList(list) {
 }
 
 export function guestUpdate(current, next, today) {
-  if (next.work_date < today) throw Object.assign(new Error('지난 날짜의 배차입니다. PC에서 오늘 목록을 받아 주세요.'), { code: 'GUEST_OLD' });
-  if (!current || current.work_date < today) return 'save';
+  if (guestListExpiry(next) < today) throw Object.assign(new Error('지난 날짜의 배차입니다. PC에서 최신 목록을 받아 주세요.'), { code: 'GUEST_OLD' });
+  if (next.entry_until && today !== next.entry_until)
+    throw Object.assign(new Error('전일 수거 결과 QR은 발급일에만 받을 수 있습니다.'), { code: 'GUEST_OLD' });
+  if (!current || guestListExpiry(current) < today) return 'save';
   if (current.work_date !== next.work_date || current.crew_id !== next.crew_id) return 'replace';
   if (next.assign_ver < current.assign_ver || next.assign_ver === current.assign_ver && next.issue_no < current.issue_no)
     throw Object.assign(new Error('이전 배차 QR입니다. 휴대폰에 저장한 목록이 더 최신입니다.'), { code: 'GUEST_OLD' });

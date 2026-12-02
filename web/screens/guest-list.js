@@ -1,4 +1,4 @@
-import { GuestScan, guestUpdate, isGuestWork } from '../guest-list.js';
+import { GuestScan, guestListExpiry, guestUpdate, isGuestWork } from '../guest-list.js';
 import * as S from '../store.js';
 import { guestWorkControls } from './guest-work.js';
 import { destinationActions, destinationTitle, showGuestMap } from './guest-route.js';
@@ -22,7 +22,7 @@ function withStore(fn) {
 }
 async function readCurrent(today) {
   const list = await S.getSecure(STORE);
-  if (list && list.work_date < today) {
+  if (list && guestListExpiry(list) < today) {
     await write(null);
     return null;
   }
@@ -91,7 +91,7 @@ export async function screenGuestList() {
   const heading = h('h1', { class: 'bar-title' }, '배차와 현장 기록');
   view.append(h('header', { class: 'bar' }, backBtn(), heading), body);
   const onNewDay = () => {
-    if (shown() && saved && saved.work_date < todayKST()) { view.replaceChildren(); render(); }
+    if (shown() && saved && guestListExpiry(saved) < todayKST()) { view.replaceChildren(); render(); }
     else if (alive() && saved) scheduleDayCheck();
   };
   function scheduleDayCheck() {
@@ -117,9 +117,10 @@ export async function screenGuestList() {
     let group = target;
     if (!group) {
       const current = await S.getSecure(STORE);
-      if (!current || current.ticket !== ticket || current.work_date < todayKST()) throw changed();
+      if (!current || current.ticket !== ticket || guestListExpiry(current) < todayKST()) throw changed();
       group = {ticket, return_key:current.return_key, crew:current.crew, work_date:current.work_date,
         issue_no:current.issue_no, entries:[], draft:null, exported:0, revision:0};
+      if (current.entry_until) group.entry_until = current.entry_until;
     }
     if (change(group) === false) return;
     group.revision++;
@@ -153,7 +154,7 @@ export async function screenGuestList() {
         missing: distances && saved.stops.some(other => !recorded.has(other.seq) && !Object.hasOwn(saved.nearby, other.seq))};
     }
     const nodes = saved?.route || (saved?.stops || []).map(s => ({ kind: 'stop', seq: s.seq }));
-    const nextIndex = work && !group?.closed ? nodes.findIndex(n => n.kind === 'stop' && !recorded.has(n.seq)) : -1;
+    const nextIndex = work && !saved.entry_until && !group?.closed ? nodes.findIndex(n => n.kind === 'stop' && !recorded.has(n.seq)) : -1;
     function openMap(node, address, id) {
       closeMap = showGuestMap(body, node, address, { online: !!st.mapEnabled && navigator.onLine, close: () => {
         showList(); document.getElementById(id)?.focus();
@@ -205,10 +206,11 @@ export async function screenGuestList() {
     body.replaceChildren(...(saved ? [
       h('div',{class:'dispatch-overview'},
         h('div',{class:'dispatch-header'},h('div',{},h('h2',{},saved.crew),
-          h('p',{},saved.work_date+' · '+saved.assign_ver+'차 배차 · '+(work ? '현장 업무' : '조회 전용'))),
+          h('p',{},saved.work_date+' · '+saved.assign_ver+'차 배차 · '+(saved.entry_until ? '전일 수거 결과 입력' : work ? '현장 업무' : '조회 전용'))),
           btn(work ? '업무 메뉴' : '배차 관리',() => toolsHeading.focus(),'ghost dispatch-tools-link')),
         h('div',{class:'dispatch-counts'},h('strong',{},'방문 '+saved.stops.length+'곳'),
-          work ? h('span',{},'기록 '+count+'곳 · 미기록 '+(saved.stops.length-count)+'곳') : null)),
+          work ? h('span',{},'기록 '+count+'곳 · 미기록 '+(saved.stops.length-count)+'곳') : null),
+        saved.entry_until ? h('p',{class:'callout info'},'실제 수거일 '+saved.work_date+'의 결과를 입력하세요. 목록은 '+saved.entry_until+'까지 열 수 있습니다.') : null),
       nodes.length ? h('ol', { class: 'stops dispatch-itinerary', 'aria-label': '방문 순서' }, ...nodes.map(visitCard)) :
         h('p', {}, '이번 배차에는 방문할 수거지가 없습니다.'),
       next && beforeNext?.kind === 'mid' ? h('p', {class:'small'}, next.seq + '번 수거 전 예정된 중간 하차 · ' + beforeNext.label) : null,
@@ -274,7 +276,7 @@ export async function screenGuestList() {
         if (!active()) return;
         const choice = guestUpdate(current, decoded, todayKST());
         if (paper) {
-          const kind = isGuestWork(decoded) ? '현장 업무' : '조회 전용';
+          const kind = decoded.entry_until ? '전일 수거 결과 입력' : isGuestWork(decoded) ? '현장 업무' : '조회 전용';
           const details = titleOf(decoded) + ' · 수거 ' + decoded.stops.length + '곳 · ' + decoded.assign_ver + '차 배차 · ' + kind;
           const change = choice === 'replace' ? ' 기존 ' + titleOf(current) + ' 목록을 교체합니다. 입력한 현장 기록은 보관됩니다.' : '';
           if (!await confirm('이 배차표를 받을까요?', details + change, '이 목록 받기', 'primary')) {
@@ -369,7 +371,7 @@ export async function screenGuestList() {
   }
   document.addEventListener('visibilitychange', () => {
     if (document.hidden || !shown()) return;
-    if (saved && saved.work_date < todayKST()) onNewDay();
+    if (saved && guestListExpiry(saved) < todayKST()) onNewDay();
   }, { signal: controller.signal });
   if (paper || (startFromHome && !saved && !groups.some(g => !g.closed && (g.entries.length || g.draft)))) showScanner(true);
   else showList();

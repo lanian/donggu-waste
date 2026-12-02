@@ -15,11 +15,12 @@ function draw(canvas, text, mode) {
 }
 
 export async function showGuestQr(pack, signal, issueTime, work = false) {
-  const title = work ? '현장 업무 QR' : '미등록폰 조회용 QR';
+  const title = pack.entry_until ? '전일 수거 결과 QR' : work ? '현장 업무 QR' : '미등록폰 조회용 QR';
   const owner = sessionOwner();
   const deadline = issueTime + 5 * 60_000;
   const canvas = h('canvas', { role: 'img', style: 'align-self:center;width:min(100%,50vh,420px);height:auto;image-rendering:pixelated' });
-  const details = h('p', {}, `${pack.work_date} · ${pack.crew} · 배차 ${pack.assign_ver}차 · 수거 ${pack.count}곳 · 5분간 표시`);
+  const details = h('p', {}, `${pack.work_date} · ${pack.crew} · 배차 ${pack.assign_ver}차 · 수거 ${pack.count}곳 · 5분간 표시`,
+    pack.entry_until ? ` · 실제 전일 수거 결과 입력 · ${pack.entry_until}까지 수신` : null);
   const close = () => canvas.closest('.dlg-back')?._close(null);
   let expired = false, timer;
   const expire = () => { expired = true; canvas.width = canvas.height = 0; close(); };

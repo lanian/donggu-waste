@@ -566,21 +566,30 @@ async function screenDispatch() {
 }
 
 // 다른 날로 미루기: 날짜 직접 또는 가장 빠른 가능일(동 수거 요일·한도·휴무일 반영) + 사유 코드
-async function postponeDlg(ids, dong, fromDate, label) {
-  const d = h('input', { type: 'date' });
-  const hint = h('span', { class: 'muted small' });
+async function postponeDlg(ids, dong, fromDate, label, previousDay = false) {
   const next = moveDay(fromDate, 1);
   const start = next > boot.today ? next : boot.today;
+  const d = h('input', { type: 'date', ...(previousDay ? { value: start, min: start } : {}) });
+  const hint = h('span', { class: 'muted small' });
   const pick = wrap(async () => {
     const c = await api(`calendar?${new URLSearchParams({ start, days: 1, dong: dong || '' })}`);
     if (!c.earliest) throw new Error('120일 안에 여유 있는 날이 없습니다.');
     d.value = c.earliest; hint.textContent = `${dong || '전체'} 기준 가장 빠른 가능일`;
   });
-  pick();
-  const r = await reasonDlg('다른 날로 미루기', boot.postpone_codes, { ok: '미루기', code: 'OVER_CAPACITY', label: '미루는 사유',
+  if (!previousDay) pick();
+  const r = await reasonDlg(previousDay ? '미수거 접수 일정 옮기기' : '다른 날로 미루기', boot.postpone_codes, {
+    ok: previousDay ? '일정 옮기기' : '미루기', code: previousDay ? 'REVISIT' : 'OVER_CAPACITY', label: '미루는 사유',
     lead: [h('p', {}, label)], before: [h('label', { class: 'f' }, '새 수거 예정일', d), h('div', { class: 'row' }, btn('가장 빠른 가능일', pick, 'small'), hint)],
-    submit: (v) => { if (!d.value) throw new Error('날짜를 고르세요.'); return post('requests/bulk', { action: 'reschedule', ids, date: d.value, ...v }); } });
-  if (r) { (r.warnings || []).forEach((w) => toast(w, true)); toast(`${d.value}로 미뤘습니다`); }
+    submit: (v) => {
+      if (!d.value) throw new Error('날짜를 고르세요.');
+      if (previousDay && d.value < start) throw new Error('오늘 이후의 수거일을 고르세요.');
+      return post('requests/bulk', { action: 'reschedule', ids, date: d.value, ...v,
+        ...(previousDay ? { from_date: fromDate } : {}) });
+    } });
+  if (r) {
+    (r.warnings || []).forEach((w) => toast(w, true));
+    toast(previousDay ? d.value + ' 수거 일정으로 옮겼습니다.' : `${d.value}로 미뤘습니다`);
+  }
   return r;
 }
 

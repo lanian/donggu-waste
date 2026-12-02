@@ -431,6 +431,8 @@ def list_batches(con, work_date: str, *, route_map=False, current_road=None, for
         map_columns = ', a.batch_id AS active_batch' if show_route or show_send else ''
         if show_route:
             map_columns += ', r.dong'
+        elif show_send:
+            map_columns += ', r.dong, r.planned_date'
         map_join = 'LEFT JOIN active_assignment a ON a.request_id=s.request_id' if show_route or show_send else ''
         b["stops"] = rows(con, f"""SELECT s.seq, s.eta, r.id AS request_id, r.receipt_no, r.name, r.address, r.status, r.updated_at, r.lat, r.lon{map_columns}
             FROM assignment_stop s JOIN request r ON r.id=s.request_id {map_join} WHERE s.batch_id=? ORDER BY s.seq""", (b["id"],))

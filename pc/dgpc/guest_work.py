@@ -65,7 +65,7 @@ def _ticket_header(con):
     return ACK_MAGIC + devices.P.pub_raw(devices.pc_key(con, "sign"))
 
 
-def _work_fields(con, daylist, batch, issue_no):
+def _work_fields(con, daylist, batch, issue_no, *, entry_until=None):
     if core.close_info(con, batch["work_date"]):
         raise core.UserError("이미 마감한 날짜의 현장 업무는 발급할 수 없습니다.")
     stops = {}
@@ -88,6 +88,8 @@ def _work_fields(con, daylist, batch, issue_no):
         "stops": stops,
         "key": key,
     }
+    if entry_until:
+        ticket["entry_until"] = entry_until
     iv = os.urandom(12)
     header = _ticket_header(con)
     sealed = AESGCM(_pc_secret(con, TICKET_TYPE)).encrypt(iv, zlib.compress(_json(ticket)), TICKET_TYPE + header)
@@ -98,7 +100,8 @@ def issue(con, body):
     if not isinstance(body, dict):
         raise core.UserError("배차 목록을 선택해 주세요.")
     return guest_list.issue(con, body.get("batch_id"), work_fields=_work_fields,
-                            include_nearby=body.get("include_nearby"), include_route=body.get("include_route"))
+                            include_nearby=body.get("include_nearby"), include_route=body.get("include_route"),
+                            previous_day=body.get("previous_day") is True)
 
 
 def _open_file(con, file):
@@ -436,6 +439,8 @@ def review(con, body, user, *, apply=False):
         con.execute("SAVEPOINT guest_label_preview")
         for entry in entries:
             _validate_entry(entry, ids, visits)
+            if ticket.get("entry_until") and entry["kind"] != "collection":
+                raise core.UserError("전일 수거 결과 QR은 수거 결과만 입력할 수 있습니다.")
             # 감사 이력에 개인정보 원문이나 사전 대입 가능한 평문 해시를 남기지 않는다.
             try:
                 digest = hmac.new(proof_key, _json([ticket["batch"], entry]), hashlib.sha256).hexdigest()

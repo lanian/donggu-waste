@@ -12,7 +12,7 @@ import uuid
 from dgpc import store as _store, area, finance, geo
 from dgpc.addresses import address_warnings
 from dgpc.core import (
-    ACTOR, KST, UserError, _after_close, _date_ok, _secs, audit, check_req_ver, close_info, get_setting, is_chosung, norm_addr, norm_phone, now, one,
+    ACTOR, KST, StaleError, UserError, _after_close, _date_ok, _secs, audit, check_req_ver, close_info, get_setting, is_chosung, norm_addr, norm_phone, now, one,
     require_request_pii_writable, rows, safe_csv_writer, today_kst, tx,
 )
 from dgpc.derive import FINAL, derive, payment_status, prefetch
@@ -610,7 +610,7 @@ def _reschedule(con, rid: str, to: str, full: str, code: str):
     return True
 
 
-def reschedule_requests(con, ids, to: str, code: str | None = None, text: str = "") -> dict:
+def reschedule_requests(con, ids, to: str, code: str | None = None, text: str = "", *, from_date: str | None = None) -> dict:
     """예정일 변경(여러 건, 한 트랜잭션). 사유 코드 필수. 다른 날 배정에 들어 있던 건은 배정을 풉니다."""
     if not _date_ok(to or ""):
         raise UserError("바꿀 수거 예정일을 골라 주세요.")
@@ -619,6 +619,8 @@ def reschedule_requests(con, ids, to: str, code: str | None = None, text: str = 
     changed = 0
     with tx(con):
         for rid in ids:
+            if from_date is not None and one(con, "SELECT planned_date FROM request WHERE id=?", (rid,))["planned_date"] != from_date:
+                raise StaleError("접수의 예정일이 바뀌었습니다. 목록을 다시 열어 현재 일정을 확인하세요.")
             changed += bool(_reschedule(con, rid, to, full, code))
     warn = []
     for dname in sorted({(one(con, "SELECT dong FROM request WHERE id=?", (i,)) or {}).get("dong") or "" for i in ids}):

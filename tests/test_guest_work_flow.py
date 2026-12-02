@@ -1,5 +1,6 @@
 """새 개인폰에서 받은 팀 배차로 일한 뒤 담당자가 결과 파일을 읽어 반영한다."""
 import os
+from datetime import date, datetime, timedelta
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -8,8 +9,57 @@ from playwright.sync_api import expect, sync_playwright
 from PIL import Image
 
 from test_dong_work_e2e import api
-from test_guest_list_workflow import assign_visit, open_scanner, read_screen_frames, send_camera_image
+from test_guest_list_workflow import add_visit, assign_visit, open_scanner, read_screen_frames, send_camera_image
 from test_review_ui import mobile_server, pc_server
+
+
+def check_previous_day(browser, pc, office, site, day):
+    yesterday = (date.fromisoformat(day) - timedelta(days=1)).isoformat()
+    crew = api(pc, office, "crews", {"name": "가상 전일팀", "capacity_m3": 12})["id"]
+    _, _, request, _, _ = add_visit(pc, office, yesterday, crew, dong="충장동")
+    mobile = browser.new_context(viewport={"width": 360, "height": 640})
+    phone = mobile.new_page()
+    desk = pc.new_page()
+    try:
+        open_scanner(phone, site)
+        desk.goto(office + "#/send?date=" + yesterday)
+        desk.get_by_role("button", name="전일 수거 결과 QR", exact=True).click()
+        dialog = desk.get_by_role("dialog", name="전일 수거 결과 QR")
+        expect(dialog).to_contain_text(yesterday)
+        send_camera_image(phone, dialog.get_by_role("img", name="열쇠 QR").screenshot())
+        expect(phone.get_by_text("열쇠 읽음", exact=True)).to_be_visible()
+        dialog.get_by_role("button", name="목록 QR 표시").click()
+        phone.wait_for_function("!!navigator.serviceWorker.controller")
+        mobile.set_offline(True)
+        read_screen_frames(phone, dialog)
+        expect(phone.get_by_text("전일 수거 결과 입력", exact=False)).to_be_visible()
+        expect(phone.get_by_role("button", name="현장 접수 추가")).to_have_count(0)
+        expect(phone.get_by_role("button", name="하차 기록 추가")).to_have_count(0)
+        phone.get_by_role("button", name="1번 수거 결과 기록", exact=True).click()
+        expect(phone.get_by_text("실제 수거일 " + yesterday, exact=True)).to_be_visible()
+        phone.get_by_label("변동·미수거 사유").fill("합성 전일 미수거")
+        phone.get_by_role("button", name="수거 결과 저장", exact=True).click()
+        expect(phone.get_by_role("list", name="방문 순서").get_by_text("미수거", exact=True)).to_be_visible()
+        expect(phone.get_by_role("button", name="결과 파일 저장", exact=True)).to_be_visible()
+        dialog.get_by_role("button", name="닫기", exact=True).click()
+        desk.get_by_text("미수거 접수 일정 옮기기", exact=True).click()
+        desk.get_by_role("button", name="1번 수거 일정 변경", exact=True).click()
+        move = desk.get_by_role("dialog", name="미수거 접수 일정 옮기기")
+        expect(move.get_by_label("새 수거 예정일")).to_have_value(day)
+        move.get_by_role("button", name="일정 옮기기", exact=True).click()
+        expect(desk.get_by_role("button", name="전일 수거 결과 QR", exact=True)).to_have_count(0)
+        assert api(pc, office, "requests/" + request["id"])["planned_date"] == day
+        desk.goto(office + "#/dispatch?date=" + day)
+        expect(desk.get_by_label("수거일", exact=True)).to_have_value(day)
+        tomorrow = (date.fromisoformat(day) + timedelta(days=1)).isoformat()
+        phone.clock.set_fixed_time(datetime.fromisoformat(tomorrow + "T08:00:00+09:00"))
+        phone.get_by_role("button", name="← 목록", exact=True).click()
+        phone.get_by_role("button", name="현장 기록 이어보기", exact=True).click()
+        expect(phone.get_by_role("list", name="방문 순서")).to_have_count(0)
+        expect(phone.get_by_role("button", name="결과 파일 저장", exact=True)).to_be_visible()
+    finally:
+        mobile.close()
+        desk.close()
 
 
 def main():
@@ -160,6 +210,8 @@ def main():
             phone.get_by_role("button", name="반영 확인 후 정리").click()
             expect(phone.get_by_role("button", name="결과 파일 저장")).to_have_count(0)
             print("기기 등록 없는 QR 수신·추가 품목 일괄 수거/미수거·오프라인 전후 사진·PC 접수 상세 이미지·재전송·반영 확인 통과")
+            check_previous_day(browser, pc, office, site, day)
+            print("전일 전용 QR 오프라인 결과 저장과 PC에서 오늘 수거 일정으로 이동 통과")
         finally:
             browser.close()
 

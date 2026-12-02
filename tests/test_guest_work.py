@@ -1,6 +1,7 @@
 """미등록폰 결과 파일을 실제 PC API에서 검토하고 한 번만 반영한다."""
 
 import base64
+import datetime as dt
 import json
 from io import BytesIO
 import os
@@ -56,6 +57,58 @@ class GuestWorkTests(fixtures.UsageHTTPCase):
 
     def entry(self, kind, **fields):
         return {"id": str(uuid.uuid4()), "kind": kind, **fields}
+
+    def test_explicit_previous_day_result_and_today_reassignment(self):
+        today = dt.date.fromisoformat(self.day)
+        yesterday = (today - dt.timedelta(days=1)).isoformat()
+        picked_up, _ = self.request()
+        missed, _ = self.request()
+        older, _ = self.request()
+        old_batch = self.assign(older, work_date=(today - dt.timedelta(days=2)).isoformat())
+        previous = self.assign(picked_up, missed, work_date=yesterday)
+        def issue(batch, **extra):
+            return self.post("guest-work-lists", {"batch_id": batch, **extra}, self.worker_cookie)[0:2]
+
+        self.assertEqual(issue(previous)[0], 400)
+        self.assertEqual(issue(old_batch, previous_day=True)[0], 400)
+        self.assertEqual(issue(self.batch, previous_day=True)[0], 400)
+        status, data = issue(previous, previous_day=True)
+        self.assertEqual(status, 200, data)
+        pack = self.open(data)
+        self.assertEqual((pack["work_date"], pack["entry_until"]), (yesterday, self.day))
+        self.assertEqual(data["entry_until"], self.day)
+        self.assertEqual([s["seq"] for s in pack["stops"]], [1, 2])
+
+        unload = self.entry("unload", site="합성 하차지", weight_kg=1)
+        self.assertEqual(self.post("guest-work-preview", self.file(pack, [unload]), self.worker_cookie)[0], 400)
+        self.receive_collection_stock()
+        entry = self.entry("collection", seq=1, qty=[1], confirmed=[3], labels_checked=True,
+                           additions=[], reason="전일 실제 수거")
+        body = self.file(pack, [entry])
+        reviewed = self.post_ok("guest-work-preview", body)
+        self.assertEqual(reviewed["work_date"], yesterday)
+        self.assertEqual(self.post_ok("guest-work-apply", {**body, "preview_token": reviewed["preview_token"]}),
+                         {"applied": 1, "duplicates": 0})
+        self.assertTrue(core.one(self.con, "SELECT device_ts FROM result_event WHERE request_id=?", (picked_up["id"],))["device_ts"].startswith(yesterday))
+
+        move = {"action": "reschedule", "ids": [missed["id"]], "date": self.day, "code": "REVISIT", "from_date": yesterday}
+        self.assertEqual(self.post_ok("requests/bulk", move)["changed"], 1)
+        self.assertEqual(self.post("requests/bulk", move, self.worker_cookie)[0], 409)
+        status, data = issue(self.assign(missed), include_route=True)
+        self.assertEqual(status, 200, data)
+        today_pack = self.open(data)
+        self.assertNotIn("entry_until", today_pack)
+        today_result = self.entry("collection", seq=1, qty=[1], confirmed=[3], labels_checked=True,
+                                  additions=[], reason="오늘 재방문")
+        today_body = self.file(today_pack, [today_result])
+        today_review = self.post_ok("guest-work-preview", today_body)
+        self.assertEqual(today_review["work_date"], self.day)
+        self.assertEqual(self.post_ok("guest-work-apply", {**today_body, "preview_token": today_review["preview_token"]}),
+                         {"applied": 1, "duplicates": 0})
+        event = core.one(self.con, "SELECT device_ts FROM result_event WHERE request_id=?", (missed["id"],))
+        self.assertEqual(dt.datetime.fromisoformat(event["device_ts"]).astimezone(core.KST).date(), today)
+        close.close_day(self.con, yesterday)
+        self.assertEqual(issue(previous, previous_day=True)[0], 400)
 
     def test_review_apply_idempotence_and_fields(self):
         self.receive_collection_stock()

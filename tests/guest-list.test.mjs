@@ -85,3 +85,16 @@ test('날짜 만료, 같은 배정의 재발급 역순, 다른 팀과 날짜 교
   assert.equal(guestUpdate(list, { ...list, crew_id: 'other' }, today), 'replace');
   assert.equal(guestUpdate(list, { ...list, work_date: '2028-03-01' }, today), 'replace');
 });
+
+test('전일 전용 업무 QR은 발급일만 수신하고 조회용·임의 날짜 연장은 거절한다', () => {
+  const today = '2028-03-01';
+  const work = { ...list, schema: 'dg.guest-work/1', return_key: 'A'.repeat(43), ticket: 'fixture', entry_until: today };
+  assert.deepEqual(validateGuestList(work), work);
+  assert.equal(guestUpdate(null, work, today), 'save');
+  assert.equal(guestUpdate(work, work, today), 'duplicate');
+  assert.equal(guestUpdate(work, { ...list, work_date: today }, today), 'replace');
+  assert.throws(() => guestUpdate(null, work, list.work_date), /발급일/);
+  assert.throws(() => guestUpdate(null, work, '2028-03-02'), /지난|만료/);
+  assert.throws(() => validateGuestList({ ...work, entry_until: '2028-03-02' }), /형식/);
+  assert.throws(() => validateGuestList({ ...list, entry_until: today }), /형식/);
+});
