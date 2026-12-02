@@ -92,6 +92,16 @@ def main():
             expect(ordinary.get_by_role("img", name="열쇠 QR", exact=True)).to_be_visible()
             combined = ordinary.pdf(prefer_css_page_size=True)
             assert len(re.findall(rb"/Type\s*/Page\b", combined)) >= 3
+            ordinary.get_by_role("link", name="개인정보 보호 인쇄", exact=True).click()
+            expect(ordinary.locator("table.dispatch-stops")).not_to_contain_text(address)
+            expect(ordinary.get_by_role("heading", name="수거 방문 순서")).to_be_visible()
+            expect(ordinary.locator("#team-sheets svg")).to_have_count(0)
+            attach.click()
+            expect(ordinary.get_by_role("img", name="열쇠 QR", exact=True)).to_be_visible()
+            expect(ordinary.locator("#team-sheets svg[data-part]").first).to_be_visible()
+            assert address not in ordinary.content()
+            protected = ordinary.pdf(prefer_css_page_size=True)
+            assert len(re.findall(rb"/Type\s*/Page\b", protected)) >= 3
             print("PC 관리자·팀 설정, QR 인쇄, 개인폰 첫 설정, 오프라인 종이 QR 취소·재수신 통과")
         finally:
             browser.close()

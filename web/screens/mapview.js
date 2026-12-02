@@ -1,10 +1,12 @@
 // 휴대폰 화면: 지도·위치 지정
 import * as M from '../map.js';
+import * as S from '../store.js';
 import { attachDongBoundaries, boundaryCredit, dongBounds } from '../dong-boundaries.js';
 import { deriveStop } from '../fees.js';
 import { addEvent, ask, backBtn, btn, commit, findStop, go, h, isSolo, liveMap, msgBox, pcStops, pcWorkDate, say, setLiveMap, setMapEnabled, st, toast, todayKST, ui } from '../core.js';
 import { addrSearch } from './intake.js';
 import { stopState } from './stoplist.js';
+import { screenGuestList } from './guest-list.js';
 
 // 핀 하나의 표시: 번호, 이름 "{n}번 · {진행 상태}"(목록 카드와 같은 판정 stopState), 진행 모양(완료 ✓·미수거/보류 점선은 style.css), 고른 핀
 function pinFor(s, d, focusId = null) {
@@ -21,40 +23,77 @@ function mapStops() {
 }
 
 async function screenMap(focusId) {
+  if (!focusId && !isSolo() && st.mapEnabled) {
+    const owner = st, route = location.hash;
+    const [pc, device] = await Promise.all([S.getRaw('pc'), S.getRaw('device')]);
+    if (owner !== st || location.hash !== route || !S.isUnlocked()) return h('main');
+    if (!pc || !device) {
+      const guest = await screenGuestList({mapView: (view, list, plan, openVisit) => {
+        drawMap(view, null, {list, plan, openVisit});
+      }});
+      if (guest) return guest;
+    }
+  }
+  return drawMap(h('main'), focusId);
+}
+
+function drawMap(view, focusId, guest = null) {
   // 목록의 [지도]로 연 지도는 [← 목록](또는 연 곳), 접수에서 연 지도는 [← 접수]
   const back = h('header', { class: 'bar' }, focusId ? backBtn(`#/stop/${focusId}`) : backBtn(), h('h1', { class: 'bar-title' }, '지도'));
   // 지도가 꺼져 있으면 설정의 [지도 사용 켜기]와 같은 동작으로 바로 켠다
   if (!st.mapEnabled) return h('main', {}, back, h('p', { class: 'empty' }, '지도가 꺼져 있습니다.'),
     h('div', { class: 'empty-actions' }, btn('지도 켜기', () => setMapEnabled(true), 'big')));
-  const items = mapStops().map((s) => ({ s, d: deriveStop(s, st.events) }));
-  const placed = items.filter((x) => x.d.loc), missing = items.filter((x) => !x.d.loc);
+  const next = guest?.plan.nodes[guest.plan.nextIndex];
+  const items = guest ? guest.plan.nodes.filter(node => node.kind === 'stop').map(node => {
+    const s = guest.plan.bySeq.get(node.seq);
+    const recorded = guest.plan.recorded.has(s.seq), isNext = node === next;
+    return {s, loc:node.point && {lat:node.point[0], lon:node.point[1]},
+      marker:{label:String(s.seq), name:s.seq+'번 수거지'+(isNext ? ' · 다음 수거지' : recorded ? ' · 기록 있음' : ''),
+        cls:isNext ? 'focus' : recorded ? 'p-STARTED' : ''}, open:() => guest.openVisit(s.seq)};
+  }) : mapStops().map(s => {
+    const d = deriveStop(s, st.events);
+    return {s, loc:d.loc, marker:pinFor(s,d,focusId), open:() => go(`#/stop/${s.request_id}`)};
+  });
+  const placed = items.filter(x => x.loc), missing = items.filter(x => !x.loc);
   const box = h('div', { class: 'mapbox', id: 'map' });
   const msg = msgBox();
   const boundaries = h('input', { type: 'checkbox', checked: true });
-  const view = h('main', {}, back, h('label', { class: 'map-boundary-toggle' }, boundaries, '행정동 구역 표시'), box,
+  const visitRow = ({s}) => h('li',{}, btn(s.seq+'번 · '+(s.address || s.dong || '주소 미입력'), () => guest.openVisit(s.seq), 'big'));
+  view.append(back);
+  if (guest) {
+    const detail = [guest.list.work_date, '방문 '+items.length+'곳'];
+    if (!guest.plan.work) detail.push('조회 전용');
+    else if (guest.list.entry_until) detail.push('전일 수거 결과 입력');
+    view.append(h('section',{class:'card'}, h('h2',{},guest.list.crew), h('p',{class:'small'},detail.join(' · ')),
+      next ? btn('다음 수거지 · '+next.seq+'번 · '+(guest.plan.bySeq.get(next.seq).address || '주소 보기'),
+        () => guest.openVisit(next.seq),'big') : null));
+  }
+  view.append(h('label', { class: 'map-boundary-toggle' }, boundaries, '행정동 구역 표시'), box,
     h('div', { class: 'grid2' }, btn('📍 내 위치', async () => {
       try { const p = await M.myPosition(); if (liveMap) { liveMap.flyTo({ center: p, zoom: 16 }); M.pin(ui.ml, liveMap, { lng: p[0], lat: p[1], label: '나', name: '내 위치', cls: 'me' }); } }
       catch (e) { say(msg, e.message, true); }
     }, 'opt'), btn('전체 보기', () => fitAll(), 'opt')),
-    msg, boundaryCredit(), mapNotice(),
-    missing.length ? h('section', { class: 'card' }, h('h2', {}, `위치 미지정 ${missing.length}건`),
-      h('ul', { class: 'stops' }, missing.map(({ s }) => h('li', {}, h('a', { href: `#/pick/${s.request_id}`, class: 'stop' },
+    msg, boundaryCredit(), mapNotice());
+  if (missing.length) view.append(h('section', { class: 'card' }, h('h2', {}, `위치 미지정 ${missing.length}건`),
+      h('ul', { class: 'stops' }, guest ? missing.map(visitRow) : missing.map(({ s }) => h('li', {}, h('a', { href: `#/pick/${s.request_id}`, class: 'stop' },
         h('span', { class: 'seq' }, s.seq), h('span', { class: 'body' }, h('strong', {}, s.name), h('span', { class: 'addr' }, s.address)),
-        h('span', { class: 'eta' }, '위치 지정 →')))))) : null);
+        h('span', { class: 'eta' }, '위치 지정 →')))))));
   const fitAll = () => {
     if (!liveMap) return;
     if (!placed.length) return liveMap.fitBounds(dongBounds, { padding: 24, duration: 0 });
-    if (placed.length === 1) return liveMap.flyTo({ center: [placed[0].d.loc.lon, placed[0].d.loc.lat], zoom: 16 });
+    if (placed.length === 1) return liveMap.flyTo({ center: [placed[0].loc.lon, placed[0].loc.lat], zoom: 16 });
     const b = new ui.ml.LngLatBounds();
-    placed.forEach((x) => b.extend([x.d.loc.lon, x.d.loc.lat]));
+    placed.forEach((x) => b.extend([x.loc.lon, x.loc.lat]));
     liveMap.fitBounds(b, { padding: 48, maxZoom: 16, duration: 0 });
   };
   setTimeout(async () => {
-    if (!view.isConnected) return;
+    if (!box.isConnected) return;
     try {
-      const focus = placed.find((x) => x.s.request_id === focusId);
-      const { map, ml } = await M.createMap(box, { center: focus ? [focus.d.loc.lon, focus.d.loc.lat] : placed[0] ? [placed[0].d.loc.lon, placed[0].d.loc.lat] : M.DEFAULT_CENTER, zoom: focus ? 17 : 14 });
-      if (!view.isConnected) { map.remove(); return; }
+      const focus = focusId && placed.find(x => x.s.request_id === focusId);
+      const first = focus || placed[0];
+      const { map, ml } = await M.createMap(box, { center: first ? [first.loc.lon, first.loc.lat] : M.DEFAULT_CENTER,
+        zoom: focus ? 17 : 14 });
+      if (!box.isConnected) { map.remove(); return; }
       setLiveMap(map); ui.ml = ml;
       // 바탕 지도 연결이 끊겨도 기기에 저장한 경계와 수거 핀은 표시한다.
       if (!map.isStyleLoaded()) {
@@ -75,8 +114,8 @@ async function screenMap(focusId) {
         map.on('remove', stopWaiting);
       }
       attachDongBoundaries(map, boundaries);
-      for (const { s, d } of placed) {
-        M.pin(ml, map, { lng: d.loc.lon, lat: d.loc.lat, ...pinFor(s, d, focusId), onClick: () => go(`#/stop/${s.request_id}`) });
+      for (const {loc, marker, open} of placed) {
+        M.pin(ml, map, {lng:loc.lon, lat:loc.lat, ...marker, onClick:open});
       }
       if (!focus) fitAll();
     } catch (e) { say(msg, '지도를 불러오지 못했습니다. 인터넷 연결을 확인하세요.', true); }

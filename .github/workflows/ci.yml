@@ -221,6 +221,8 @@ jobs:
           - test_collection_help_mobile
           - test_mobile_pc_input_help
           - test_date_visibility_ui
+          - test_office_workflow_ui
+          - test_intake_dispatch_usability_ui
           - test_date_visibility_mobile
           - test_vworld_ui
           - test_dong_work_e2e

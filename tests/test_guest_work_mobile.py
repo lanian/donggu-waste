@@ -13,9 +13,121 @@ from test_review_ui import PIN, mobile_server
 from test_workflow_mobile import open_mobile, route, seed
 
 
+def store_guest(page, dispatch, groups):
+    page.evaluate("""async ([list, groups]) => {
+        const store = await import('./store.js');
+        await store.putSecure('guestList', list);
+        await store.putSecure('guestWorkJournal', groups);
+    }""", [dispatch, groups])
+
+
+def check_home_map(page):
+    page.route('https://tiles.openfreemap.org/**', lambda tile: tile.abort())
+    page.get_by_role('button', name='지도', exact=True).click()
+    expect(page.get_by_role('heading', name='가상 새 팀')).to_be_visible()
+    expect(page.locator('.pin')).to_have_count(2, timeout=30000)
+    expect(page.locator('.pin.focus')).to_have_attribute('aria-label', '2번 수거지 · 다음 수거지')
+    expect(page.get_by_text('시험길 3', exact=False)).to_be_visible()
+    expect(page.locator('main')).not_to_contain_text('가상 다른 팀')
+    page.locator('.pin.focus').click()
+    expect(page.get_by_role('heading', name='2번 · 시험길 2')).to_be_focused()
+    page.get_by_role('button', name='2번 수거 결과 기록').click()
+    page.get_by_role('button', name='모두 수거', exact=True).click()
+    page.get_by_label('실물 배출표 확인', exact=False).check()
+    page.get_by_role('button', name='수거 결과 저장').click()
+    route(page, '#/map')
+    expect(page.get_by_text('다음 수거지 · 3번', exact=False)).to_be_visible()
+    expect(page.locator('.pin.focus')).to_have_count(0)
+    page.get_by_text('3번 · 시험길 3', exact=True).click()
+    expect(page.get_by_role('heading', name='3번 · 시험길 3')).to_be_focused()
+
+
+def check_send_tab(page, day):
+    page.get_by_role('link', name='보내기', exact=True).click()
+    here = page.get_by_role('region', name='가상 새 팀', exact=False)
+    old = page.get_by_role('region', name='가상 다른 팀', exact=False)
+    expect(here).to_contain_text(day)
+    expect(here).to_contain_text('저장 1건 · 파일에 담은 기록 0건 · PC 반영 확인 0건')
+    save = here.get_by_role('button', name='결과 파일 저장', exact=True)
+    expect(save).to_be_in_viewport()
+    with page.expect_download() as received:
+        save.click()
+    assert received.value.suggested_filename.endswith('.dgwork')
+    expect(here).to_contain_text('파일에 담은 기록 1건 · PC 반영 확인 0건')
+    expect(old).to_contain_text('파일에 담은 기록 0건 · PC 반영 확인 0건')
+    here.get_by_role('button', name='PC 반영 확인 QR 읽기').click()
+    expect(page.get_by_role('heading', name='PC 반영 확인 QR 읽기')).to_be_visible()
+    page.get_by_role('button', name='보내기로 돌아가기').click()
+    expect(here.get_by_role('button', name='PC 반영 확인 QR 읽기')).to_be_visible()
+
+
+def guest_views(browser, url):
+    ctx, page = open_mobile(browser, url)
+    try:
+        dates = seed(page, {'mapEnabled': True}, registered=False)
+        day = dates['today']
+        key = base64.urlsafe_b64encode(AESGCM.generate_key(bit_length=256)).decode().rstrip('=')
+        item = dict(name='의자', spec='', qty=1, unit='개')
+        work = dict(schema='dg.guest-work/3', work_date=day, crew='가상 새 팀', crew_id='current',
+                    assign_ver=2, issue_no=9, ticket='current-ticket', return_key=key,
+                    stops=[dict(seq=i, dong='시험동', address=f'시험길 {i}', items=[item]) for i in (1, 2, 3)],
+                    route=[dict(kind='stop', seq=1, point=[35.15, 126.92]),
+                           dict(kind='stop', seq=2, point=[35.151, 126.921]), dict(kind='stop', seq=3)])
+        def journal(crew, ticket, issue, seq):
+            entry = dict(kind='collection', id='8fce2280-adf0-4ac9-bc6d-b91f018c9f72', seq=seq,
+                         qty=[1], confirmed=[1], labels_checked=True, reason='', additions=[])
+            return dict(ticket=ticket, return_key=key, work_date=day, crew=crew, issue_no=issue,
+                        exported=0, revision=1, entries=[entry])
+        groups = [journal('가상 다른 팀','older-ticket',7,2), journal(work['crew'],work['ticket'],work['issue_no'],1)]
+        store_guest(page, work, groups)
+        route(page, '#/home')
+        check_home_map(page)
+
+        yesterday = {**work, 'work_date': dates['yesterday']}
+        store_guest(page, {**yesterday, 'entry_until': day}, groups)
+        route(page, '#/map')
+        expect(page.get_by_text('전일 수거 결과 입력', exact=False)).to_be_visible()
+        expect(page.get_by_role('button', name='다음 수거지', exact=False)).to_have_count(0)
+        store_guest(page, yesterday, groups)
+        route(page, '#/map')
+        expect(page.locator('main')).not_to_contain_text('시험길')
+        assert page.evaluate("async ()=>(await import('./store.js')).getSecure('guestList')") is None
+
+        readonly = {k:work[k] for k in ('work_date','crew_id','assign_ver','issue_no','stops')}
+        readonly.update(schema='dg.guest-list/1', crew='가상 조회팀')
+        store_guest(page, readonly, groups)
+        route(page, '#/map')
+        expect(page.get_by_role('heading', name='가상 조회팀')).to_be_visible()
+        expect(page.get_by_text('조회 전용', exact=False)).to_be_visible()
+        expect(page.get_by_role('heading', name='위치 미지정 3건')).to_be_visible()
+        expect(page.locator('.pin')).to_have_count(0)
+        page.get_by_role('button', name='3번 · 시험길 3', exact=True).click()
+        expect(page.get_by_role('heading', name='3번 · 시험길 3')).to_be_focused()
+        expect(page.get_by_role('list', name='방문 순서').get_by_role('button', name='수거 결과', exact=False)).to_have_count(0)
+        expect(page.get_by_role('button', name='현장 접수 추가')).to_have_count(0)
+
+        store_guest(page, work, groups)
+        route(page, '#/home')
+        check_send_tab(page, day)
+        store_guest(page, work, [])
+        route(page, '#/export')
+        here = page.get_by_role('region', name='가상 새 팀', exact=False)
+        expect(here).to_contain_text('저장 0건 · 파일에 담은 기록 0건 · PC 반영 확인 0건')
+        expect(here.get_by_role('button', name='결과 파일 저장')).to_have_count(0)
+        partial = {**groups[1], 'archivedCount':2, 'archivedStops':[2,3]}
+        store_guest(page, work, [partial])
+        route(page, '#/export')
+        expect(here).to_contain_text('현재 보관 중 · 저장 1건 · 파일에 담은 기록 0건 · PC 반영 확인 0건')
+        expect(here).to_contain_text('PC 반영 확인 후 정리한 기록 2건')
+        expect(here.get_by_role('button', name='결과 파일 저장')).to_be_visible()
+    finally:
+        ctx.close()
+
+
 def main():
     with mobile_server() as url, sync_playwright() as pw, tempfile.TemporaryDirectory() as tmp:
         browser = pw.chromium.launch(executable_path=os.getenv('CHROME') or pw.chromium.executable_path)
+        guest_views(browser, url)
         ctx, page = open_mobile(browser, url)
         try:
             seed(page, {}, registered=False)

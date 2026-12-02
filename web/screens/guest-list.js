@@ -3,7 +3,7 @@ import * as S from '../store.js';
 import { guestWorkControls } from './guest-work.js';
 import { destinationActions, destinationTitle, showGuestMap } from './guest-route.js';
 import { nearbyPanel, sameDisposalAddress } from '../widgets.js';
-import { backBtn, btn, go, h, msgBox, onLock, render, say, sheet, st, startCamera, stopCamera, toast, todayKST } from '../core.js';
+import { backBtn, btn, go, h, msgBox, onLock, render, say, sheet, st, startCamera, stopCamera, tabBar, toast, todayKST } from '../core.js';
 
 const STORE = 'guestList';
 const WORK = 'guestWorkJournal';
@@ -46,25 +46,42 @@ function readableError(error) {
 
 let leaveView = null;
 let scanOnEntry = false;
+let visitFromMap = null;
 export function startGuestDispatch() {
   scanOnEntry = true;
   go('#/guest-list');
 }
 function leaveGuest() { scanOnEntry = false; leaveView?.(); leaveView = null; }
-onLock(leaveGuest);
+onLock(() => { visitFromMap = null; leaveGuest(); });
 const paperRoute = '#/guest-list/paper';
-window.addEventListener('hashchange', () => { if (![paperRoute, '#/guest-list'].includes(location.hash)) leaveGuest(); });
+window.addEventListener('hashchange', () => {
+  if (location.hash !== '#/guest-list') visitFromMap = null;
+  if (![paperRoute, '#/guest-list'].includes(location.hash)) leaveGuest();
+});
 window.addEventListener('pagehide', leaveGuest);
 window.addEventListener('pageshow', (event) => {
-  if (event.persisted && [paperRoute, '#/guest-list'].includes(location.hash)) render();
+  if (event.persisted && [paperRoute, '#/guest-list', '#/map', '#/export'].includes(location.hash)) render();
 });
 
-export async function screenGuestList() {
+// 목록과 홈 지도에서 같은 방문 순서, 기록 상태, 다음 수거지를 사용한다.
+function visitPlan(list, groups) {
+  const work = isGuestWork(list);
+  const group = work ? groups.find(g => g.ticket === list.ticket) : null;
+  const bySeq = new Map((list?.stops || []).map(stop => [stop.seq, stop]));
+  const recorded = new Set(group?.archivedStops);
+  for (const entry of group?.entries || []) if (entry.kind === 'collection') recorded.add(entry.seq);
+  const nodes = (work && list.route) || (list?.stops || []).map(s => ({kind:'stop', seq:s.seq}));
+  const nextIndex = work && !list.entry_until && !group?.closed
+    ? nodes.findIndex(n => n.kind === 'stop' && !recorded.has(n.seq)) : -1;
+  return {work, group, bySeq, recorded, nodes, nextIndex};
+}
+
+export async function screenGuestList({sending = false, mapView = null} = {}) {
   const startFromHome = scanOnEntry;
   leaveGuest();
   const owner = st, route = location.hash;
   const paper = route === paperRoute;
-  const view = h('main'), body = h('section', { class: 'card' });
+  const view = h('main', { class: sending ? 'with-tabs' : '' }), body = h('section', { class: sending ? '' : 'card' });
   const controller = new AbortController();
   const scan = new GuestScan();
   const sameSession = () => st === owner && S.isUnlocked();
@@ -88,8 +105,10 @@ export async function screenGuestList() {
   });
   if (!alive()) return view;
   saved = stored;
-  const heading = h('h1', { class: 'bar-title' }, '배차와 현장 기록');
-  view.append(h('header', { class: 'bar' }, backBtn(), heading), body);
+  if (mapView && !saved) { leaveGuest(); return null; }
+  const heading = h('h1', { class: 'bar-title' }, sending ? '결과 보내기' : '배차와 현장 기록');
+  if (!mapView) view.append(h('header', { class: 'bar' }, backBtn(), heading), body);
+  if (sending) view.append(tabBar('send'));
   const onNewDay = () => {
     if (shown() && saved && guestListExpiry(saved) < todayKST()) { view.replaceChildren(); render(); }
     else if (alive() && saved) scheduleDayCheck();
@@ -132,16 +151,19 @@ export async function screenGuestList() {
   });
 
   const expandedVisits = new Set();
+  function showSend() {
+    const controls = guestWorkControls({list:saved, groups, update:updateWork, body, active:shown, finish:showSend, confirm, sending:true});
+    body.replaceChildren(...controls.logs,
+      ...(controls.logs.length ? [] : [h('p', {class:'empty'}, '보낼 현장 기록이 없습니다.')]),
+      btn('배차와 현장 기록', () => go('#/guest-list'), 'big'),
+      ...(st.events.length || st.intakeDraft ? [btn('기존 기록 암호화 백업', () => go('#/backup'), 'big')] : []));
+  }
   function showList(focusSeq) {
     closeMap?.(); closeMap = null;
     scan.clear(); decoded = null;
     const message = msgBox();
-    const work = isGuestWork(saved);
     const controls = guestWorkControls({list:saved,groups,update:updateWork,body,active:shown,finish:showList,confirm});
-    const bySeq = new Map((saved?.stops || []).map(stop => [stop.seq, stop]));
-    const group = work && groups.find(g => g.ticket === saved.ticket);
-    const recorded = new Set(group?.archivedStops);
-    for (const entry of group?.entries || []) if (entry.kind === 'collection') recorded.add(entry.seq);
+    const {work, bySeq, group, recorded, nodes, nextIndex} = visitPlan(saved, groups);
     function neighbours(stop) {
       const pairs = saved.nearby?.[stop.seq];
       const distances = Array.isArray(pairs);
@@ -153,8 +175,6 @@ export async function screenGuestList() {
       return {rows: rows.slice(0, 10), distances, fromQr: true, address: stop.address, readOnly: !work || !!group?.closed,
         missing: distances && saved.stops.some(other => !recorded.has(other.seq) && !Object.hasOwn(saved.nearby, other.seq))};
     }
-    const nodes = saved?.route || (saved?.stops || []).map(s => ({ kind: 'stop', seq: s.seq }));
-    const nextIndex = work && !saved.entry_until && !group?.closed ? nodes.findIndex(n => n.kind === 'stop' && !recorded.has(n.seq)) : -1;
     function openMap(node, address, id) {
       closeMap = showGuestMap(body, node, address, { online: !!st.mapEnabled && navigator.onLine, close: () => {
         showList(); document.getElementById(id)?.focus();
@@ -373,7 +393,20 @@ export async function screenGuestList() {
     if (document.hidden || !shown()) return;
     if (saved && guestListExpiry(saved) < todayKST()) onNewDay();
   }, { signal: controller.signal });
-  if (paper || (startFromHome && !saved && !groups.some(g => !g.closed && (g.entries.length || g.draft)))) showScanner(true);
-  else showList();
+  if (mapView) mapView(view, saved, visitPlan(saved, groups), seq => {
+    if (!shown()) return;
+    if (guestListExpiry(saved) < todayKST()) { onNewDay(); return; }
+    visitFromMap = {work_date:saved.work_date, crew_id:saved.crew_id, assign_ver:saved.assign_ver, issue_no:saved.issue_no, seq};
+    go('#/guest-list');
+  });
+  else if (sending) showSend();
+  else if (paper || (startFromHome && !saved && !groups.some(g => !g.closed && (g.entries.length || g.draft)))) showScanner(true);
+  else {
+    const seq = visitFromMap && sameIssue(visitFromMap, saved) ? visitFromMap.seq : null;
+    visitFromMap = null;
+    if (seq != null) expandedVisits.add(seq);
+    showList();
+    if (seq != null) requestAnimationFrame(() => { if (shown()) view.querySelector('#guest-visit-'+seq)?.focus(); });
+  }
   return view;
 }

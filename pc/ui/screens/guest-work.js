@@ -29,7 +29,7 @@ export function guestWorkCard(active, afterApply) {
   const card = h('section', { class: 'card', 'aria-label': '현장 업무 결과 확인' },
     h('h2', {}, '현장 업무 결과 확인'),
     h('p', { class: 'muted' }, '수거팀이 보낸 현장 업무 결과 파일(.dgwork)을 고르세요. 내용을 확인하고 반영하면 PC 업무 기록에 저장됩니다.'),
-    h('label', { class: 'btnlike' }, '현장 결과 파일 고르기', picker), status, error, output);
+    h('label', { class: 'btnlike primary' }, '현장 결과 파일 고르기', picker), status, error, output);
   let generation = 0, request;
   function clear() {
     ++generation;

@@ -53,13 +53,13 @@ class CompletedPickupQRTest(fixture.UsageHTTPCase):
     def full_qr(self, batch):
         return self.receive(AS.make_bundle(self.con, batch_id=batch)["frames"])
 
-    def print_page(self, batch, mode):
+    def print_page(self, batch, mode, *, cookie=None, status=200):
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
         try:
-            connection.request("GET", f"/print/batch/{batch[:8]}?mode={mode}", headers={"Cookie": self.admin_cookie})
+            connection.request("GET", f"/print/batch/{batch[:8]}?mode={mode}", headers={"Cookie": cookie or self.admin_cookie})
             response = connection.getresponse()
             body = response.read().decode()
-            self.assertEqual(response.status, 200, body)
+            self.assertEqual(response.status, status, body)
             return body
         finally:
             connection.close()
@@ -84,6 +84,75 @@ class CompletedPickupQRTest(fixture.UsageHTTPCase):
         self.assertEqual(visit["unload_after"]["depot"], {k: self.garage[k] for k in ("lat", "lon")})
         audit = C.one(self.con, "SELECT detail FROM audit_log WHERE entity='bundle' AND action='DISPLAY' ORDER BY id DESC LIMIT 1")
         self.assertEqual(json.loads(audit["detail"])["stop_versions"], {partial["id"]: visit["req_ver"]})
+
+    def test_unpaired_print_has_visits_and_only_printable_data_before_explicit_qr_issue(self):
+        self.crew = S.save_crew(self.con, {"name": "가상 종이 수거팀"})
+        private = ["가상 개인 이름", "01000009981", "가상 상세주소 2동 405호", "가상 현장 위치 메모",
+                   "가상 접수 메모", "가상 직접 품목", "가상 비공개 규격", "가상 직접 단위"]
+        visit = S.create_request(self.con, {"name": private[0], "phone": private[1], "address": private[2],
+            "spot_note": private[3], "memo": private[4], "lat": 35.145678, "lon": 126.923456,
+            "items": [{"fee_rate_id": self.fee, "qty": 3},
+                      {"name": private[5], "spec": private[6], "unit_label": private[7], "qty": 2}]})
+        batch = self.assign(visit)
+        html = self.print_page(batch, "protected")
+        self.assertIn('<table class="dispatch-stops">', html, "등록 기기가 없는 팀도 보호 배차표가 열려야 합니다")
+        self.assertIn('id="print"', html)
+        self.assertIn('수거 방문 순서', html)
+        self.assertIn(S.FEE_ROWS[self.fee]["name"], html)
+        self.assertIn("직접 입력 품목 · 수량 2", html)
+        self.assertIn('id="issue"', html)
+        self.assertNotIn('건별 수신 QR', html)
+        self.assertNotIn('class="visit-qr"', html)
+        sheet = AS.dispatch_sheet(self.con, batch, protected=True)
+        for hidden in (*private, '010-0000-9981', "35.145678", "126.923456", visit["receipt_no"]):
+            self.assertNotIn(hidden, html)
+            self.assertNotIn(hidden, json.dumps(sheet, ensure_ascii=False))
+        self.assertEqual(C.one(self.con, "SELECT COUNT(*) AS n FROM audit_log WHERE entity='guest_work_list' AND action='ISSUE'")["n"], 0)
+        self.assertTrue(C.one(self.con, "SELECT id FROM audit_log WHERE entity='batch' AND entity_id=? AND action='PRINT'", (batch,)))
+        positions = self.print_page(batch, "protected&route=positions")
+        self.assertIn('수거지 노선도', positions)
+        self.assertIn('class="print-route-stop"', positions)
+        for hidden in private:
+            self.assertNotIn(hidden, positions)
+        self.assertIn(private[2], self.print_page(batch, "plain"))
+
+    def test_unavailable_linked_device_keeps_paper_without_device_envelope(self):
+        request, _ = self.request()
+        batch = self.assign(request)
+        stamp = AS.print_sheet_stamp(self.con, batch)
+        S.set_device_status(self.con, str(uuid.UUID(bytes=self.device)), "LOST")
+        html = self.print_page(batch, "protected")
+        self.assertIn('<table class="dispatch-stops">', html, "사용 중지 기기도 안전한 배차표를 인쇄할 수 있어야 합니다")
+        self.assertNotIn('class="visit-qr"', html)
+        self.assertNotIn(request["name"], html)
+        self.assertNotEqual(stamp, AS.print_sheet_stamp(self.con, batch))
+
+    def test_closed_day_keeps_only_paper_without_offering_team_qr(self):
+        self.crew = S.save_crew(self.con, {"name": "가상 마감 수거팀"})
+        request, _ = self.request()
+        batch = self.assign(request)
+        self.collect_pc(request, 3)
+        S.close_day(self.con, self.day)
+        html = self.print_page(batch, "protected")
+        self.assertIn("수거 완료", html)
+        self.assertNotIn('id="issue"', html)
+        self.assertNotIn('href="?mode=team"', html)
+        self.assertNotIn('id="issue"', self.print_page(batch, "team"))
+
+    def test_field_account_can_print_own_unpaired_team_only_and_cannot_issue_team_qr(self):
+        other_visit, _ = self.request()
+        other_batch = self.assign(other_visit)
+        self.crew = S.save_crew(self.con, {"name": "가상 현장 종이팀"})
+        own_visit, _ = self.request()
+        batch = self.assign(own_visit)
+        with C.tx(self.con):
+            self.con.execute("UPDATE app_user SET role='FIELD',crew_id=? WHERE id=?", (self.crew, self.worker_id))
+        html = self.print_page(batch, "protected", cookie=self.worker_cookie)
+        self.assertIn('<table class="dispatch-stops">', html)
+        self.assertNotIn('id="issue"', html)
+        self.assertNotIn('href="?mode=team"', html)
+        self.print_page(batch, "team", cookie=self.worker_cookie, status=403)
+        self.print_page(other_batch, "protected", cookie=self.worker_cookie, status=403)
 
     def test_protected_reprint_keeps_completed_row_without_a_visit_qr(self):
         remaining, _ = self.request()

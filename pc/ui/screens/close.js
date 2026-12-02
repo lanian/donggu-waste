@@ -6,6 +6,43 @@ import { unloadCard } from './settings.js';
 import { recoveryCounts, recoveryTags } from './team_recovery.js';
 
 const closeT0 = {}, closeSeen = {};
+
+function carryOverview(candidates, outstanding) {
+  const total = candidates.length;
+  const panel = h('section', { class: 'card' }, h('h2', {}, `마감 이월 대상 ${total}건`));
+  if (!total) {
+    panel.append(h('p', { class: 'empty' }, '이월할 접수가 없습니다.'));
+    return { panel, breakdown: '' };
+  }
+  const waiting = new Set(outstanding.map((x) => x.id));
+  const counts = new Map();
+  const entries = candidates.map((x) => {
+    const reason = ['ASSIGNED', 'IN_PROGRESS'].includes(x.status) && waiting.has(x.id) ? '결과 미회수' : x.kind;
+    counts.set(reason, (counts.get(reason) || 0) + 1);
+    const row = h('tr', {}, h('td', {}, h('a', { href: `#/request/${x.id}` }, `${x.receipt_no} ${x.name}`)),
+      h('td', {}, x.dong || '-'), h('td', {}, statusChip(x.status)), h('td', {}, reason), h('td', { class: 'code' }, x.to));
+    return { reason, row };
+  });
+  const choices = h('div', { class: 'quick', role: 'group', 'aria-label': '이월 사유별 조회' });
+  const tbody = h('tbody', {}, ...entries.map((entry) => entry.row));
+  const breakdown = [...counts].map(([reason, n]) => `${reason} ${n}건`).join(' · ');
+  for (const [reason, n] of [['', total], ...counts]) {
+    const choice = btn(`${reason || '전체'} ${n}건`, () => {
+      tbody.replaceChildren(...entries.filter((entry) => !reason || entry.reason === reason).map((entry) => entry.row));
+      for (const button of choices.children) {
+        button.classList.toggle('on', button === choice);
+        button.setAttribute('aria-pressed', String(button === choice));
+      }
+    }, reason ? 'qchip' : 'qchip on', { 'aria-pressed': String(!reason) });
+    choices.append(choice);
+  }
+  panel.append(h('p', {}, `마감을 기록하면 미처리 ${total}건의 예정일이 다음 업무일로 옮겨집니다.`), choices,
+    sortable(h('table', {}, h('thead', {}, h('tr', {}, ...['접수', '동', '상태', '이월 사유', '옮길 날'].map((t) => h('th', { scope: 'col' }, t)))), tbody),
+      { key: 'close-carry', cols: ['text', 'text', 'text', 'text', 'date'] }),
+    h('p', { class: 'muted small' }, '옮길 날은 휴무일과 동별 수거 요일을 반영합니다. 마감하면 기존 배정이 풀리고 접수 이력에 이월 날짜가 남습니다.'));
+  return { panel, breakdown };
+}
+
 async function screenClose() {
   const s = (screenClose.s ||= { date: boot.today });
   const date = h('input', { type: 'date', value: s.date });
@@ -34,7 +71,18 @@ async function screenClose() {
     const teams = d.result_recovery || [];
     const missing = d.crews_no_result || [];
     const teamMissing = (c) => c.missing == null ? c.crew : `${c.crew} · 갱신본 ${c.assign_ver} · 미회수 ${c.missing}건`;
-    const list = (title, arr, fmt) => h('div', { class: 'card' }, h('h2', {}, `${title} ${arr.length}건`), arr.length ? h('ul', { class: 'linklist' }, ...arr.map((x) => h('li', {}, x.id ? h('a', { href: `#/request/${x.id}` }, fmt(x)) : fmt(x)))) : h('p', { class: 'empty' }, '없음'));
+    const carry = carryOverview(d.carry, d.no_result);
+    const checks = [
+      ['결과 미회수 (배정했으나 결과 없음)', d.no_result, (x) => `${x.receipt_no} ${x.name}`],
+      ['재방문 후보 (일부·미수거·보류)', d.revisit, (x) => `${x.receipt_no} ${x.name} · ${STATUS[x.status]} · 남은 ${x.remaining}${x.next_date ? ` · 재방문 약속 ${x.next_date}${x.appt ? ' ' + x.appt[0] + (x.appt[1] ? '~' + x.appt[1] : '') : ''}` : ''}`],
+      ['금액 확인 대기', d.pending_fee, (x) => `${x.receipt_no} ${x.name} · ${x.count}건`],
+      ['수납 확인 필요 (미납·부족·과납·금액 미확정)', d.payments, (x) => `${x.receipt_no} ${x.name} · ${PAY[x.status]} · 부과 ${x.levied == null ? '미확정' : won(x.levied)} / 납부 ${won(x.paid)}`],
+      ['스티커·신고필증 없음·번호 불일치', d.sticker_issues || [], (x) => `${x.receipt_no} ${x.name} · ${x.kinds.join('·')} ${x.count}건${x.left ? ` · 미수거 ${x.left}` : ''}`],
+      ['추가 금액 고지 거부', d.fee_refused || [], (x) => `${x.receipt_no} ${x.name} · 추가 ${won(x.extra || 0)} 거부 (해당 품목 미수거)`],
+      ['미수거 부재 증거 없음 (사진·사유 없음)', d.no_evidence || [], (x) => `${x.receipt_no} ${x.name}`],
+    ];
+    const emptyChecks = checks.filter(([, rows]) => !rows.length);
+    const activeChecks = checks.filter(([, rows]) => rows.length);
     body.replaceChildren(...[
       h('div', { class: 'card' }, h('h2', {}, `${s.date} 접수 ${d.total}건`), h('div', { class: 'row' }, ...Object.entries(d.by_status).map(([k, v]) => { const el = statusChip(k); el.textContent = `${STATUS[k] || k} ${v}`; return el; })),
         h('p', {}, `충돌 미처리 ${d.conflicts}건 · 사진 미회수 ${d.photos_missing}장 · 수신 미확인 전송 ${d.unconfirmed_bundles}건`),
@@ -50,21 +98,12 @@ async function screenClose() {
             h('td', {}, h('div', { class: 'row' }, ...recoveryTags(r))), h('td', {}, recoveryCounts(r)))))))
           : h('p', { class: 'empty' }, chip('배정 전', 'neutral'), ' 확정된 배정이 없습니다.'),
         teams.length ? h('p', { class: 'muted small' }, '현장 반영은 해당 날짜·팀·갱신본에서 확인된 최종 방문 결과를 셉니다.') : null),
-      // 마감 이월 대상: 마감 기록 때 예정일을 다음 업무일로 옮긴다
-      h('div', { class: 'card' }, h('h2', {}, `마감 이월 대상 ${d.carry.length}건`),
-        d.carry.length ? sortable(h('table', {}, h('thead', {}, h('tr', {}, ...['접수', '동', '상태', '까닭', '옮길 날'].map((t) => h('th', {}, t)))),
-          h('tbody', {}, ...d.carry.map((x) => h('tr', {}, h('td', {}, h('a', { href: `#/request/${x.id}` }, `${x.receipt_no} ${x.name}`)), h('td', {}, x.dong || '-'), h('td', {}, statusChip(x.status)), h('td', {}, x.kind), h('td', { class: 'code' }, x.to))))),
-          { key: 'close-carry', cols: ['text', 'text', 'text', 'text', 'date'] })
-          : h('p', { class: 'empty' }, '이월할 접수가 없습니다.'),
-        h('p', { class: 'muted small' }, '미배정·결과 없음·재방문 약속이 없는 일부 수거·미수거·보류 건입니다. 마감을 기록하면 예정일이 다음 업무일(휴무일·쉬는 요일·동 수거 요일 반영)로 옮겨지고, 배정은 풀리며, 수정 이력에 "마감 이월"이 남습니다.')),
-      h('div', { class: 'grid2' },
-        list('결과 미회수 (배정했으나 결과 없음)', d.no_result, (x) => `${x.receipt_no} ${x.name}`),
-        list('재방문 후보 (일부·미수거·보류)', d.revisit, (x) => `${x.receipt_no} ${x.name} · ${STATUS[x.status]} · 남은 ${x.remaining}${x.next_date ? ` · 재방문 약속 ${x.next_date}${x.appt ? ' ' + x.appt[0] + (x.appt[1] ? '~' + x.appt[1] : '') : ''}` : ''}`),
-        list('금액 확인 대기', d.pending_fee, (x) => `${x.receipt_no} ${x.name} · ${x.count}건`),
-        list('수납 확인 필요 (미납·부족·과납·금액 미확정)', d.payments, (x) => `${x.receipt_no} ${x.name} · ${PAY[x.status]} · 부과 ${x.levied == null ? '미확정' : won(x.levied)} / 납부 ${won(x.paid)}`),
-        list('스티커·신고필증 없음·번호 불일치', d.sticker_issues || [], (x) => `${x.receipt_no} ${x.name} · ${x.kinds.join('·')} ${x.count}건${x.left ? ` · 미수거 ${x.left}` : ''}`),
-        list('추가 금액 고지 거부', d.fee_refused || [], (x) => `${x.receipt_no} ${x.name} · 추가 ${won(x.extra || 0)} 거부 (해당 품목 미수거)`),
-        list('미수거 부재 증거 없음 (사진·사유 없음)', d.no_evidence || [], (x) => `${x.receipt_no} ${x.name}`)),
+      carry.panel,
+      activeChecks.length ? h('div', { class: 'grid2' }, ...activeChecks.map(([title, rows, fmt]) =>
+        h('div', { class: 'card' }, h('h2', {}, `${title} ${rows.length}건`),
+          h('ul', { class: 'linklist' }, ...rows.map((x) => h('li', {}, x.id ? h('a', { href: `#/request/${x.id}` }, fmt(x)) : fmt(x))))))) : null,
+      emptyChecks.length ? h('details', { class: 'card' }, h('summary', {}, `해당 사항 없는 점검 ${emptyChecks.length}개`),
+        h('ul', {}, ...emptyChecks.map(([title]) => h('li', {}, `${title} 0건`)))) : null,
       d.post_close_edits.length ? h('div', { class: 'card' }, h('h2', {}, `마감 후 수정 ${d.post_close_edits.length}건`),
         sortable(h('table', {}, h('thead', {}, h('tr', {}, ...['시각', '작업자', '대상', '작업', '사유'].map((t) => h('th', {}, t)))),
           h('tbody', {}, ...d.post_close_edits.map((x) => h('tr', {}, cell(kst(x.at), x.at, 'nowrap'), h('td', {}, x.actor || ''), h('td', {}, x.request_id ? h('a', { href: `#/request/${x.request_id}` }, x.receipt_no || '접수') : ''),
@@ -77,7 +116,7 @@ async function screenClose() {
         const warnBox = missing.length ? h('div', { class: 'notice bad close-warn' }, h('strong', {}, `결과 미회수 팀 ${missing.length}곳`),
           h('ul', {}, ...missing.map((c) => h('li', {}, teamMissing(c)))),
           h('p', { class: 'small' }, '수거팀에 결과를 요청하거나 마감을 계속 기록할 수 있습니다. 이월은 위 마감 이월 대상에 적용됩니다.')) : null;
-        if (!(await confirmDlg(last ? '마감 다시 기록' : '마감 기록', `${s.date} 마감을 기록합니다.` + (d.carry.length ? ` 미처리 ${d.carry.length}건의 예정일이 다음 업무일로 옮겨집니다.` : '') + (approvalRequired ? ' 기록은 회차로 쌓이며 팀장 확인을 받아야 합니다.' : ' 기록하면 이번 회차의 단독 마감이 완료됩니다.'),
+        if (!(await confirmDlg(last ? '마감 다시 기록' : '마감 기록', `${s.date} 마감을 기록합니다.` + (d.carry.length ? ` 미처리 ${d.carry.length}건(${carry.breakdown})의 예정일이 다음 업무일로 옮겨집니다.` : '') + (approvalRequired ? ' 기록은 회차로 쌓이며 팀장 확인을 받아야 합니다.' : ' 기록하면 이번 회차의 단독 마감이 완료됩니다.'),
           { ok: missing.length ? '그래도 마감 기록' : '마감 기록', more: warnBox ? [warnBox] : [] }))) return;
         const r = await postOnce(`close:${s.date}`, 'close', { date: s.date, note: note.value, close_secs: closeT0[s.date] ? Math.round((Date.now() - closeT0[s.date]) / 1000) : null }); delete closeT0[s.date];
         toast(`${r.approval_required === false ? '단독 마감을 완료했습니다' : '마감을 기록했습니다'} (${r.seq}회차${r.carried.length ? ` · 이월 ${r.carried.length}건` : ''})`); (r.warnings || []).forEach((w) => toast(w, true)); load(true); refreshBadges(true);

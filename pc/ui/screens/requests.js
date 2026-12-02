@@ -13,7 +13,7 @@ async function screenRequests() {
   const q = h('input', { type: 'search', id: 'rq-q', placeholder: '이름·연락처·주소·접수번호', value: f.q });
   const dfield = h('select', { id: 'rq-df', 'aria-label': '기간 기준' }, h('option', { value: 'planned', selected: f.date_field === 'planned' }, '예정일'), h('option', { value: 'received', selected: f.date_field === 'received' }, '접수일'));
   const dfrom = h('input', { type: 'date', id: 'rq-from', 'aria-label': '기간 시작', value: f.date_from }), dto = h('input', { type: 'date', id: 'rq-to', 'aria-label': '기간 끝', value: f.date_to });
-  const status = h('select', { id: 'rq-status' }, ...[['OPEN', '미완료 전체'], ['', '전체'], ...Object.entries(STATUS)].map(([v, t]) => h('option', { value: v, selected: v === f.status }, t)));
+  const status = h('select', { id: 'rq-status' }, ...[['OPEN', '미완료 전체'], ['NON_CANCELLED', '취소 제외 전체'], ['', '전체'], ...Object.entries(STATUS)].map(([v, t]) => h('option', { value: v, selected: v === f.status }, t)));
   const crew = h('select', { id: 'rq-crew' }, h('option', { value: '' }, '전체'), ...boot.crews.map((c) => h('option', { value: c.id, selected: c.id === f.crew }, c.name)));
   const dong = h('select', { id: 'rq-dong' }, ...dongOpts(f.dong, { all: true }));
   const pay = h('select', { id: 'rq-pay' }, h('option', { value: '' }, '전체'), ...Object.entries(PAY).map(([k, t]) => h('option', { value: k, selected: k === f.pay }, t)));
@@ -120,7 +120,8 @@ async function screenRequests() {
     if (!current()) return;
     const my = ++loadSeq;
     Object.assign(f, { q: q.value, date_field: dfield.value, date_from: dfrom.value, date_to: dto.value, status: status.value, crew: crew.value, dong: dong.value, pay: pay.value, channel: channel.value });
-    filterSummary.textContent = `${dfield.selectedOptions[0]?.textContent || '예정일'} 기준 · ${f.date_from || f.date_to ? `${f.date_from || '시작 제한 없음'} ~ ${f.date_to || '끝 제한 없음'}` : '전체 기간'} · ${f.status ? status.selectedOptions[0]?.textContent : '모든 상태'} · ${dong.selectedOptions[0]?.textContent || '전체 동'} · 빠른 조회: ${QUICK.find(([key]) => key === f.quick)?.[1] || '전체'}${f.q ? ` · 검색: ${f.q}` : ''}`;
+    const period = f.date_from === f.date_to ? f.date_from || '전체 기간' : `${f.date_from || '시작 제한 없음'} ~ ${f.date_to || '끝 제한 없음'}`;
+    filterSummary.textContent = `${dfield.selectedOptions[0]?.textContent || '예정일'} 기준 · ${period} · ${f.status ? status.selectedOptions[0]?.textContent : '모든 상태'} · ${dong.selectedOptions[0]?.textContent || '전체 동'} · 빠른 조회: ${QUICK.find(([key]) => key === f.quick)?.[1] || '전체'}${f.q ? ` · 검색: ${f.q}` : ''}`;
     filterSummary.textContent += [f.crew && `수거팀: ${crew.selectedOptions[0]?.textContent}`, f.pay && `수납: ${pay.selectedOptions[0]?.textContent}`,
       f.channel && `경로: ${f.channel}`, `정렬: ${sortText()}`].filter(Boolean).map((value) => ` · ${value}`).join('');
     const qs = new URLSearchParams(Object.entries(f).map(([k, v]) => [k, String(v ?? '')]));

@@ -10,7 +10,7 @@
     "test:reports": "python3 tests/test_pc_reports.py && python3 tests/test_pc_labels.py && python3 tests/test_pc_labels_migration.py && python3 tests/test_reports_labels_api.py && python3 tests/test_reports_labels_ui.py && python3 tests/test_pc_report_presentation.py && python3 tests/test_reports_labels_e2e.py && python3 tests/test_label_usage.py && python3 tests/test_label_usage_api.py && python3 tests/test_label_usage_ui.py",
     "test:desktop": "python3 tests/test_desktop_connection.py && python3 tests/test_desktop_diagnostics.py && python3 tests/test_desktop_operations.py && python3 tests/test_desktop_checker_bundle.py && python3 tests/test_desktop_lan_bundle.py && python3 tests/test_desktop_operations_ui.py && python3 tests/test_desktop_paths.py && python3 tests/test_desktop_lifecycle.py && python3 tests/test_desktop_app.py && python3 tests/test_desktop_tray.py && python3 tests/test_desktop_ui.py && python3 tests/test_desktop_review_fixes.py",
     "build:desktop": "python3 tools/build_desktop.py",
-    "test:workflow": "python3 tests/test_workflow.py && python3 tests/test_mobile_cleanup.py",
+    "test:workflow": "python3 tests/test_workflow.py && python3 tests/test_office_workflow_ui.py && python3 tests/test_intake_dispatch_usability_ui.py && python3 tests/test_mobile_cleanup.py",
     "test:startup": "python3 tests/test_pc_startup.py",
     "test:design": "python3 tests/test_pc_design.py",
     "test:menu": "python3 tests/test_pc_menu_dismiss.py",

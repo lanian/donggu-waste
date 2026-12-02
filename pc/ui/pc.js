@@ -177,9 +177,13 @@ async function startPc() {
         if (query) {
           const q = new URLSearchParams(query), r0 = pathPart.split('/')[1];
           if (r0 === cur) {
-            if (cur === 'requests' && q.get('quick')) screen.f = { ...(screen.f || {}), q: '', status: '', date_from: '', date_to: '', dong: '', crew: '', pay: '', channel: '', quick: q.get('quick'), page: 1 };
-            if (/^\d{4}-\d\d-\d\d$/.test(q.get('date') || '')) {
-              const date = q.get('date');
+            const date = /^\d{4}-\d\d-\d\d$/.test(q.get('date') || '') ? q.get('date') : '';
+            if (cur === 'requests' && (date || q.get('quick'))) {
+              screen.f = { size: 50, ...(screen.f || {}), q: '', status: date ? 'NON_CANCELLED' : '', date_field: date ? 'planned' : screen.f?.date_field || 'planned', date_from: date, date_to: date,
+                dong: date ? q.get('dong') || '' : '', crew: '', pay: '', channel: '', quick: q.get('quick') || 'ALL', page: 1 };
+              if (date) screen.sel?.clear();
+            }
+            if (date) {
               if (cur === 'dispatch') screen.s = { crews: new Set(), seen: new Set(), plan: null, ...(screen.s || {}), date };
               if (cur === 'send' || cur === 'close') screen.s = { ...(screen.s || {}), date };
             }

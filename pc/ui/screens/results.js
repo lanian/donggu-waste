@@ -184,7 +184,7 @@ async function screenResults() {
             btn('거부', wrap(async () => { await post('conflicts/' + c.event_id, { action: 'REJECT', reason: why.value }); toast('거부로 기록했습니다'); loadConf(); refreshBadges(true); }), 'small danger')))));
       });
     }
-    conf.replaceChildren(h('div', { class: 'panel-h' }, h('h2', {}, `충돌함 ${all.length}건`), h('span', { class: 'muted small' }, '사유를 보고 반영 또는 거부 (거부해도 원 기록은 남음)')), tabs, impBar,
+    conf.replaceChildren(h('div', { class: 'panel-h' }, h('h2', {}, `충돌함 ${all.length}건`), h('span', { class: 'muted small' }, '사유를 보고 반영 또는 거부 (거부해도 원 기록은 남음)')), tabs, ...(impBar ? [impBar] : []),
       list.length ? h('div', { class: 'tablewrap' }, h('table', { class: 'grid conflicts' }, h('thead', {}, h('tr', {}, ...['팀', '기록 종류', '기록 내용', '휴대폰 시각', '충돌 사유·경고', '처리'].map((t) => h('th', { scope: 'col' }, t)))), h('tbody', {}, ...rowsEl)))
         : h('p', { class: 'empty' }, confTab === 'REQ' ? '확인할 현장 요청이 없습니다.' : '확인할 충돌이 없습니다.'));
   });

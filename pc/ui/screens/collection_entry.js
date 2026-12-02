@@ -8,28 +8,39 @@ export function unchangedCollectionItems(items, original) {
   if (itemKey(items) !== itemKey(original)) throw new Error('품목 수정 내용을 먼저 저장한 뒤 수거 처리하세요.');
 }
 
-export function collectionButton(request, { path = 'requests', current = () => true, before, after } = {}) {
+export function collectionButton(request, { path = 'requests', current = () => true, before, after, shortcut } = {}) {
   const owner = sessionOwner();
   const alive = () => owner === sessionOwner() && !!boot?.me && button.isConnected && current();
   const panel = h('div', { id: `collection-${uuid()}`, hidden: true });
   const feedback = h('div', { class: 'collection-feedback', 'aria-live': 'polite' });
-  let editor = null;
+  let editor = null, opener;
+  const setDisabled = (disabled) => {
+    button.disabled = disabled;
+    if (shortcut) shortcut.disabled = disabled;
+  };
+  const setExpanded = (expanded) => {
+    panel.hidden = !expanded;
+    button.setAttribute('aria-expanded', String(expanded));
+    shortcut?.setAttribute('aria-expanded', String(expanded));
+  };
   const refresh = async (result) => {
     try {
       await after?.(result, owner);
-      if (alive()) { feedback.replaceChildren(); button.disabled = result.status === 'DONE' || request.status === 'DONE'; }
+      if (alive()) { feedback.replaceChildren(); setDisabled(result.status === 'DONE' || request.status === 'DONE'); }
     } catch (error) {
       if (!alive()) return;
-      button.disabled = true;
+      setDisabled(true);
       const retry = btn('최신 내용 다시 불러오기', async () => { retry.disabled = true; await refresh(result); }, 'small');
       feedback.replaceChildren(h('p', { class: 'notice bad', role: 'alert' }, `수거 결과는 저장됐지만 최신 접수를 불러오지 못했습니다. ${error.message}`), retry);
     }
   };
-  const collapse = () => { panel.hidden = true; button.setAttribute('aria-expanded', 'false'); button.focus(); };
-  const button = btn('수거 처리', async () => {
-    if (!alive()) return;
-    if (!panel.hidden) { collapse(); return; }
-    button.disabled = true;
+  const collapse = () => { setExpanded(false); (opener?.isConnected ? opener : button).focus(); };
+  async function open(event) {
+    if (!alive() || button.disabled) return;
+    const trigger = event.currentTarget;
+    if (!panel.hidden && trigger === button) { opener = button; collapse(); return; }
+    opener = trigger;
+    setDisabled(true);
     try {
       if (!editor) {
         before?.();
@@ -38,20 +49,27 @@ export function collectionButton(request, { path = 'requests', current = () => t
         before?.();
         if (fresh.req_ver !== request.req_ver) throw new Error('접수가 바뀌었습니다. 최신 접수를 다시 열어 확인하세요.');
         editor = collectionForm(fresh, path, alive, owner, before, collapse, async (result) => {
-          panel.hidden = true; panel.replaceChildren(); editor = null; button.setAttribute('aria-expanded', 'false');
-          button.disabled = true;
+          setExpanded(false); panel.replaceChildren(); editor = null;
+          setDisabled(true);
           const balance = Number.isInteger(result.labels_remaining) ? ` 수거일 기준 배출표 잔여 ${result.labels_remaining}장.` : '';
           toast(`수거 결과를 저장했습니다.${balance}${result.labels_pending ? ` 배출표 번호 미배정 ${result.labels_pending}장` : ''}`);
           await refresh(result);
         });
         panel.replaceChildren(editor);
       }
-      panel.hidden = false; button.setAttribute('aria-expanded', 'true');
+      setExpanded(true);
       editor.querySelector('h3').focus();
     } catch (error) { if (alive()) toast(error.message, true); }
-    finally { if (alive()) button.disabled = request.status === 'DONE'; }
-  }, 'primary small', { 'aria-expanded': 'false', 'aria-controls': panel.id,
+    finally { if (alive()) setDisabled(request.status === 'DONE'); }
+  }
+  const button = btn('수거 처리', open, 'primary small', { 'aria-expanded': 'false', 'aria-controls': panel.id,
     disabled: request.status === 'DONE' || !request.collection?.lines?.length });
+  if (shortcut) {
+    shortcut.onclick = open;
+    shortcut.disabled = button.disabled;
+    shortcut.setAttribute('aria-controls', panel.id);
+    shortcut.setAttribute('aria-expanded', 'false');
+  }
   return h('div', { class: 'collection-workspace' }, button, panel, feedback);
 }
 

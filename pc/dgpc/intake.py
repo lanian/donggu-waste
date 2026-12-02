@@ -433,6 +433,8 @@ def _request_sql(f: dict, scope_ids=None) -> tuple[str, list]:
     status = f.get("status") or ""
     if status == "OPEN":
         sql += " AND status NOT IN ('DONE','CANCELLED')"
+    elif status == "NON_CANCELLED":
+        sql += " AND status<>'CANCELLED'"
     elif status:
         sql += " AND status=?"; args.append(status)
     if f.get("crew"):

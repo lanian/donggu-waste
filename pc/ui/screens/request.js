@@ -88,11 +88,21 @@ async function screenRequest(id) {
   F.planned_date.addEventListener('change', loadCal);
   F.phone.addEventListener('blur', () => { const d = F.phone.value.replace(/\D/g, ''); if (d.length === 11) F.phone.value = fmtPhone(d); });
   const lab = (t, el) => h('label', { class: 'f' }, t, el);
+  const fieldError = h('small', { id: 'intake-required-error', class: 'err intake-required-error', role: 'alert' });
+  let invalidControl = null;
+  function clearFieldError() {
+    if (!invalidControl) return;
+    invalidControl.removeAttribute('aria-invalid');
+    invalidControl.removeAttribute('aria-describedby');
+    fieldError.remove();
+    invalidControl = null;
+  }
   const itemsBox = h('div', { class: 'items' });
   let saveDraft = () => {}, syncFieldReview = () => {}, savingRequest = false;
   const total = h('p', { class: 'muted' + (isNew ? ' intake-total' : '') });
   const barTotal = h('span', { class: 'bar-total' });
   const drawItems = () => {
+    if (items.length && invalidControl?.type === 'search') clearFieldError();
     itemsBox.replaceChildren(...items.map((it, i) => h('div', { class: 'it' },
       h('span', { class: 'nm' }, `${it.name} ${it.spec || ''}`, it.price_status === 'PENDING' || (it._row && it._row.status === 'REVIEW') || (!it.fee_rate_id) ? chip('금액 확인 대기', 'warn') : null),
       h('span', { class: 'muted' }, it.unit_price != null ? `${won(it.unit_price)} / ${it.unit_label}` : it.unit_label),
@@ -112,6 +122,44 @@ async function screenRequest(id) {
   const noticeBox = h('div', { 'aria-live': 'polite' });
   drawItems();
   const picker = itemPicker((it) => { if (it._row) Object.assign(it, { name: it._row.name, spec: it._row.spec, unit_label: it._row.unit_label, unit_price: it._row.price }); items.push(it); drawItems(); });
+  const itemSearch = picker.querySelector('input[type="search"]');
+  // 수수료 감면을 선택할 때만 증빙 확인 방법과 확인자를 받는다.
+  const redSel = h('select', { 'aria-label': '감면 사유' }, h('option', { value: '' }, '감면 없음'), ...(boot.settings.reductions || []).filter((x) => x.active !== false).map((x) => h('option', { value: x.code, selected: x.code === r.reduction_code }, `${x.label} ${x.rate}%`)));
+  const redProof = h('select', { 'aria-label': '증빙 확인 방법' }, h('option', { value: '' }, '(증빙 확인 방법)'), ...(boot.settings.reduction_proofs || []).map((x) => h('option', { value: x, selected: x === r.reduction_proof }, x)));
+  const redWho = h('input', { 'aria-label': '확인자', placeholder: '확인자', value: r.reduction_checker || '' });
+  const requiredFields = [
+    [F.name, () => F.name.value.trim(), '이름을 적어 주세요.'],
+    [F.phone, () => /^0\p{Nd}{8,10}$/u.test(F.phone.value.replace(/[^\p{Nd}]/gu, '')), '연락처를 확인해 주세요 (0으로 시작하는 9~11자리).'],
+    [F.address, () => F.address.value.trim(), '배출 주소를 적어 주세요.'],
+    [itemSearch, () => items.length, '버릴 물건을 하나 이상 추가해 주세요.'],
+    [redProof, () => !redSel.value || redProof.value, '증빙 확인 방법을 골라 주세요.'],
+    [redWho, () => !redSel.value || (redWho.value || boot.me.display_name || '').trim(), '증빙을 확인한 사람(확인자)을 적어 주세요.'],
+  ];
+  if (isNew) {
+    for (const key of ['name', 'phone', 'address']) {
+      F[key].setAttribute('aria-label', FORM_LABEL[key]);
+      F[key].setAttribute('aria-required', 'true');
+    }
+    for (const [field, valid] of requiredFields) {
+      field.addEventListener('input', () => { if (invalidControl === field && valid()) clearFieldError(); });
+    }
+    redSel.addEventListener('change', () => { if (!redSel.value && [redProof, redWho].includes(invalidControl)) clearFieldError(); });
+  }
+  function checkRequiredFields() {
+    clearFieldError();
+    const missing = requiredFields.find(([, valid]) => !valid());
+    if (!missing) return true;
+    const [field, , message] = missing;
+    invalidControl = field;
+    const group = field.closest('details');
+    if (group) group.open = true;
+    field.after(fieldError);
+    fieldError.textContent = message;
+    field.setAttribute('aria-invalid', 'true');
+    field.setAttribute('aria-describedby', fieldError.id);
+    field.focus();
+    return false;
+  }
 
   // 중복 후보
   const dupBox = h('div');
@@ -148,6 +196,7 @@ async function screenRequest(id) {
     coordTask = null;
     if (x.address !== F.address.value) clearAddressPin();
     F.address.value = x.address;
+    if (invalidControl === F.address && x.address.trim()) clearFieldError();
     const known = x.dong && boot.dongs.some((d) => d.active && d.name === x.dong);
     selection.choose(known ? { dong: x.dong, source: ext ? 'JUSO' : 'ADDR' } : null);
     clearTimeout(addrT); jusoSeq++;
@@ -213,10 +262,6 @@ async function screenRequest(id) {
   });
   addrQ.addEventListener('keydown', (e) => { if (e.key === 'ArrowDown') { const b = addrSug.querySelector('button'); if (b) { e.preventDefault(); b.focus(); } } else if (e.key === 'Escape') { addrSug.hidden = true; } else if (e.key === 'Enter') { e.preventDefault(); const b = addrSug.querySelector('button'); if (b) b.click(); } });
   addrSug.addEventListener('keydown', (e) => { const bs = [...addrSug.querySelectorAll('button')], i = bs.indexOf(document.activeElement); if (e.key === 'ArrowDown' && bs[i + 1]) { e.preventDefault(); bs[i + 1].focus(); } else if (e.key === 'ArrowUp') { e.preventDefault(); (i > 0 ? bs[i - 1] : addrQ).focus(); } });
-  // 수수료 감면(새 접수): 사유·증빙 확인 방법·확인자 (식별번호는 적지 않음)
-  const redSel = h('select', { 'aria-label': '감면 사유' }, h('option', { value: '' }, '감면 없음'), ...(boot.settings.reductions || []).filter((x) => x.active !== false).map((x) => h('option', { value: x.code, selected: x.code === r.reduction_code }, `${x.label} ${x.rate}%`)));
-  const redProof = h('select', { 'aria-label': '증빙 확인 방법' }, h('option', { value: '' }, '(증빙 확인 방법)'), ...(boot.settings.reduction_proofs || []).map((x) => h('option', { value: x, selected: x === r.reduction_proof }, x)));
-  const redWho = h('input', { 'aria-label': '확인자', placeholder: '확인자', value: r.reduction_checker || '' });
   const geoMsg = h('span', { class: 'muted' }, r.geo_source === 'ADDR' ? '주소 자료로 찾은 위치 (건물 출입구 기준)' : '');
   const findAddr = wrap(async () => {
     const seq = ++coordSeq;
@@ -263,6 +308,7 @@ async function screenRequest(id) {
   const save = wrap(async () => {
     if (savingRequest || requestSaveTasks.has(reviewKey) || fieldReviewTasks.has(reviewKey)) return;
     if (lower.querySelector('.collection-entry[data-collection-submitted]')) throw new Error('수거 결과 저장 여부를 먼저 확인하세요.');
+    if (isNew && !checkRequiredFields()) return;
     if (!F.extra_work_min.validity.valid) {
       F.extra_work_min.focus();
       throw new Error('추가 현장시간은 0~1440분 사이의 정수로 입력하세요.');
@@ -290,6 +336,7 @@ async function screenRequest(id) {
         // 예정일을 비워 두면 가장 빠른 가능일을 권한다(예정일 없는 접수는 배정·마감에서 빠지기 쉽다)
         if (!F.planned_date.value) {
           if (earliest == null) await loadCal();
+          if (!sameReview() || !checkRequiredFields()) return;
           const e = earliest;
           const v = await modal({ title: '수거 예정일이 비어 있습니다', ok: e ? '이 날로 정하고 등록' : '예정일 없이 등록', cancel: '돌아가기',
             extra: e ? [{ label: '예정일 없이 등록', value: 'NONE' }] : [],
@@ -356,7 +403,7 @@ async function screenRequest(id) {
   // 현장 결과 (아래 카드들은 수정 양식과 따로 다시 그린다: 수납·통화 기록을 남겨도 적던 수정 내용이 지워지지 않게)
   const fieldCard = (r) => { const st = r.state; return !isNew && st ? h('div', { class: 'card' }, h('h2', {}, '현장 결과'),
     st.fee.pending_count ? h('div', { class: 'notice warn', role: 'status', 'aria-label': '금액 확인 대기' }, `금액 확인 대기 ${st.fee.pending_count}건 — 사무실 확인과 단가 확정은 별도입니다. 아래 [유사 품목 적용]에서 품목을 직접 고르고 근거·확인자를 기록하세요.`) : null,
-    canWork() && r.status !== 'CANCELLED' && !r.pii_purged_at ? collectionButton(r, { current: () => form.isConnected,
+    canWork() && r.status !== 'CANCELLED' && !r.pii_purged_at ? collectionButton(r, { current: () => form.isConnected, shortcut: collectionShortcut,
       before: () => unchangedCollectionItems(items, r.items),
       after: async (result, authOwner) => {
         if (!form.isConnected) return;
@@ -376,11 +423,11 @@ async function screenRequest(id) {
       } }) : null,
     h('div', { class: 'row' }, h('span', { class: 'field-request-status' }, statusChip(r.status)), chip('연락: ' + CONTACT[st.contact]), st.outcome ? chip('저장된 결과: ' + (STATUS[st.outcome] || st.outcome)) : null),
     fieldExtras(st, r),
-    h('div', { class: 'tablewrap' }, h('table', { class: 'grid' }, h('thead', {}, h('tr', {}, ...['품목', '구분', '처음 접수', '현장 수량', '실은 수량', '못 실은 수량', '사유', '스티커', ''].map((t) => h('th', {}, t)))),
+    h('div', { class: 'tablewrap' }, h('table', { class: 'grid' }, h('thead', {}, h('tr', {}, ...['품목', '구분', '처음 접수', '현장 수량', '실은 수량', '남은 수량', '사유', '스티커', ''].map((t) => h('th', {}, t)))),
       h('tbody', {}, ...st.lines.flatMap((l) => [h('tr', {}, h('td', {}, `${l.name} ${l.spec}`,
           l.link ? h('div', { class: 'small muted' }, `유사 품목 적용: ${l.link.name} ${l.link.spec} ${won(l.price)}/${l.unit_label} · 근거 ${l.link.reason} · 확인 ${l.link.confirmed_by}`) : null),
         h('td', {}, l.kind === 'FIELD' ? chip('현장 추가', 'info') : '처음 접수'),
-        h('td', {}, l.qty_received), h('td', {}, l.qty_confirmed), h('td', {}, l.qty_collected), h('td', {}, l.remaining ? chip(`${l.remaining}${l.unit_label}`, 'warn') : '0'), h('td', {}, REASON[l.reason] || l.reason || ''),
+        h('td', {}, l.qty_received), h('td', {}, l.qty_confirmed), h('td', {}, l.qty_collected), h('td', {}, remainingLabel(l, st)), h('td', {}, REASON[l.reason] || l.reason || ''),
         h('td', {}, (() => { const k = st.field && st.field.stickers[l.line_id]; return k ? chip(STICKER[k.result] || k.result, k.result === 'OK' ? 'ok' : 'warn', ) : ''; })(),
           (() => { const k = st.field && st.field.stickers[l.line_id]; return k && k.result !== 'OK' ? h('div', { class: 'small muted' }, `${k.number ? '번호 ' + k.number + ' · ' : ''}${k.decision === 'LEAVE' ? '미수거' : k.decision === 'COLLECT' ? '그래도 수거' : ''}`) : null; })()),
         h('td', {}, l.price == null && editable && boot.me.role !== 'FIELD' ? btn('유사 품목 적용', () => { linkOpen = linkOpen === l.line_id ? null : l.line_id; linkBox(l); }, 'small') : null,
@@ -455,8 +502,10 @@ async function screenRequest(id) {
     if (fieldReviewButton) { fieldReviewButton.hidden = !!checkedAt; fieldReviewButton.disabled = !!checkedAt || pending || saving || saveNeedsReview || dirty(); fieldReviewButton.setAttribute('aria-busy', String(pending || saving)); }
   };
   const lower = h('div', { class: 'req-lower' });
-  const progress = isNew ? null : h('div', {}, progressPanel(r));
-  const showProgress = (fresh) => progress?.replaceChildren(progressPanel(fresh));
+  const collectionShortcut = btn('수거 처리 열기', null, 'small primary');
+  const progressWithAction = (rr) => progressPanel(rr, canWork() && !rr.pii_purged_at && !['CANCELLED', 'DONE'].includes(rr.status) && rr.collection?.lines?.length ? collectionShortcut : null);
+  const progress = isNew ? null : h('div', {}, progressWithAction(r));
+  const showProgress = (fresh) => progress?.replaceChildren(progressWithAction(fresh));
   function progressNotice(text, failed = false, retry = null) {
     const notice = h('p', { class: failed ? 'notice warn' : 'muted', role: failed ? 'alert' : 'status' }, text, retry);
     progress.replaceChildren(h('section', { class: 'card request-progress', 'aria-label': '접수 진행 상황' },
@@ -516,9 +565,7 @@ async function screenRequest(id) {
   // 전화 받는 순서대로: 왼쪽 = 신청자 → 버릴 물건, 오른쪽 = 일정 → 위치. 저장 단추는 화면 아래에 늘 보이게.
   F.lat.tabIndex = -1; F.lon.tabIndex = -1;
   if (isNew && editable) {
-    const search = picker.querySelector('input[type="search"]');
-    search.id = 'intake-item-search';
-    search.setAttribute('aria-label', '품목명·규격 검색');
+    itemSearch.id = 'intake-item-search';
     picker.querySelector('input[type="number"]').setAttribute('aria-label', '추가 수량');
   }
   const actionbar = editable ? (isNew
@@ -641,6 +688,13 @@ async function screenRequest(id) {
     form.insertBefore(mineBox, form.children[1] || null);
   }
   return form;
+}
+
+function remainingLabel(line, state) {
+  if (!line.remaining) return '0';
+  const quantity = `${line.remaining}${line.unit_label}`;
+  if (line.has_item_result) return chip(`미수거 ${quantity}`, 'warn');
+  return `${state.outcome ? '품목 결과 미입력' : '수거 전'} · 남은 ${quantity}`;
 }
 
 // 휴대폰 v0.10 현장 기록: 도착·작업자·문자/길안내(횟수만)·추가 금액 고지·부재 증거·모르는 기록 종류

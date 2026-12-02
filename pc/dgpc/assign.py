@@ -13,7 +13,7 @@ import dgproto as P
 from dgpc import privacy as _pv, route_depots as DP
 from dgpc.core import KST, StaleError, UserError, _chunks, _date_ok, _int_clamp, _num, audit, get_setting, now, one, require_current_crew, rows, today_kst, tx
 from dgpc.derive import FINAL, derive, request_round_unit
-from dgpc.devices import list_crews, pc_key
+from dgpc.devices import device_ready, list_crews, pc_key
 from dgpc.fees import FEE_ROWS, fee_table_for_phone, volume_overrides
 
 # ------------------------------------------------------------------ 배정
@@ -770,8 +770,10 @@ def load_check(con, start: str = "", end: str = "") -> dict:
 
 def print_sheet_stamp(con, batch_id: str) -> str:
     """인쇄 준비나 팀 QR 첨부 중 배차와 접수가 바뀌었는지 확인할 요약값."""
-    batch = one(con, """SELECT b.work_date, b.assign_ver, b.status, b.crew_id, c.name FROM assignment_batch b
-        JOIN crew c ON c.id=b.crew_id WHERE b.id=?""", (batch_id,))
+    batch = one(con, """SELECT b.work_date, b.assign_ver, b.status, b.crew_id, c.name, c.archived_at,
+        c.device_id, d.status AS device_status, d.confirmed_at
+        FROM assignment_batch b JOIN crew c ON c.id=b.crew_id LEFT JOIN device d ON d.id=c.device_id
+        WHERE b.id=?""", (batch_id,))
     stops = rows(con, """SELECT s.seq, s.eta, r.id, r.req_ver, r.updated_at, r.status, a.batch_id AS active_batch
         FROM assignment_stop s JOIN request r ON r.id=s.request_id
         LEFT JOIN active_assignment a ON a.request_id=s.request_id
@@ -779,16 +781,40 @@ def print_sheet_stamp(con, batch_id: str) -> str:
     return _digest([batch_id, batch, stops])
 
 
+def _printed_unload(site):
+    return {k: site[k] for k in ('eta', 'label', 'volume_m3', 'minutes', 'final') if k in site}
+
+
+def _protected_print_stop(stop, positions):
+    """종이에 필요한 항목만 고르고 방문 좌표는 위치 표시를 선택한 경우에만 보낸다."""
+    from dgpc import routing
+
+    public = {k: stop[k] for k in ('request_id', 'seq', 'dong', 'eta', 'appt', 'revisit', 'status', 'qr_frames') if k in stop}
+    if positions:
+        public.update(lat=stop['lat'], lon=stop['lon'])
+    if stop.get('unload_after'):
+        public['unload_after'] = _printed_unload(stop['unload_after'])
+    public['handling_tags'] = routing.tags_of(stop['items'])
+    public['items'] = []
+    for line in stop['items']:
+        item = {k: line[k] for k in ('qty', 'prior_collected', 'line_kind')}
+        rate = FEE_ROWS.get(line['fee_rate_id'])
+        item['fee_rate_id'] = rate['id'] if rate else None
+        if rate:
+            item.update(name=rate['name'], spec=rate['spec'], unit_label=rate['unit_label'])
+        public['items'].append(item)
+    return public
+
+
 def dispatch_sheet(con, batch_id: str, protected: bool = False, *, route_positions: bool = False, current_road=None) -> dict:
-    """인쇄용 배차표. 보호 인쇄는 이 팀 휴대폰용 암호화 QR을 방문별로 만든다."""
+    """보호 배차표는 모든 팀에서 인쇄하며 승인된 팀 기기가 있을 때만 건별 QR을 만든다."""
     payload, b, pc_completed, history = _read_daylist(con, batch_id)
     stops = payload["stops"]
     detached = payload.get('final_unload')
     unload_frames = None
-    if protected:
-        if not b["device_id"]:
-            raise UserError("등록 기기용 인쇄 QR을 만들려면 연결된 휴대폰이 필요합니다. 개인폰에는 목록 전송의 현장 업무 QR을 사용하세요.")
-        dev = _transfer_device(con, b["device_id"])
+    dev = one(con, "SELECT * FROM device WHERE id=?", (b["device_id"],)) if protected and b["device_id"] else None
+    has_device_qr = device_ready(dev)
+    if has_device_qr:
         sign = pc_key(con, "sign")
         phone = _phone_daylist(payload, pc_completed, history)
         compact = P.compact_daylist({**phone, "rel": None}, FEE_ROWS)
@@ -836,4 +862,9 @@ def dispatch_sheet(con, batch_id: str, protected: bool = False, *, route_positio
             points = _waypoints(m['depot'], [*stops, detached] if detached else stops, m['end'], via_key='unload_after')
             m['complete'] = bool(points)
             m['history'] = history_for_view(history, stops, points, current_road)
+    if protected:
+        sheet['device_qr'] = has_device_qr
+        sheet['stops'] = [_protected_print_stop(stop, route_positions) for stop in stops]
+        if detached:
+            sheet['final_unload'] = _printed_unload(detached)
     return sheet

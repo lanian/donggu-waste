@@ -55,7 +55,7 @@ function recordedDay(timestamp) {
   return Number.isFinite(date.getTime()) ? koreanDay.format(date) : '';
 }
 
-export function progressPanel(request) {
+export function progressPanel(request, action = null) {
   const p = request.progress;
   const header = h('h2', {}, '접수 진행 상황', statusChip(request.status));
   const card = h('section', { class: 'card request-progress', 'aria-label': '접수 진행 상황' }, header);
@@ -78,7 +78,7 @@ export function progressPanel(request) {
     : `누적 ${quantities(p.collected)} / 남음 ${quantities(p.remaining)}`;
   const scheduledRevisit = p.revisit_confirmed && !['CANCELLED', 'DONE'].includes(p.status);
   card.append(
-    h('p', { class: 'request-next-action' }, h('span', {}, '다음 할 일'), h('strong', {}, nextStep(request))),
+    h('p', { class: 'request-next-action' }, h('span', {}, '다음 할 일'), h('strong', {}, nextStep(request)), action),
     h('dl', { class: 'request-progress-facts' },
       fact('수거 예정일', scheduledRevisit ? `${p.planned_date} · 재방문 약속 확정` : p.planned_date || '미정'),
       fact('배정 팀', p.assigned_to || '현재 배정 없음'),

@@ -134,7 +134,8 @@ def derive_pure(items: list[dict], events: list[dict], links: list[dict]) -> dic
             lines.append(l); by[l["line_id"]] = l; n += 1
         elif k == "ITEM_RESULT" and b.get("line_id") in by:
             qc = _int_clamp(b.get("qty_confirmed", 0))
-            by[b["line_id"]].update(qty_confirmed=qc, qty_collected=min(qc, _int_clamp(b.get("qty_collected", 0))), reason=str(b.get("reason") or ""))
+            by[b["line_id"]].update(qty_confirmed=qc, qty_collected=min(qc, _int_clamp(b.get("qty_collected", 0))),
+                                    has_item_result=True, reason=str(b.get("reason") or ""))
             n += 1
         elif k == "ATTEMPT":
             outcome, outcome_ts = b.get("outcome"), e.get("device_ts"); n += 1

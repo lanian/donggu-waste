@@ -72,7 +72,7 @@ async function screenDispatch() {
   const myView = ++dispatchViewSeq, myRoute = routeEpoch, myHash = location.hash;
   let view, requestSeq = 0;
   let planMap, confirmedMap, mapRequest;
-  let confirmedDate, confirmedView = {};
+  let confirmedDate, summaryReady = false, confirmedView = {};
   const s = (screenDispatch.s ||= { date: boot.today, crews: new Set(), seen: new Set(), plan: null });
   const date = h('input', { type: 'date', id: 'dp-date', value: s.date });
   const crews = boot.crews.filter((c) => c.active);
@@ -83,11 +83,19 @@ async function screenDispatch() {
   const beginRequest = () => ({ seq: ++requestSeq, date: date.value, crewIds: selectedCrews() });
   const requestCurrent = (request) => current() && request.seq === requestSeq && request.date === date.value && crewKey(request.crewIds) === crewKey(selectedCrews());
   const calcBtn = btn('노선 계산', null, 'primary');
-  const crewHint = h('span', { class: 'muted small' });
-  const syncCalc = () => { const none = ![...s.crews].some((id) => crews.some((c) => c.id === id)); calcBtn.disabled = none; crewHint.textContent = none ? '팀을 하나 이상 고르세요.' : ''; };
-  const crewBox = h('div', { class: 'row crewpick' }, ...crews.map((c) => h('label', { class: 'row' }, h('input', { type: 'checkbox', checked: s.crews.has(c.id), onchange: (e) => { e.target.checked ? s.crews.add(c.id) : s.crews.delete(c.id); requestSeq++; s.edit = null; syncCalc(); draw(); } }),
+  const crewHint = h('span', { class: 'muted small' }), crewCount = h('span', { class: 'muted small' });
+  let crewChoiceDate = null;
+  const syncCalc = () => {
+    const n = selectedCrews().length;
+    calcBtn.disabled = n === 0; crewHint.textContent = n ? '' : '팀을 하나 이상 고르세요.';
+    crewCount.textContent = `선택 ${n}팀`;
+  };
+  const crewBox = h('div', { class: 'row crewpick' }, ...crews.map((c) => h('label', { class: 'row' }, h('input', { type: 'checkbox', checked: s.crews.has(c.id), onchange: (e) => { crewChoiceDate = date.value; e.target.checked ? s.crews.add(c.id) : s.crews.delete(c.id); requestSeq++; s.edit = null; syncCalc(); draw(); } }),
     `${c.name} (${c.capacity_m3}m³${c.capacity_kg ? ` · ${Number(c.capacity_kg).toLocaleString()}kg` : ''}, ${c.shift_start}~${c.shift_end}${c.device_id ? '' : ', 현장 업무 QR 사용'})`)), crewHint);
   const msg = h('p', { class: 'msg' });
+  const crewOptions = h('details', { class: 'dispatch-team-settings', open: true },
+    h('summary', { onclick: () => { crewChoiceDate = date.value; } }, '계산할 수거팀 ', crewCount), crewBox);
+  const revealCrewOptions = () => { crewChoiceDate = date.value; crewOptions.open = true; };
   const planMsg = h('p', { class: 'msg' });
   const progress = h('nav', { class: 'dispatch-steps', 'aria-label': '배정 진행 단계' }, ...['대상 확인', '노선 조정', '배정 확정'].map((label, i) => h('span', {}, h('b', {}, i + 1), label)));
   const showStage = (active) => [...progress.children].forEach((step, i) => { step.classList.toggle('on', i === active); if (i === active) step.setAttribute('aria-current', 'step'); else step.removeAttribute('aria-current'); });
@@ -95,6 +103,7 @@ async function screenDispatch() {
     h('option', { value: 5, selected: s.quality !== 20 }, '빠른 추천'), h('option', { value: 20, selected: s.quality === 20 }, '정밀 추천'));
   const out = h('section', { role: 'region', 'aria-label': '노선 조정안' });
   const confirmedBody = h('div');
+  const confirmedSummary = h('p', { role: 'status', class: 'small' });
   const confirmedPanel = h('section', { class: 'card mapcard', id: 'dispatch-confirmed-map', 'aria-label': '확정 배차 지도', hidden: true },
     h('div', { class: 'panel-h' }, h('h2', {}, '확정 배차 지도')), confirmedBody);
   const confirmedToggle = btn('확정 배차 지도 보기', () => {
@@ -103,7 +112,11 @@ async function screenDispatch() {
     confirmedToggle.textContent = show ? '확정 배차 지도 닫기' : '확정 배차 지도 보기';
     confirmedToggle.setAttribute('aria-expanded', String(show));
     if (show) loadConfirmedMap();
-    else { clearConfirmedMap(); confirmedBody.replaceChildren(); }
+    else {
+      clearConfirmedMap();
+      confirmedBody.replaceChildren();
+      if (!summaryReady) loadConfirmedMap();
+    }
   }, '', { 'aria-controls': confirmedPanel.id, 'aria-expanded': 'false' });
 
   function clearConfirmedMap() {
@@ -116,21 +129,39 @@ async function screenDispatch() {
   async function loadConfirmedMap() {
     clearConfirmedMap();
     const day = date.value;
+    if (confirmedDate !== day) { confirmedDate = day; summaryReady = false; confirmedView = {}; }
     if (!day) {
+      confirmedSummary.textContent = '수거일을 선택하세요.';
       confirmedBody.replaceChildren(h('p', { class: 'muted' }, '수거일을 선택하세요.'));
       return;
     }
-    if (confirmedDate !== day) { confirmedDate = day; confirmedView = {}; }
+    const withMap = !confirmedPanel.hidden;
     const request = new AbortController();
     mapRequest = request;
-    const onscreen = () => current() && !confirmedPanel.hidden && date.value === day && mapRequest === request;
+    const latest = () => current() && date.value === day && mapRequest === request;
+    const onscreen = () => latest() && !confirmedPanel.hidden;
+    if (!summaryReady) confirmedSummary.textContent = `${day} · 확정 배차를 불러오는 중입니다.`;
     confirmedBody.replaceChildren(h('p', { role: 'status' }, '확정 배차를 불러오는 중입니다.'));
     try {
-      const batches = await api('batches?' + new URLSearchParams({ date: day, route_map: 1 }), {
+      const mode = withMap ? { route_map: 1 } : { for_send: 1 };
+      const batches = await api('batches?' + new URLSearchParams({ date: day, ...mode }), {
         signal: request.signal, timeoutMs: 10_000, _prefsOwner: owner,
       });
-      if (!onscreen()) return;
-      const routes = confirmedMapRoutes(batches);
+      if (!latest()) return;
+      const available = withMap ? confirmedMapRoutes(batches) : batches.filter((batch) => batch.status === 'ACTIVE')
+        .map((batch) => ({ name: batch.crew_name, stops: batch.stops, finalUnload: batch.final_unload }));
+      const routes = available.filter((rt) => rt.stops.length || rt.finalUnload);
+      if (crewChoiceDate !== day) {
+        crewOptions.open = !routes.length || s.plan?.date === day || s.edit?.date === day;
+        crewChoiceDate = day;
+      }
+      const n = routes.reduce((sum, route) => sum + route.stops.length, 0);
+      const teams = routes.map((rt) => `${rt.name} ${rt.stops.length ? rt.stops.length + '건' : '최종 하차'}`);
+      confirmedSummary.textContent = routes.length
+        ? `${day} · ${routes.length}팀 · 수거 ${n}건 (${teams.join(', ')})`
+        : `${day} · 확정된 배정이 없습니다.`;
+      summaryReady = true;
+      if (!withMap || !onscreen()) return;
       if (!routes.length) {
         confirmedBody.replaceChildren(h('p', { class: 'muted', role: 'status' }, '선택한 날짜에 확정된 배정이 없습니다.'));
         return;
@@ -138,6 +169,10 @@ async function screenDispatch() {
       confirmedMap = routeMap({ routes, depot: boot.settings.depot, view: confirmedView, boxClass: 'dash-map', isCurrent: onscreen });
       confirmedBody.replaceChildren(confirmedMap.element);
     } catch (error) {
+      if (latest()) {
+        summaryReady = false;
+        confirmedSummary.textContent = `${day} · 확정 배차를 확인하지 못했습니다. ${error.message}`;
+      }
       if (onscreen()) confirmedBody.replaceChildren(h('p', { class: 'err', role: 'alert' }, error.message),
         btn('지도 다시 불러오기', loadConfirmedMap, 'small'));
     }
@@ -145,6 +180,7 @@ async function screenDispatch() {
 
   const calc = wrap(async (_event, retryOsrm = false) => {
     if (!current()) return;
+    revealCrewOptions();
     if (s.plan?.adjusted && !(await confirmDlg('자동 추천 다시 계산', '현재 조정안을 새 자동 추천으로 바꿉니다. 직접 정한 순서를 유지하려면 순서 유지 재계산을 사용하세요.', { ok: '자동 추천 다시 계산' }))) return;
     if (!current()) return;
     const request = beginRequest();
@@ -164,7 +200,7 @@ async function screenDispatch() {
   date.addEventListener('change', () => {
     requestSeq++; s.date = date.value; if (s.edit) { s.edit = null; }
     draw();
-    if (!confirmedPanel.hidden) loadConfirmedMap();
+    loadConfirmedMap();
   });
   const reviewPlan = wrap(async (_event, retryOsrm = false) => {
     const p = s.plan;
@@ -211,6 +247,7 @@ async function screenDispatch() {
   // 확정 배정 변경은 검토와 저장을 나눈다. 기존 방문과 갱신본은 확정할 때까지 유지한다.
   const loadCurrent = wrap(async () => {
     if (!current()) return;
+    revealCrewOptions();
     if (s.plan?.adjusted && !(await confirmDlg('확정 배정 불러오기', '현재 조정안을 닫고 확정 배정 화면을 엽니다. 계속할까요?', { ok: '확정 배정 불러오기' }))) return;
     if (!current()) return;
     const request = beginRequest();
@@ -316,7 +353,7 @@ async function screenDispatch() {
           if (!vehicleChanged()) touched.forEach((cid) => { delete E.liveInputs[cid]; });
           saved.batches.forEach((batch) => { E.resend[batch.crew_id] = batch.batch_id; });
           toast(`변경 배정을 확정했습니다. ${saved.resend_needed.map(crewName).join(', ')} 목록을 다시 보내세요.`);
-          if (!confirmedPanel.hidden) loadConfirmedMap();
+          loadConfirmedMap();
           await loadCurrent();
         }
       } catch (error) {
@@ -551,17 +588,20 @@ async function screenDispatch() {
   };
   draw();
   const setDay = (day) => { date.value = day; date.dispatchEvent(new Event('change')); };
-  const pickCrews = (all) => { s.crews = new Set(all ? crews.map((c) => c.id) : []); crewBox.querySelectorAll('input').forEach((input) => { input.checked = all; }); requestSeq++; s.edit = null; syncCalc(); draw(); };
+  const pickCrews = (all) => { revealCrewOptions(); s.crews = new Set(all ? crews.map((c) => c.id) : []); crewBox.querySelectorAll('input').forEach((input) => { input.checked = all; }); requestSeq++; s.edit = null; syncCalc(); draw(); };
   view = h('div', { class: 'dispatch' }, h('h1', {}, '배정·노선'), progress,
     h('div', { class: 'card searchbox', role: 'group', 'aria-label': '조회조건' },
-      h('div', { class: 'cond' }, h('label', { class: 'cond-l', for: 'dp-date' }, '수거일'), h('div', { class: 'cond-v' }, date),
-        h('span', { class: 'cond-l' }, '수거팀'), h('div', { class: 'cond-v wide' }, crewBox)),
-      h('div', { class: 'dispatch-tools' }, btn('이전날', () => setDay(moveDay(date.value, -1)), 'small'), btn('오늘', () => setDay(kstDay()), 'small'), btn('다음날', () => setDay(moveDay(date.value, 1)), 'small'),
-        btn('전체 팀', () => pickCrews(true), 'small'), btn('선택 해제', () => pickCrews(false), 'small'), h('label', {}, '자동 계산 ', quality)),
-      h('div', { class: 'cond-btns' }, calcBtn, confirmedToggle,
+      h('div', { class: 'cond dispatch-date' }, h('label', { class: 'cond-l', for: 'dp-date' }, '수거일'),
+        h('div', { class: 'cond-v' }, date, btn('이전날', () => setDay(moveDay(date.value, -1)), 'small'), btn('오늘', () => setDay(kstDay()), 'small'), btn('다음날', () => setDay(moveDay(date.value, 1)), 'small'))),
+      h('section', { class: 'dispatch-confirmed-summary', 'aria-label': '확정 배차 요약' },
+        h('div', { class: 'panel-h' }, h('h2', {}, '확정 배차'), confirmedToggle), confirmedSummary, confirmedPanel),
+      crewOptions,
+      h('div', { class: 'dispatch-tools' }, btn('전체 팀', () => pickCrews(true), 'small'), btn('선택 해제', () => pickCrews(false), 'small'), h('label', {}, '자동 계산 ', quality)),
+      h('div', { class: 'cond-btns' }, calcBtn,
         ['ADMIN', 'INTAKE'].includes(boot.me.role) ? btn('현재 배정 불러오기', loadCurrent, '', { title: '확정 배정의 변경을 검토합니다.' }) : null),
       crews.length ? null : h('p', { class: 'err' }, '설정에서 수거팀을 먼저 만드세요.'), msg),
-    confirmedPanel, out);
+    out);
+  setTimeout(() => { if (current() && !mapRequest) loadConfirmedMap(); }, 0);
   return view;
 }
 

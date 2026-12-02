@@ -310,7 +310,7 @@ function editWork({body, group, draft, address, update, active, finish, confirm}
   body.replaceChildren(form); heading.focus();
 }
 
-export function guestWorkControls({list, groups, update, body, active, finish, confirm}) {
+export function guestWorkControls({list, groups, update, body, active, finish, confirm, sending = false}) {
   const current = workList(list) ? (groups.find(g => g.ticket === list.ticket) || {
     ticket:list.ticket, return_key:list.return_key, crew:list.crew, work_date:list.work_date, issue_no:list.issue_no,
     entries:[], exported:0, draft:null, revision:0, entry_until:list.entry_until,
@@ -396,10 +396,17 @@ export function guestWorkControls({list, groups, update, body, active, finish, c
       btn('카메라 다시 열기', camera, 'big'),
       h('details', {}, h('summary', {}, '카메라 없이 확인 코드 입력'), code,
         btn('확인 코드 적용', () => receive(code.value), 'big')),
-      btn('배차로 돌아가기', () => { stopCamera(); finish(); }, 'ghost big'));
+      btn(sending ? '보내기로 돌아가기' : '배차로 돌아가기', () => { stopCamera(); finish(); }, 'ghost big'));
     title.focus(); camera();
   }
   function history(group) {
+    const past = group.ticket !== current?.ticket;
+    const title = sending ? group.crew+' · '+group.work_date+' · 발급 '+group.issue_no+'번' :
+      past ? group.crew+' · '+group.work_date+' 현장 기록' : '이 배차의 현장 기록';
+    const panel = {class:'card guest-work-log','aria-label':title};
+    const heading = h(sending ? 'h2' : 'h3',{},title);
+    if (group.closed) return h('section',panel,heading,h('p',{role:'status'},
+      'PC 반영 확인 후 정리 완료'+(group.archivedCount ? ' '+group.archivedCount+'건' : '')));
     const msg = msgBox(), files = [];
     const acknowledged = new Set(group.acknowledged);
     const removable = removableWorkIds(group);
@@ -466,21 +473,22 @@ export function guestWorkControls({list, groups, update, body, active, finish, c
       files.push(btn('결과 파일 저장'+suffix,e=>deliver(false,e.currentTarget),'primary big',{disabled:earlierPending}));
       if (navigator.canShare) files.push(btn('결과 파일 공유'+suffix,e=>deliver(true,e.currentTarget),'big',{disabled:earlierPending}));
     }
-    const past = group.ticket !== current?.ticket;
-    return h('section',{class:'card guest-work-log'},h('h3',{},past ? group.crew+' · '+group.work_date+' 현장 기록' : '이 배차의 현장 기록'),
-      group.draft ? btn('입력 중인 '+({collection:'수거 결과',intake:'현장 접수',unload:'하차 기록'}[group.draft.kind])+' 이어쓰기',()=>resume(group),'primary big') : null,
-      group.entries.length ? h('p',{},'저장 '+group.entries.length+'건 · 파일에 담은 기록 '+group.exported+'건 · PC 반영 확인 '+acknowledged.size+'건') : null,
-      group.archivedCount ? h('p',{class:'small'},'이 배차에서 이미 정리한 기록 '+group.archivedCount+'건') : null,
-      group.delivery ? h('p',{class:'small',role:'status'},'전달을 마치려면 같은 결과 파일을 다시 저장하거나 공유하세요.') : null,
-      group.entries.length ? h('ul',{},...group.entries.map((entry,i) => {
+    const records = group.entries.length ? h('ul',{},...group.entries.map((entry,i) => {
         const state = i < group.exported ? (acknowledged.has(entry.id) ? ' · PC 반영 확인' : ' · PC 확인 대기') : '';
         if (entry.kind === 'collection') return h('li',{},entry.seq+'번 · '+recordedOutcome(entry, acknowledged.has(entry.id))+state);
         const isIntake = entry.kind === 'intake', label = isIntake ? '현장 접수' : '하차 기록';
         const detail = isIntake ? entry.address+' · '+entry.items.map(it=>it.name+' '+it.qty+'개').join(', ') :
           entry.site+' · '+entry.weight_kg+'kg';
-        return h('li',{},label+' · '+detail+state, i>=group.exported && !group.draft && !group.delivery ?
+        return h('li',{},label+' · '+detail+state, !sending && i>=group.exported && !group.draft && !group.delivery ?
           btn(label+' 수정',()=>start(entry.kind,null,entry,group),'ghost') : null);
-      })) : null,
+      })) : null;
+    return h('section',panel,heading,
+      sending || group.entries.length ? h('p',{},sending && group.archivedCount ? '현재 보관 중 · ' : '',
+        '저장 '+group.entries.length+'건 · 파일에 담은 기록 '+group.exported+'건 · PC 반영 확인 '+acknowledged.size+'건') : null,
+      group.archivedCount ? h('p',{class:'small'},'PC 반영 확인 후 정리한 기록 '+group.archivedCount+'건') : null,
+      group.delivery ? h('p',{class:'small',role:'status'},'전달을 마치려면 같은 결과 파일을 다시 저장하거나 공유하세요.') : null,
+      !sending && group.draft ? btn('입력 중인 '+({collection:'수거 결과',intake:'현장 접수',unload:'하차 기록'}[group.draft.kind])+' 이어쓰기',()=>resume(group),'primary big') : null,
+      !sending ? records : null,
       ...files, group.entries.length ? h('p',{class:'small'},'파일을 PC 담당자에게 전달하세요. PC의 [결과 가져오기 → 현장 업무 결과 확인]에서 반영합니다.') : null,
       group.exported > acknowledged.size && !group.delivery ? btn('PC 반영 확인 QR 읽기', () => readAck(group), 'big') : null,
       group.exported > acknowledged.size ? h('p',{class:'small'},group.archivedCount ?
@@ -502,7 +510,14 @@ export function guestWorkControls({list, groups, update, body, active, finish, c
           });
           if (active()) finish();
         } catch (e) { if (active()) say(msg,e.message,true); }
-      },'ghost big') : null, msg);
+      },'ghost big') : null,
+      sending && records ? h('details',{},h('summary',{},'저장한 기록 보기'),records) : null,
+      sending && group.draft ? h('p',{class:'small'},'작성 중인 초안은 배차와 현장 기록에서 저장하면 보낼 수 있습니다.') : null, msg);
   }
-  return {actions, stopControls, logs:groups.filter(g=>!g.closed && (g.entries.length || g.draft)).map(history)};
+  let visible = groups.filter(g=>!g.closed && (g.entries.length || g.draft));
+  if (sending && current) {
+    const past = visible.filter(g=>g.ticket !== current.ticket);
+    visible = current.entries.length ? [current, ...past] : [...past, current];
+  }
+  return {actions, stopControls, logs:visible.map(history)};
 }

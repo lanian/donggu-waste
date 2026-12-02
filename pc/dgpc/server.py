@@ -2592,30 +2592,36 @@ class Handler(BaseHTTPRequestHandler):
         protected = mode == "protected"
         positions = not protected or route_mode == "positions"
         e = _h.escape
-        modes = ('<strong aria-current="page">개인정보 보호 인쇄</strong><a href="?mode=plain">일반 인쇄</a>' if protected
+        plain_choice = ('<span><a href="?mode=plain" aria-describedby="plain-fields">일반 인쇄</a> '
+                        '<small id="plain-fields">신청인 이름·연락처·주소 포함</small></span>')
+        modes = ('<strong aria-current="page">개인정보 보호 인쇄</strong>' + plain_choice if protected
                  else '<a href="?mode=protected">개인정보 보호 인쇄</a><strong aria-current="page">일반 인쇄</strong>')
         if protected:
             modes += ('<a href="?mode=protected">방문 위치 숨기기</a>' if positions else
                       '<a href="?mode=protected&amp;route=positions">노선도에 방문 위치 표시</a>')
         try:
             with LOCK:
-                b = S.one(CON, """SELECT b.id, b.crew_id, b.work_date, c.name AS crew
+                b = S.one(CON, """SELECT b.id, b.crew_id, b.work_date, b.status, c.name AS crew, c.archived_at
                     FROM assignment_batch b JOIN crew c ON c.id=b.crew_id WHERE b.id=(
                         SELECT MIN(id) FROM assignment_batch WHERE id LIKE ? HAVING COUNT(*)=1)""", (batch_short + "%",))
                 if error := self._batch_print_access(b, WORK if mode == "team" else ALL):
                     return self.send_out(error)
                 if not b:
                     return self.send_json({"error": "없음"}, 404)
+                can_issue = (SESSIONS.get(self.session(), {}).get('role') in WORK and b['status'] == 'ACTIVE'
+                             and not b['archived_at'] and b['work_date'] >= S.today_kst() and not S.close_info(CON, b['work_date']))
                 if mode == "team":
-                    page = f'''<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>팀 목록 QR 인쇄</title>
-<link rel="stylesheet" href="/print.css"><script type="module" src="/screens/team-print.js"></script></head><body>
-<main><section class="paper-tools"><h1>팀 목록 QR 인쇄</h1><p>{e(b['crew'])} · {e(b['work_date'])}</p>
-<p>열쇠 쪽지와 팀 목록을 별도 용지로 인쇄합니다. 두 장을 함께 가진 사람은 배출 주소를 열고 현장 결과를 기록할 수 있습니다. 담당 수거원에게 직접 건네세요.</p>
+                    controls = '<p>팀 목록 QR은 마감 전인 오늘 또는 이후 날짜의 최신 배차에서 발급할 수 있습니다.</p>'
+                    if can_issue:
+                        controls = f'''<p>열쇠 쪽지와 팀 목록을 별도 용지로 인쇄합니다. 두 장을 함께 가진 사람은 배출 주소를 열고 현장 결과를 기록할 수 있습니다. 담당 수거원에게 직접 건네세요.</p>
 <button id="issue" data-batch="{e(b['id'])}">팀 목록 QR 발급</button> <button id="print" disabled>인쇄</button>
-<p role="status" id="paper-status"></p><a href="?mode=protected">건별 보호 배차표</a> · <a href="?mode=plain">일반 배차표</a></section>
+<p role="status" id="paper-status"></p><script type="module" src="/screens/team-print.js"></script>'''
+                    page = f'''<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>팀 목록 QR 인쇄</title>
+<link rel="stylesheet" href="/print.css"></head><body>
+<main><section class="paper-tools"><h1>팀 목록 QR 인쇄</h1><p>{e(b['crew'])} · {e(b['work_date'])}</p>
+{controls}<a href="?mode=protected">개인정보 보호 배차표</a> · {plain_choice}</section>
 <div id="team-sheets"></div></main></body></html>'''
                     return self.send_bytes(page.encode(), "text/html; charset=utf-8")
-                can_issue = SESSIONS.get(self.session(), {}).get('role') in WORK
                 if can_issue:
                     modes += '<a href="?mode=team">팀 목록 QR 인쇄</a>'
                 options = f'<nav class="print-options" aria-label="배차표 인쇄 방식">{modes}</nav>'
@@ -2666,6 +2672,15 @@ class Handler(BaseHTTPRequestHandler):
                              caption=f"{d['work_date']} · {d['crew']} · 갱신본 {d['assign_ver']}")
         trip_summary = f'<p class="print-route-note">전체 배차 기준 · {e(history_note)}</p>' if history_note else ''
         rows_html = []
+        device_qr = d.get('device_qr', False)
+        if protected:
+            visit_columns = ['행정동', '품목']
+            if device_qr:
+                visit_columns.append('건별 수신 QR')
+        else:
+            visit_columns = ['신청인', '행정동', '배출 위치', '품목', '이번 방문 수수료 (감면 전)']
+        columns = ''.join(f'<th>{title}</th>' for title in visit_columns)
+        unload_colspan = len(visit_columns) + 2  # 연락·수거 확인 칸까지 합친다.
         for s in d["stops"]:
             done_note = {"DONE": "수거 완료", "PARTIAL": "일부 수거 (남은 품목)", "NOT_COLLECTED": "미수거 (재방문)", "ON_HOLD": "보류"}.get(s.get("status"), "")
             item_texts = []
@@ -2681,12 +2696,13 @@ class Handler(BaseHTTPRequestHandler):
                 if item["line_kind"] == "FIELD":
                     text += " · 현장 추가"
                 item_texts.append(e(text))
-                if item["price_status"] == "CONFIRMED":
-                    subtotal += item["unit_price"] * qty
-                else:
-                    pending += 1
+                if not protected:
+                    if item["price_status"] == "CONFIRMED":
+                        subtotal += item["unit_price"] * qty
+                    else:
+                        pending += 1
             items = (f"<b>{e(done_note)}</b><br>" if done_note else "") + "<br>".join(item_texts)
-            tg = routing.tags_of(s["items"])
+            tg = s['handling_tags'] if 'handling_tags' in s else routing.tags_of(s["items"])
             if tg:
                 items += f'<br><small class="tags">취급: {e(" · ".join(routing.TAG_LABEL[t] for t in tg))}</small>'
             appt = f'{s["appt"][0] or ""}~{s["appt"][1] or ""}' if s.get("appt") else ""
@@ -2694,13 +2710,14 @@ class Handler(BaseHTTPRequestHandler):
             checks = '<td class="chk"></td><td class="chk"></td></tr>'
             dong = f'<td>{e(s.get("dong") or "")}</td>'
             if protected:
-                frames = s["qr_frames"]
+                frames = s.get("qr_frames", [])
                 qrs = []
                 for i, frame in enumerate(frames, 1):
                     image, _ = qr_png_data_uri(frame, "M")
                     part = f'<span>{i}/{len(frames)}</span>' if len(frames) > 1 else ''
                     qrs.append(f'<div class="visit-qr-part"><img class="visit-qr" src="{image}" alt="{s["seq"]}번 수거 건 QR {i}/{len(frames)}">{part}</div>')
-                rows_html.append(f'{lead}{dong}<td>{items}</td><td class="visit-qr-cell">{"".join(qrs)}</td>{checks}')
+                qr_cell = f'<td class="visit-qr-cell">{"".join(qrs)}</td>' if device_qr else ''
+                rows_html.append(f'{lead}{dong}<td>{items}</td>{qr_cell}{checks}')
             else:
                 amount = f"{subtotal:,}원" if item_texts else "—"
                 if pending:
@@ -2714,7 +2731,7 @@ class Handler(BaseHTTPRequestHandler):
             if s.get("unload_after"):
                 u = s["unload_after"]
                 action = "최종 하차 후 차고지 복귀" if u.get("final") is True else "하차"
-                rows_html.append(f'<tr class="u"><td class="n">⇩</td><td>{e(u["eta"])}</td><td colspan="{5 if protected else 7}">{e(u["label"])} {action} · 약 {u["volume_m3"]}m³ · {u["minutes"]}분</td></tr>')
+                rows_html.append(f'<tr class="u"><td class="n">⇩</td><td>{e(u["eta"])}</td><td colspan="{unload_colspan}">{e(u["label"])} {action} · 약 {u["volume_m3"]}m³ · {u["minutes"]}분</td></tr>')
         if detached:
             body = f'{e(detached["label"])} 최종 하차 후 차고지 복귀 · 약 {detached["volume_m3"]}m³ · {detached["minutes"]}분'
             frames = d.get('unload_qr_frames') or []
@@ -2722,15 +2739,18 @@ class Handler(BaseHTTPRequestHandler):
                 image, _ = qr_png_data_uri(frame, 'M')
                 part = f'<span>{i}/{len(frames)}</span>' if len(frames) > 1 else ''
                 body += f'<div class="visit-qr-part"><img class="visit-qr" src="{image}" alt="최종 하차 QR {i}/{len(frames)}">{part}</div>'
-            rows_html.append(f'<tr class="u"><td class="n">⇩</td><td>{e(detached["eta"])}</td><td colspan="{5 if protected else 7}">{body}</td></tr>')
+            rows_html.append(f'<tr class="u"><td class="n">⇩</td><td>{e(detached["eta"])}</td><td colspan="{unload_colspan}">{body}</td></tr>')
         if protected:
-            columns = '<th>행정동</th><th>품목</th><th>건별 수신 QR</th>'
-            note = ('등록된 휴대폰의 [오늘 목록 받기]에서 최종 하차 QR을 읽으세요. QR이 여러 장이면 모두 읽으세요.' if detached else
-                    '상세정보는 등록된 휴대폰에서 확인합니다. [오늘 목록 받기]에서 해당 행의 QR을 읽으세요. QR이 여러 개면 모두 읽어야 한 건을 가져옵니다.')
+            if device_qr:
+                note = ('등록된 휴대폰의 [오늘 목록 받기]에서 최종 하차 QR을 읽으세요. QR이 여러 장이면 모두 읽으세요.' if detached else
+                        '상세정보는 등록된 휴대폰에서 확인합니다. [오늘 목록 받기]에서 해당 행의 QR을 읽으세요. QR이 여러 개면 모두 읽어야 한 건을 가져옵니다.')
+            else:
+                note = '방문번호로 수거 순서와 품목·수량을 확인하세요.'
+                if can_issue:
+                    note += ' 휴대폰에서 상세 주소를 확인하려면 팀 목록 QR을 첨부하세요.'
             if positions:
                 note += ' 노선도에는 수거 위치가 표시되므로 출력물을 업무용으로만 사용하세요.'
         else:
-            columns = '<th>신청인</th><th>행정동</th><th>배출 위치</th><th>품목</th><th>이번 방문 수수료 (감면 전)</th>'
             note = '개인정보(이름·연락처·주소)가 들어 있습니다. 휴대폰 고장 대비 예비본으로만 쓰고, 업무가 끝나면 파쇄하세요. 결과는 휴대폰 앱에 기록합니다.'
         attachment = ''
         field_fees = ''
@@ -2748,7 +2768,7 @@ class Handler(BaseHTTPRequestHandler):
 <table aria-labelledby="field-fees-title"><thead><tr><th>방문번호</th><th>추가 품목</th><th>규격</th><th>수량</th>
 <th>단가(원)</th><th>금액(원)</th><th>방문별 합계(원)</th></tr></thead>
 <tbody>{blank_row * 4}</tbody></table></section>'''
-        if can_issue and d['work_date'] >= S.today_kst():
+        if can_issue:
             attachment = f'''<section class="paper-tools"><button id="issue" data-batch="{e(b['id'])}"
 data-stamp="{e(stamp)}">이 배차표에 팀 목록 QR 첨부</button>
 <span>담당 수거원에게 줄 열쇠 쪽지와 팀 목록이 별도 쪽으로 인쇄됩니다.</span><p id="paper-status" role="status"></p></section>

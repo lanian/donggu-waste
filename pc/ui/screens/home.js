@@ -199,7 +199,7 @@ async function screenHome() {
   const nodeCls = (st) => (st === 'DONE' ? 'ok' : ['PARTIAL', 'NOT_COLLECTED', 'ON_HOLD'].includes(st) ? 'warn' : st === 'CANCELLED' ? 'neutral' : st === 'IN_PROGRESS' ? 'info' : '');
   const dongCard = (sum.dongs || []).length ? h('div', { class: 'card today-dongs' }, h('div', { class: 'panel-h' }, h('h2', {}, '동별 현황'), sum.capacity && sum.capacity.limit ? h('span', { class: 'muted small' }, `전체 ${sum.capacity.booked}/${sum.capacity.limit}건`) : null),
     h('div', { class: 'tablewrap' }, sortable(h('table', { class: 'dongtbl' }, h('thead', {}, h('tr', {}, ...['동', '담당 팀', '예정', '완료', '미처리', '한도 대비'].map((t) => h('th', { scope: 'col' }, t)))),
-      h('tbody', {}, ...sum.dongs.map((x) => h('tr', {}, h('td', { 'data-sort': x.dong || '' }, x.dong ? h('a', { href: '#/requests', onclick: () => { screenRequests.f = { ...(screenRequests.f || {}), size: 50, dong: x.dong, status: '', date_from: s.date, date_to: s.date, date_field: 'planned', page: 1, quick: 'ALL' }; } }, x.dong) : h('span', { class: 'muted' }, '(동 미지정)'),
+      h('tbody', {}, ...sum.dongs.map((x) => h('tr', {}, h('td', { 'data-sort': x.dong || '' }, x.dong ? h('a', { href: '#/requests?' + new URLSearchParams({ date: day, dong: x.dong }) }, x.dong) : h('span', { class: 'muted' }, '(동 미지정)'),
         x.working ? null : chip('수거일 아님', 'neutral')),
         h('td', {}, x.crew || '-'), h('td', { class: 'num' }, x.total), h('td', { class: 'num' }, x.done), h('td', { class: 'num' }, x.open),
         h('td', {}, x.limit ? chip(`${x.total}/${x.limit}건`, x.total > x.limit ? 'bad' : x.total === x.limit ? 'warn' : 'ok') : '-', x.limit_m3 ? chip(`${x.m3}/${x.limit_m3}m³`, x.m3 > x.limit_m3 ? 'bad' : '') : null))))), { key: 'home-dongs', cols: ['text', 'text', 'num', 'num', 'num', null] }))) : null;
@@ -224,7 +224,7 @@ async function screenHome() {
     h('div', { class: 'row dash-controls' }, btn('빠른 수수료 계산', () => go('#/calculator'), 'primary'), h('label', { class: 'f inline dash-date-control' }, h('span', {}, '기준일'), date), dayOff, sum.closed ? chip('마감됨', 'ok') : chip('마감 전'))),
     workflowCard(sum, batches, unassigned, pd, s.date),
     h('div', { class: 'kpis dash-kpis' },
-      kpi('수거 예정', active, (bs.CANCELLED ? `취소 ${bs.CANCELLED}건 제외` : '선택일 기준'), '', '#/requests', '건'),
+      kpi('수거 예정', active, (bs.CANCELLED ? `취소 ${bs.CANCELLED}건 제외` : '선택일 기준'), '', '#/requests?date=' + day, '건'),
       kpi('수거 완료', done, h('span', { class: 'today-completion' }, h('span', {}, `${pct}% 완료`), h('span', { class: 'bar', role: 'progressbar', 'aria-label': '수거 완료율', 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': pct }, h('i', { style: `width:${pct}%` }))), 'ok', null, '건'),
       kpi('진행·대기', open, bs.IN_PROGRESS ? `처리 중 ${bs.IN_PROGRESS}` : ' ', '', null, '건'),
       kpi('재방문·보류', revisit, bs.NOT_COLLECTED ? `미수거 ${bs.NOT_COLLECTED}` : ' ', revisit ? 'warn' : '', null, '건'),

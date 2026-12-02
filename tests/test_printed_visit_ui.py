@@ -120,9 +120,21 @@ def main(exe=None):
             sheet.route('**/*', local_print_request)
             sheet.goto(address)
             expect(sheet.get_by_text('개인정보 보호 인쇄', exact=True)).to_be_visible()
-            expect(sheet.locator('#print')).to_have_count(0)
-            assert requests[0]['name'] not in sheet.content()
-            expect(sheet.get_by_role('link', name='일반 인쇄', exact=True)).to_be_visible()
+            expect(sheet.get_by_role('button', name='인쇄', exact=True)).to_be_enabled()
+            expect(sheet.locator('.print-route-order li')).to_have_text(['1', '2'])
+            expect(sheet.locator('table.dispatch-stops')).to_contain_text(fee['name'])
+            expect(sheet.get_by_role('columnheader', name='건별 수신 QR')).to_have_count(0)
+            expect(sheet.locator('table.dispatch-stops svg, table.dispatch-stops img, #team-sheets svg')).to_have_count(0)
+            expect(sheet.get_by_role('button', name='이 배차표에 팀 목록 QR 첨부')).to_be_enabled()
+            for secret in [requests[0]['name'], requests[0]['address'], '01000006261', '010-0000-6261',
+                           '가상 비공개 메모', '가상 현장 위치 메모', unlisted['name'], unlisted['spec']]:
+                assert secret not in sheet.content()
+            sheet.get_by_role('link', name='노선도에 방문 위치 표시', exact=True).click()
+            expect(sheet.locator('.print-route-stop')).to_have_text(['1', '2'])
+            sheet.get_by_role('link', name='방문 위치 숨기기', exact=True).click()
+            plain_option = sheet.get_by_role('link', name='일반 인쇄', exact=True)
+            expect(plain_option).to_be_visible()
+            expect(plain_option).to_have_accessible_description('신청인 이름·연락처·주소 포함')
 
             registration = api(pc, pc_url, 'registration-qr')['image']
             code = app.evaluate("""async (src) => {
