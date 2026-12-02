@@ -54,7 +54,8 @@ def main():
             expect(table.get_by_text("수신 미확인", exact=True)).to_be_visible()
             page.get_by_role("button", name="마감 기록", exact=True).click()
             dialog = page.get_by_role("dialog", name="마감 기록")
-            expect(dialog.get_by_text("미회수 1건", exact=False)).to_be_visible()
+            expect(dialog.get_by_text(f"{DAY} 마감을 기록합니다.", exact=False)).to_contain_text("결과 미회수 1건")
+            expect(dialog.get_by_role("listitem").filter(has_text="가상 현장 회수팀 · 갱신본 1 · 미회수 1건")).to_be_visible()
             expect(dialog.get_by_role("button", name="그래도 마감 기록")).to_be_enabled()
             dialog.get_by_role("button", name="취소", exact=True).click()
 
