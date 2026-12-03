@@ -1,4 +1,4 @@
-import { btn, h, handoff, msgBox, photoJpeg, say, startCamera, stepFlush, stopCamera, toast } from '../core.js';
+import { TEXT_SIZES, btn, currentTextSize, h, handoff, msgBox, photoJpeg, say, setTextSize, startCamera, stepFlush, stopCamera, toast } from '../core.js';
 import { markAcknowledged, removableWorkIds, removeAcknowledged, verifyWorkAck } from '../guest-ack.js';
 import { collectEntry, collectionNeedsReason, createWorkFile, intakeEntry, outcome, unloadEntry, workFileRanges } from '../guest-work.js';
 
@@ -102,7 +102,7 @@ function editWork({body, group, draft, address, update, active, finish, confirm}
     }
     return {
       controls:h('div',{class:'pickup-quantity-controls'},less,quantityLabel,more),
-      actions:h('div',{class:'pickup-row-actions'},all,none), remaining, refresh,
+      status:h('div',{class:'pickup-row-status'},h('div',{class:'pickup-row-actions'},all,none),remaining), refresh,
     };
   }
   function itemList(rows, addition) {
@@ -183,7 +183,7 @@ function editWork({body, group, draft, address, update, active, finish, confirm}
       });
       quantities.push(quantity);
       return h('fieldset', {class:'pickup-added-item'}, legend, name, choices,
-        h('div',{class:'pickup-pair'},qty,quantity.controls), quantity.actions, quantity.remaining, remove);
+        h('div',{class:'pickup-pair'},qty,quantity.controls), quantity.status, remove);
     }
     function paint() {
       quantities.length = 0;
@@ -208,7 +208,7 @@ function editWork({body, group, draft, address, update, active, finish, confirm}
         name:'수거 수량', ariaLabel:name+' 수거 수량', id:'pickup-remaining-'+i, getUnit:() => it.unit,
       });
       lines.append(h('fieldset', {class:'pickup-item'}, h('legend', {}, name, h('span',{class:'pickup-batch'},'배차 '+qtyText(it.qty,it.unit))),
-        h('div',{class:'pickup-pair'},confirmed,quantity.controls), quantity.actions, quantity.remaining));
+        h('div',{class:'pickup-pair'},confirmed,quantity.controls), quantity.status));
       return quantity;
     });
     const additions = itemList(values.additions,true);
@@ -281,8 +281,8 @@ function editWork({body, group, draft, address, update, active, finish, confirm}
     content.append(shortcuts, h('section',{class:'pickup-section'}, h('h3',{},'수거 품목'),
       h('div', {class:'pickup-bulk'}, btn('모두 수거', () => collectAll(true)),
         btn('모두 미수거', () => collectAll(false))),
-      h('label',{class:'pickup-label-check'},check,caption),labelHint,
-      lines, additions.element),
+      lines, additions.element,
+      h('label',{class:'pickup-label-check'},check,caption),labelHint),
       h('section',{class:'pickup-section pickup-reason'},reasonLabel,reasons,reasonNotice,reasonError));
     values.photos ??= [];
     const photos = h('fieldset', {class:'pickup-photos'}, h('legend', {}, '현장 사진'),
@@ -401,9 +401,12 @@ function editWork({body, group, draft, address, update, active, finish, confirm}
     finally { closing=false; submit.disabled=false; }
   });
   if (kind === 'collection') {
+    const size = h('select', {id:'pickup-screen-size', onchange:event => setTextSize(event.currentTarget.value)},
+      ...TEXT_SIZES.map(([value, label]) => h('option', {value}, label)));
+    size.value = currentTextSize();
     const head = h('header',{class:'pickup-head'},h('div',{},heading,address ? h('p',{},address) : null,
-      group.entry_until ? h('p',{},'실제 수거일 '+group.work_date) : null),
-      h('span',{class:'pickup-crew'},group.crew));
+      h('span',{class:'pickup-crew'},group.crew), group.entry_until ? h('p',{},'실제 수거일 '+group.work_date) : null),
+      h('div',{class:'pickup-size'},h('label',{for:size.id},'화면 크기'),size));
     form.append(head, content, message, h('div',{class:'pickup-secondary'},back,discard),
       h('div',{class:'footbar pickup-footer'},summary,submit));
   } else form.append(heading, content, message, submit, back, discard);

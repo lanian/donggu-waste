@@ -11,7 +11,7 @@ import { pendingGuestRecords } from './guest-list.js';
 import { BUILTIN_FEES } from '../fees-data.js';
 import { deriveStop } from '../fees.js';
 import { won } from '../fees.js';
-import { LOCK_CHOICES, TEXT_SIZES, addrRoute, ago, allStops, applyTextSize, ask, autoLockStatus, btn, commit, errMsg, go, h, isDark, isSolo, needBackup, prefs, render, setAutoLockEnabled, setLockMs, setMapEnabled, setPrefs, setSt, sheet, smsTemplates, st, stopCamera, tabBar, toast, outbox, say, msgBox, ui, unsent, workerName } from '../core.js';
+import { LOCK_CHOICES, TEXT_SIZES, addrRoute, ago, allStops, ask, autoLockStatus, btn, commit, currentTextSize, errMsg, go, h, isDark, isSolo, needBackup, prefs, render, setAutoLockEnabled, setLockMs, setMapEnabled, setPrefs, setSt, setTextSize, sheet, smsTemplates, st, stopCamera, tabBar, toast, outbox, say, msgBox, ui, unsent, workerName } from '../core.js';
 import { CHECKS, installCard, runningAsApp } from '../widgets.js';
 import { APP_VERSION } from '../app.js';
 
@@ -104,7 +104,7 @@ async function screenSettings() {
       h('p', { class: 'small' }, (prefs.theme || 'auto') === 'auto' ? `자동: 휴대폰 설정을 따릅니다 (지금 ${isDark() ? '어둡게' : '밝게'}). 첫 화면 위 ☀/🌙로 바로 바꿀 수 있습니다.` : '첫 화면 위 ☀/🌙로도 바꿀 수 있습니다.'),
       label('글자 크기'),
       h('div', { class: 'seg size-seg', role: 'group', 'aria-label': '글자 크기' }, ...TEXT_SIZES.map(([k, t, px]) =>
-        btn(t, async () => { st.textSize = k; applyTextSize(); await commit(); render(); }, 'opt seg-opt' + ((st.textSize || '') === k ? ' on' : ''), { 'data-px': px }))),
+        btn(t, async () => { await setTextSize(k); render(); }, 'opt seg-opt' + (currentTextSize() === k ? ' on' : ''), { 'data-px': px }))),
       label('야외 고대비'),
       h('p', { class: 'small' }, '햇빛 아래에서 잘 보이게 글자·테두리를 진하게 합니다. 휴대폰의 "대비 높이기" 설정을 켜도 적용됩니다.'),
       seg('야외 고대비', [[false, '끔'], [true, '켬']], !!prefs.hc, async (v) => { await setPrefs({ hc: v }); render(); })));

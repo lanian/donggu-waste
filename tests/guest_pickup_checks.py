@@ -19,7 +19,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from playwright.sync_api import expect, sync_playwright
 
 import test_review_ui
-from test_review_ui import mobile_server
+from test_review_ui import mobile_server, unlock
 from test_workflow_mobile import open_mobile, route, seed
 
 ICONS = Path(__file__).resolve().parent.parent / 'web' / 'icons'
@@ -165,8 +165,9 @@ def check_reasons(form):
     return value
 
 
-def check_fit(page, form, rows):
-    for width, height in VIEWPORTS:
+def check_fit(page, form, rows, *, viewports=VIEWPORTS, min_touch=24):
+    previous = page.viewport_size
+    for width, height in viewports:
         page.set_viewport_size({'width': width, 'height': height})
         assert page.evaluate('() => document.documentElement.scrollWidth <= innerWidth'), f'{width}px 가로 넘침'
         outside = form.evaluate("""form => [...form.querySelectorAll('button, input, textarea, select')].filter(el => {
@@ -177,9 +178,39 @@ def check_fit(page, form, rows):
         for row in rows:
             for name in ROW_CONTROLS:
                 box = control(row, name).bounding_box()
-                assert box and box['width'] >= 24 and box['height'] >= 24, f'{width}px [{name}] 누를 자리 {box}'
+                assert box and min(box['width'], box['height']) >= min_touch, f'{width}px [{name}] 누를 자리 {box}'
         expect(form.get_by_role('button', name='수거 결과 저장')).to_be_in_viewport(ratio=1)
-    page.set_viewport_size({'width': 390, 'height': 844})
+    page.set_viewport_size(previous)
+
+
+def check_four_digit_fit(field):
+    available, needed, scroll_width = field.evaluate("""field => {
+        const css = getComputedStyle(field), canvas = document.createElement('canvas').getContext('2d');
+        canvas.font = [css.fontStyle, css.fontWeight, css.fontSize, css.fontFamily].join(' ');
+        const spacing = parseFloat(css.letterSpacing) || 0;
+        const inset = [css.paddingLeft, css.paddingRight, css.borderLeftWidth, css.borderRightWidth]
+            .reduce((sum, value) => sum + parseFloat(value), 0);
+        return [field.getBoundingClientRect().width - inset,
+                canvas.measureText(field.value).width + Math.max(0, spacing) * field.value.length,
+                field.scrollWidth - field.clientWidth];
+    }""")
+    assert available + 0.5 >= needed and scroll_width <= 1, f'320px 아주 크게 [{field.input_value()}] 표시 너비 {available:.1f}px / 필요 {needed:.1f}px, 스크롤 {scroll_width}px'
+
+
+def check_size_steps(size, row):
+    previous = None
+    for key in ('s', '', 'l', 'xl'):
+        size.select_option(value=key)
+        metrics = row.evaluate("""row => {
+            const controls = row.querySelector('.pickup-quantity-controls');
+            return [parseFloat(getComputedStyle(controls.querySelector('input')).fontSize),
+                    controls.querySelector('button').getBoundingClientRect().width,
+                    parseFloat(getComputedStyle(row.querySelector('.pickup-pair')).columnGap)];
+        }""")
+        assert metrics[1] >= 48, f'수량 조절 버튼 폭 {metrics[1]}px'
+        if previous:
+            assert all(new > old for new, old in zip(metrics, previous)), f'크기 단계 {key!r}: {previous} → {metrics}'
+        previous = metrics
 
 
 def check_tab_order(page, form, name):
@@ -200,7 +231,7 @@ def check_tab_order(page, form, name):
 def check_pickup_items(browser, url, tmp):
     ctx, page = open_mobile(browser, url)
     try:
-        dates = seed(page, {}, registered=False)
+        dates = seed(page, {'textSize': 'l'}, registered=False)
         key = AESGCM.generate_key(bit_length=256)
         work = work_list(dates['today'], key, 'pickup-items-ticket', 81)
         page.evaluate("async list => (await import('./store.js')).putSecure('guestList', list)", work)
@@ -209,6 +240,7 @@ def check_pickup_items(browser, url, tmp):
         page.get_by_role('button', name='1번 수거 결과 기록').click()
         form = page.locator('.guest-work-form')
         expect(form.get_by_role('heading', name='1번 수거 결과')).to_be_focused()
+        size = form.locator('header').get_by_role('combobox', name='화면 크기', exact=True)
         chair, desk, added = item_row(form, CHAIR), item_row(form, DESK), form.locator('fieldset.pickup-added-item')
         total = form.get_by_role('status', name='현장 수거 수량')
 
@@ -220,6 +252,13 @@ def check_pickup_items(browser, url, tmp):
 
         # 위쪽 [현장 품목 추가]는 한 번에 행을 만들고 품목명으로 초점을 옮긴다.
         expect(added.get_by_label('품목명', exact=True)).to_be_focused()
+        expect(size).to_be_visible(timeout=1500)
+        assert size.evaluate('select => Array.from(select.options, option => option.value)') == ['s', '', 'l', 'xl']
+        expect(size).to_have_value('l')
+        check_size_steps(size, chair)
+        size.select_option('')
+        expect(size).to_have_value('')
+        expect(added.get_by_label('품목명', exact=True)).to_have_value('')
         added.get_by_label('품목명', exact=True).fill(ADDED)
         added.get_by_label('품목 수량', exact=True).fill('2')
         extra = added.get_by_label(ADDED_QTY)
@@ -319,15 +358,61 @@ def check_pickup_items(browser, url, tmp):
         expect(form.get_by_role('button', name='수거 전 사진 교체', exact=True)).to_be_focused()
 
         check_fit(page, form, (chair, desk, added))
-        label_check(form, 5).check()
-        assert counted(page) == {'submits': 0, 'pickers': 0}, '행·사유·바로가기 조작은 제출도 촬영도 하지 않는다'
-        assert not (stored(page, work['ticket']) or {}).get('entries'), '저장 단추를 누르기 전에는 기록이 없다'
+        confirmed = form.get_by_label(CHAIR + ' 현장 확인 수량', exact=True)
+        added_qty = added.get_by_label('품목 수량', exact=True)
+        quantities = ((confirmed, '9999', '3'), (amount(form, CHAIR), '8888', '3'),
+                      (added_qty, '9999', '2'), (extra, '8888', '1'))
+        for field, large, _ in quantities:
+            field.fill(large)
+        checked_count = 8888 + 1 + 8888
+        label_check(form, checked_count).check()
+        page.evaluate("async () => (await import('./core.js')).settleWrites()")
+        draft = stored(page, work['ticket'])['draft']
 
-        # 배차로 돌아갔다 와도 수량·추가 품목·사유·사진·배출표 확인이 초안에 남는다.
+        # 입력을 마치기 전에 화면 크기를 바꿔도 같은 초안과 사진을 계속 사용한다.
+        size.select_option('xl')
+        expect(size).to_have_value('xl')
+        expect(page.locator('html')).to_have_class(re.compile(r'\bfs-xl\b'))
+        expect(added.get_by_label('품목명', exact=True)).to_have_value(ADDED)
+        expect(form.get_by_label('변동·미수거 사유', exact=True)).to_have_value(reason)
+        expect(form.get_by_role('img', name=re.compile('^수거 [전후] 사진$'))).to_have_count(2)
+        expect(label_check(form, checked_count)).to_be_checked()
+        page.evaluate("async () => (await import('./core.js')).settleWrites()")
+        assert stored(page, work['ticket'])['draft'] == draft
+        assert page.evaluate("async () => (await (await import('./store.js')).getSecure('state')).textSize") == 'xl'
+
+        width, height = VIEWPORTS[0]
+        page.set_viewport_size({'width': width, 'height': height})
+        check_fit(page, form, (chair, desk, added), viewports=VIEWPORTS[:1], min_touch=44)
+        select_box = size.bounding_box()
+        assert select_box and min(select_box['width'], select_box['height']) >= 44, select_box
+        for field, large, _ in quantities:
+            expect(field).to_have_value(large)
+            check_four_digit_fit(field)
+        page.set_viewport_size({'width': 390, 'height': 844})
+        assert counted(page) == {'submits': 0, 'pickers': 0}, '행·사유·화면 크기·바로가기는 제출도 촬영도 하지 않는다'
+        assert not stored(page, work['ticket'])['entries'], '저장 단추를 누르기 전에는 기록이 없다'
+
+        # 앱을 다시 연 뒤 설정과 선택이 일치하고, 암호화 저장된 초안을 다시 편집할 수 있다.
         form.get_by_role('button', name='배차로 돌아가기').click()
         itinerary = page.get_by_role('list', name='방문 순서')
         expect(itinerary.get_by_text('작성 중', exact=True)).to_be_visible()
+        page.reload()
+        unlock(page)
+        watch(page)
+        route(page, '#/settings')
+        sizes = page.get_by_role('group', name='글자 크기', exact=True)
+        expect(sizes.get_by_role('button', name='아주 크게', exact=True)).to_have_attribute('aria-pressed', 'true')
+        route(page, '#/guest-list')
         itinerary.get_by_role('button', name='1번 수거 결과 이어쓰기').click()
+        expect(size).to_have_value('xl')
+        expect(label_check(form, checked_count)).to_be_checked()
+        assert stored(page, work['ticket'])['draft'] == draft
+        for field, large, original in quantities:
+            expect(field).to_have_value(large)
+            field.fill(original)
+        size.select_option('')
+        label_check(form, 5).check()
         for field, value in ((amount(form, CHAIR), '3'), (amount(form, DESK), '1'), (extra, '1'),
                              (form.get_by_label(DESK + ' 현장 확인 수량', exact=True), '2'),
                              (added.get_by_label('품목명', exact=True), ADDED),
@@ -340,7 +425,7 @@ def check_pickup_items(browser, url, tmp):
         save(page, form)
         expect(itinerary.get_by_text('부분 수거 · 사진 2장', exact=True)).to_be_visible()
         first = stored(page, work['ticket'])['entries']
-        assert len(first) == 1
+        assert len(first) == 1 and first[0]['id'] == draft['id']
         saved = first[0]
         photos = saved.pop('photos')
         assert sorted(photo['phase'] for photo in photos) == ['AFTER', 'BEFORE'] and all(photo['jpeg'] for photo in photos)
@@ -407,7 +492,7 @@ def check_pickup_items(browser, url, tmp):
         assert [(entry['qty'], entry['confirmed'], entry['labels_checked'], entry['reason']) for entry in late['entries']] == [
             ([3, 2], [3, 2], True, '')], late['entries']
         assert counted(page)['pickers'] == 0, '사진 선택 창은 첨부·교체 단추로만 연다'
-        print('배차 QR 수거 결과의 품목별 전량·미수거·수량 조절, 추가 품목, 사유 추천, 사진 바로가기, 초안·결과 파일 보존 통과')
+        print('배차 QR 수거 결과의 품목별 조작, 화면 크기 4단계, 추가 품목·사유·사진·배출표 확인과 초안·결과 파일 보존 통과')
     finally:
         ctx.close()
 

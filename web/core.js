@@ -752,10 +752,19 @@ function nextSeq(date, exceptId) {
 // ------------------------------------------------------------ 단독 모드 백업·복원
 // 글자 크기: 뿌리 글자 크기(--fs) 하나로 모든 글자가 함께 바뀐다(style.css). 아주 크게는 배치도 넓힌다(text-big).
 const TEXT_SIZES = [['s', '작게', 14], ['', '보통', 15], ['l', '크게', 17], ['xl', '아주 크게', 19]];
+function currentTextSize() {
+  return TEXT_SIZES.some(([size]) => size === st?.textSize) ? st.textSize : '';
+}
 function applyTextSize() {
-  const r = document.documentElement, k = st && TEXT_SIZES.some(([x]) => x === st.textSize) ? st.textSize : '';
+  const r = document.documentElement, k = currentTextSize();
   for (const [x] of TEXT_SIZES) if (x) r.classList.toggle('fs-' + x, x === k);
   r.classList.toggle('text-big', k === 'xl');
+}
+function setTextSize(size) {
+  if (!st || !TEXT_SIZES.some(([key]) => key === size)) return false;
+  st.textSize = size;
+  applyTextSize();
+  return commit();
 }
 
 // ------------------------------------------------------------ 앱 설치 상태 (PWA)
@@ -817,7 +826,7 @@ export {
   $app, BACKUP_WARN_MS, COLLECT_TTL_MS, END_OF_DAY_H, ERR, HANDOFF_MS, HIDDEN_LOCK_MS, LOCK_CHOICES,
   LOW_SPACE_MB, TEXT_SIZES, WIN_ID, addCrewEvent, addEvent, addrRoute, afterUnlock, ago,
   allStops, appLogo, applyPrefs, applyTextSize, ask, autoLockStatus, backBtn, backName, backTo, btn, camInput, camInputs,
-  camera, cancelAsked, changeReqs, clearLiveMap, clearPhotoUrls, commit, commitListReceipt, dial, digits,
+  camera, cancelAsked, changeReqs, clearLiveMap, clearPhotoUrls, commit, commitListReceipt, currentTextSize, dial, digits,
   dongOf, emptyState, errMsg, feeMemo, feeTable, fieldEditable, findStop, flowSteps,
   flushPhotos, flushPhotosNow, flushSteps, fmtPhone, footBar, go, h, handoff,
   handoffUntil, hiddenAt, isDark, isIOS, isQuota, isSolo, lastActive, launchApp,
@@ -826,7 +835,7 @@ export {
   photoFlushing, photoUrls, prefs, reduceMotion, registeredNow, reloadWanted, reloadWhenSafe, render,
   quantityInput, quantityValue,
   routeStopId, saveBanner, saveFailed, savePhoto, saving, say, sessionChan, setLiveMap, setLockMs, setMapEnabled,
-  setAutoLockEnabled, setPrefs, setRegisteredNow, setRender, setSt, settleWrites, sheet, smsTemplates, st,
+  setAutoLockEnabled, setPrefs, setRegisteredNow, setRender, setSt, setTextSize, settleWrites, sheet, smsTemplates, st,
   startCamera, stepFlush, stepper, stopCamera, storageLeft, tabBar, themeToggle, toast, toastMs,
   todayKST, ui, unsent, wakeLock, wakeRoute, wantWake, withOverrides, withWorker, workerName,
   writesPending,
