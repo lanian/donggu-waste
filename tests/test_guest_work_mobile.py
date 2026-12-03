@@ -9,6 +9,7 @@ from pathlib import Path
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from playwright.sync_api import expect, sync_playwright
 
+from guest_pickup_checks import check_pickup_items
 from test_review_ui import PIN, mobile_server
 from test_workflow_mobile import open_mobile, route, seed
 
@@ -128,6 +129,7 @@ def main():
     with mobile_server() as url, sync_playwright() as pw, tempfile.TemporaryDirectory() as tmp:
         browser = pw.chromium.launch(executable_path=os.getenv('CHROME') or pw.chromium.executable_path)
         guest_views(browser, url)
+        check_pickup_items(browser, url, Path(tmp))
         ctx, page = open_mobile(browser, url)
         try:
             seed(page, {}, registered=False)

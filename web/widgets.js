@@ -2,8 +2,7 @@
 import * as NAV from './nav.js';
 import * as P from './proto.js';
 import * as S from './store.js';
-import { searchFees } from './fees.js';
-import { won } from './fees.js';
+import { qtyText, searchFees, won } from './fees.js';
 import { addEvent, btn, camera, commit, go, h, isIOS, launchApp, lineFromRow, quantityValue, render, sheet, st, toast, ui } from './core.js';
 
 export function sameDisposalAddress(a, b) {
@@ -76,7 +75,6 @@ function pickScreen({ items, state: P, table, locked = new Set(), onChange = () 
   const list = h('div', { class: 'pick-list' });
   const bar = h('div', { class: 'pick-sum', 'aria-live': 'polite' });
   const resultStatus = h('p', { class: 'small pick-results-status', role: 'status' });
-  const qtyText = (n, unit = '개') => unit.endsWith('당') ? `${unit} ${n}` : `${n}${unit}`;
   let resultLimit = 40;
   const showPicked = () => {
     if (P.q || P.cat !== 'PICKED') P.returnTo = { q: P.q || '', cat: P.cat === 'PICKED' ? (P.returnTo?.cat || 'FREQ') : (P.cat || 'FREQ') };

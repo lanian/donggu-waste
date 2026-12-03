@@ -43,6 +43,7 @@ export function searchFees(table, query) {
 }
 
 export const won = (n) => (n == null ? '미확정' : n.toLocaleString('ko-KR') + '원');
+export const qtyText = (count, unit = '개') => unit.endsWith('당') ? `${unit} ${count}` : `${count}${unit}`;
 
 // 접수 저장 없이 현재 요금표로 계산한다. 확인 대기 행과 서로 다른 부과 단위를 보존한다.
 export function quoteFees(table, items) {

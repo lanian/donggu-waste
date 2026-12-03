@@ -585,6 +585,40 @@ main > .card:has(> .dispatch-overview) { padding: 0; background: transparent; bo
 .pickup-form .pickup-pair label { min-width: 0; margin: 0; font-size: var(--t-sm); color: var(--muted); }
 .pickup-pair input { width: 100%; min-width: 0; margin: 0; font-size: var(--t-lg); font-weight: 700; font-variant-numeric: tabular-nums; }
 .pickup-pair label:last-child input { border-color: var(--brand); color: var(--brand-soft-ink); }
+.pickup-form :is(.pickup-item, .pickup-added-item) {
+  display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; column-gap: 10px;
+}
+.pickup-form :is(.pickup-item, .pickup-added-item) > :not(legend, .pickup-row-actions, .pickup-remaining) { grid-column: 1 / -1; }
+.pickup-form .pickup-pair { grid-template-columns: minmax(0, 4fr) minmax(0, 7fr); align-items: end; }
+.pickup-shortcuts, .pickup-row-actions { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; }
+.pickup-shortcuts { margin: 8px 0 12px; }
+.pickup-row-actions { grid-column: 1; margin-top: 8px; }
+.pickup-shortcuts .btn, .pickup-row-actions .btn, .pickup-reasons .btn {
+  margin: 0; min-width: 0; min-height: max(44px, calc(var(--tap) - 8px)); padding: 6px 8px; font-size: var(--t-sm);
+}
+.pickup-shortcuts .btn { color: var(--field-ink); border-color: var(--field); }
+.pickup-row-actions .btn, .pickup-reasons .btn { background: var(--neutral-bg); color: var(--ink); }
+.pickup-quantity-controls { display: grid; grid-template-columns: auto minmax(0,1fr) auto; align-items: end; gap: 4px 3px; }
+.pickup-form .pickup-quantity-controls label { display: contents; }
+.pickup-quantity-title { grid-area: 1 / 1 / 2 / -1; }
+.pickup-quantity-controls .btn {
+  grid-row: 2; width: max(44px, calc(var(--tap) - 8px)); min-height: var(--tap); margin: 0; padding: 0;
+  background: var(--brand-soft); color: var(--brand-soft-ink); border-color: var(--brand);
+  font-size: var(--t-xl); line-height: 1; font-weight: 700;
+}
+.pickup-quantity-controls .btn:first-child { grid-column: 1; }
+.pickup-quantity-controls .btn:last-child { grid-column: 3; }
+.pickup-quantity-controls input { grid-area: 2 / 2; min-width: 0; width: 100%; padding-inline: 2px; text-align: center; }
+.pickup-quantity-controls .btn[aria-disabled="true"], .pickup-row-actions .btn[aria-disabled="true"] {
+  color: var(--muted); background: var(--bg); border-color: var(--line-strong); cursor: default;
+}
+.pickup-remaining { grid-column: 2; max-inline-size: 9em; margin: 8px 0 0; font-size: var(--t-sm); font-weight: 700; overflow-wrap: anywhere; }
+.pickup-remaining[data-state="remaining"] { color: var(--warn-ink); }
+.pickup-remaining[data-state="complete"] { color: var(--ok-ink); }
+.pickup-remaining[data-state="invalid"] { grid-column: 1 / -1; max-inline-size: none; color: var(--bad-ink); }
+.pickup-reasons { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.pickup-reasons .btn { border-radius: var(--r-pill); }
+.pickup-added-item { scroll-margin-block: calc(var(--bar-h) + 12px) calc(var(--actionbar-space) + 12px); }
 .pickup-form .pickup-reason label { margin: 0; }
 .pickup-label-title { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; font-size: var(--t-lg); font-weight: 800; }
 .pickup-label-title small { color: var(--muted); font-size: var(--t-sm); font-weight: 400; }

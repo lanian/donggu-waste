@@ -4,8 +4,12 @@ import { collectEntry, collectionNeedsReason, createWorkFile, intakeEntry, outco
 
 import { isGuestWork as workList } from '../guest-list.js';
 import { BUILTIN_FEES } from '../fees-data.js';
-import { quoteFees, searchFees, won } from '../fees.js';
+import { qtyText, quoteFees, searchFees, won } from '../fees.js';
 const newItem = (addition) => addition ? {name:'', qty:'1', collected:'1'} : {name:'', qty:'1'};
+const pickupCount = (value, min = 0) => {
+  const count = Number(value);
+  return /^\d+$/.test(String(value)) && count >= min && count <= 9999 ? count : null;
+};
 const labelBasis = values => JSON.stringify([values.confirmed, values.qty, values.additions]);
 const collectedCount = values => [...values.qty, ...values.additions.map(row => row.collected)].reduce((n, qty) => n + (Number(qty) || 0), 0);
 function recordedOutcome(entry, acknowledged) {
@@ -27,7 +31,7 @@ function editWork({body, group, draft, address, update, active, finish, confirm}
   };
   // 연속 입력을 합치고, 완료·취소는 이미 시작한 초안 쓰기 뒤에 처리한다.
   let pending = Promise.resolve(), generation = 0, closing = false;
-  let refreshLabels, paintAdditions, processingPhoto = false;
+  let refreshLabels, processingPhoto = false;
   const flushKey = Symbol('guest-work-draft');
   const saveDraft = () => {
     if (closing) return;
@@ -53,8 +57,56 @@ function editWork({body, group, draft, address, update, active, finish, confirm}
     field.addEventListener('input', () => { model[prop] = field.value; saveDraft(); });
     return h('label', {}, label, field);
   }
+  function pickupQuantity(confirmedLabel, model, prop, {name, ariaLabel, id, min = 0, getUnit}) {
+    const quantityLabel = input(h('span',{class:'pickup-quantity-title'},name), model, prop,
+      {inputmode:'numeric','aria-label':ariaLabel});
+    const field = quantityLabel.querySelector('input'), confirmedField = confirmedLabel.querySelector('input');
+    const remaining = h('p', {class:'pickup-remaining', id, 'aria-live':'polite'});
+    for (const target of [confirmedField, field]) target.setAttribute('aria-describedby', id);
+    const limitOf = () => pickupCount(confirmedField.value, min);
+    function action(text, choose, label) {
+      return btn(text, event => {
+        const button = event.currentTarget;
+        button.focus({preventScroll:true});
+        if (closing || button.getAttribute('aria-disabled') === 'true') return;
+        const count = pickupCount(model[prop]), next = choose(limitOf(), count);
+        if (next === count) return;
+        model[prop] = String(next);
+        saveDraft();
+      }, 'ghost', {'aria-label':label});
+    }
+    const less = action('−', (_, count) => count - 1, '수거 수량 줄이기');
+    const more = action('+', (_, count) => count + 1, '수거 수량 늘리기');
+    const all = action('전량 수거', limit => limit);
+    const none = action('미수거', () => 0);
+    function refresh() {
+      const limit = limitOf(), count = pickupCount(model[prop]);
+      const invalidCount = count === null || (limit !== null && count > limit);
+      const valid = limit !== null && !invalidCount;
+      confirmedField.setAttribute('aria-invalid', String(limit === null));
+      field.setAttribute('aria-invalid', String(invalidCount));
+      // 직접 입력 중에는 원문을 두고, 버튼으로 변경된 값만 현재 입력칸에 반영한다.
+      const value = String(model[prop] ?? '');
+      if (field.value !== value) field.value = value;
+      less.setAttribute('aria-disabled', String(!valid || count === 0));
+      more.setAttribute('aria-disabled', String(!valid || count === limit));
+      all.setAttribute('aria-disabled', String(limit === null));
+      none.setAttribute('aria-disabled', String(limit === null));
+      let description;
+      if (limit === null) description = '현장 수량을 '+min+'~9999 사이의 정수로 입력하세요.';
+      else if (invalidCount) description = '수거 수량을 0~'+limit+' 사이의 정수로 입력하세요.';
+      else description = '남음 '+qtyText(limit-count,getUnit());
+      remaining.dataset.state = valid ? (limit === count ? 'complete' : 'remaining') : 'invalid';
+      if (remaining.textContent !== description) remaining.textContent = description;
+      return {confirmed:limit, collected:valid ? count : null};
+    }
+    return {
+      controls:h('div',{class:'pickup-quantity-controls'},less,quantityLabel,more),
+      actions:h('div',{class:'pickup-row-actions'},all,none), remaining, refresh,
+    };
+  }
   function itemList(rows, addition) {
-    const cards = h('div'), summary = h('p', {role:'status'});
+    const cards = h('div'), summary = h('p', {role:'status'}), quantities = [];
     const table = BUILTIN_FEES;
     const official = new Map(table.rows.map(rate => [rate.id, rate]));
     const selectedRate = row => row.fee_version_id === table.version_id && official.get(row.fee_rate_id);
@@ -62,7 +114,7 @@ function editWork({body, group, draft, address, update, active, finish, confirm}
       const entered = rows.filter(row => row.name.trim());
       summary.hidden = !entered.length;
       if (!entered.length) return;
-      if (entered.some(row => !/^\d+$/.test(String(row.qty)) || Number(row.qty) < 1 || Number(row.qty) > 9999)) {
+      if (entered.some(row => pickupCount(row.qty, 1) === null)) {
         summary.textContent = '품목 수량은 1~9999 사이의 정수로 입력하세요.';
         return;
       }
@@ -115,30 +167,51 @@ function editWork({body, group, draft, address, update, active, finish, confirm}
       });
       qty.addEventListener('input', calculate);
       showChoices();
-      return h('fieldset', {}, h('legend', {}, (addition ? '추가 품목 ' : '품목 ') + (index+1)),
-        name, choices, qty, addition ? input('추가 품목 수거 수량',row,'collected',{inputmode:'numeric'}) : null,
-        rows.length > 1 || addition ? btn('품목 삭제', () => { rows.splice(index,1); paint(); saveDraft(); }, 'ghost') : null);
+      const remove = rows.length > 1 || addition ? btn('품목 삭제', () => {
+        if (closing) return;
+        rows.splice(index,1); paint(); saveDraft();
+        if (addition) {
+          const next = cards.children[index] || cards.lastElementChild;
+          (next?.querySelector('input') || add).focus();
+        }
+      }, 'ghost') : null;
+      const legend = h('legend', {}, (addition ? '추가 품목 ' : '품목 ') + (index+1));
+      if (!addition) return h('fieldset', {}, legend, name, choices, qty, remove);
+      const quantity = pickupQuantity(qty, row, 'collected', {
+        name:'추가 품목 수거 수량', id:'pickup-added-remaining-'+index, min:1,
+        getUnit:() => selectedRate(row)?.unit_label || '개',
+      });
+      quantities.push(quantity);
+      return h('fieldset', {class:'pickup-added-item'}, legend, name, choices,
+        h('div',{class:'pickup-pair'},qty,quantity.controls), quantity.actions, quantity.remaining, remove);
     }
-    function paint() { cards.replaceChildren(...rows.map(itemCard)); calculate(); }
-    if (addition) paintAdditions = paint;
+    function paint() {
+      quantities.length = 0;
+      cards.replaceChildren(...rows.map(itemCard));
+      calculate();
+    }
     const add = btn(addition ? '현장 품목 추가' : '품목 추가', () => {
+      if (closing) return;
       if (rows.length >= 100) { say(message,'품목은 100개까지 추가할 수 있습니다.',true); return; }
       rows.push(newItem(addition)); paint(); saveDraft(); cards.lastElementChild.querySelector('input').focus();
     }, 'big');
     paint();
-    return h('div', {}, cards, summary, add);
+    return {element:h('div', {}, cards, summary, addition ? null : add), add, quantities};
   }
   if (kind === 'collection') {
     form.classList.add('pickup-form');
     const lines = h('div', {class:'pickup-lines'});
-    const paint = () => lines.replaceChildren(...draft.stop.items.map((it,i) => {
+    const quantities = draft.stop.items.map((it,i) => {
       const name = [it.name,it.spec].filter(Boolean).join(' · ');
-      return h('fieldset', {class:'pickup-item'}, h('legend', {}, name, h('span',{class:'pickup-batch'},'배차 '+it.qty+it.unit)),
-        h('div',{class:'pickup-pair'},
-          input('현장 확인 수량',values.confirmed,i,{inputmode:'numeric','aria-label':name+' 현장 확인 수량'}),
-          input('수거 수량',values.qty,i,{inputmode:'numeric','aria-label':name+' 수거 수량'})));
-    }));
-    paint();
+      const confirmed = input('현장 확인 수량',values.confirmed,i,{inputmode:'numeric','aria-label':name+' 현장 확인 수량'});
+      const quantity = pickupQuantity(confirmed, values.qty, i, {
+        name:'수거 수량', ariaLabel:name+' 수거 수량', id:'pickup-remaining-'+i, getUnit:() => it.unit,
+      });
+      lines.append(h('fieldset', {class:'pickup-item'}, h('legend', {}, name, h('span',{class:'pickup-batch'},'배차 '+qtyText(it.qty,it.unit))),
+        h('div',{class:'pickup-pair'},confirmed,quantity.controls), quantity.actions, quantity.remaining));
+      return quantity;
+    });
+    const additions = itemList(values.additions,true);
     const check = h('input', {type:'checkbox'});
     const caption = h('span');
     const totals = h('strong');
@@ -152,13 +225,10 @@ function editWork({body, group, draft, address, update, active, finish, confirm}
     const labelHint = h('p',{class:'small pickup-label-hint',id:'pickup-label-hint'},
       '실물 확인 전에도 저장할 수 있습니다. PC에서 실물과 재고를 확인한 뒤 수거를 확정합니다.');
     check.setAttribute('aria-describedby',labelHint.id);
-    function total(quantities) {
-      return quantities.every(q => /^\d+$/.test(String(q)) && Number(q) <= 9999) ?
-        quantities.reduce((sum,q) => sum + Number(q),0) : '—';
-    }
     refreshLabels = () => {
-      const actual = total([...values.qty,...values.additions.map(it=>it.collected)]);
-      const confirmed = total([...values.confirmed,...values.additions.map(it=>it.qty)]);
+      const counts = [...quantities,...additions.quantities].map(quantity => quantity.refresh());
+      const total = key => counts.some(row => row[key] === null) ? '—' : counts.reduce((sum,row) => sum+row[key],0);
+      const actual = total('collected'), confirmed = total('confirmed');
       const reading = actual+' / '+confirmed;
       if (totals.textContent !== reading) totals.textContent = reading;
       const required = collectionNeedsReason(draft.stop,values.confirmed,values.qty,values.additions);
@@ -179,18 +249,42 @@ function editWork({body, group, draft, address, update, active, finish, confirm}
     });
     refreshLabels();
     function collectAll(collect) {
-      values.qty = values.confirmed.map(qty => collect ? qty : '0');
-      for (const item of values.additions) item.collected = collect ? String(item.qty) : '0';
-      paint(); paintAdditions(); saveDraft();
+      if (closing) return;
+      values.confirmed.forEach((qty,i) => {
+        if (!collect || pickupCount(qty) !== null) values.qty[i] = collect ? qty : '0';
+      });
+      for (const item of values.additions) {
+        if (!collect || pickupCount(item.qty, 1) !== null) item.collected = collect ? String(item.qty) : '0';
+      }
+      saveDraft();
     }
-    content.append(h('section',{class:'pickup-section'}, h('h3',{},'수거 품목'),
+    const reasonNotice = h('p',{class:'small',role:'status',hidden:true});
+    reasonInput.addEventListener('input', () => { reasonNotice.hidden = true; });
+    const reasons = h('div',{class:'pickup-reasons'}, ['미배출','수량 변경','적재 공간 부족'].map(phrase =>
+      btn(phrase, event => {
+        event.currentTarget.focus({preventScroll:true});
+        if (closing || reasonInput.value.includes(phrase)) return;
+        const before = reasonInput.value;
+        const next = before + (before.trim() ? ', ' : '') + phrase;
+        if (next.length > reasonInput.maxLength) {
+          reasonNotice.textContent = '변동·미수거 사유는 200자 이내로 입력하세요.';
+          reasonNotice.hidden = false;
+          return;
+        }
+        reasonNotice.hidden = true;
+        reasonInput.value = values.reason = next;
+        saveDraft();
+      }, 'ghost')));
+    const slots = h('div', {class:'pickup-photo-pair'});
+    const shortcuts = h('div',{class:'pickup-shortcuts'},additions.add,
+      btn('전·후 사진 보기', () => { if (!processingPhoto) slots.querySelector('button')?.focus(); }, 'ghost big'));
+    content.append(shortcuts, h('section',{class:'pickup-section'}, h('h3',{},'수거 품목'),
       h('div', {class:'pickup-bulk'}, btn('모두 수거', () => collectAll(true)),
         btn('모두 미수거', () => collectAll(false))),
       h('label',{class:'pickup-label-check'},check,caption),labelHint,
-      lines, itemList(values.additions,true)),
-      h('section',{class:'pickup-section pickup-reason'},reasonLabel,reasonError));
+      lines, additions.element),
+      h('section',{class:'pickup-section pickup-reason'},reasonLabel,reasons,reasonNotice,reasonError));
     values.photos ??= [];
-    const slots = h('div', {class:'pickup-photo-pair'});
     const photos = h('fieldset', {class:'pickup-photos'}, h('legend', {}, '현장 사진'),
       h('p', {class:'small'}, '전·후 각 1장 · PC 0.14.55 이상에서 결과 파일로 확인'), slots);
     for (const [phase, title] of [['BEFORE','수거 전 사진'], ['AFTER','수거 후 사진']]) {
@@ -244,7 +338,7 @@ function editWork({body, group, draft, address, update, active, finish, confirm}
     content.append(photos);
   } else if (kind === 'intake') {
     content.append(input('신청인',values,'name',{maxlength:60}), input('연락처',values,'phone',{type:'tel',maxlength:20}),
-      input('배출 주소',values,'address',{maxlength:300}), input('행정동',values,'dong',{maxlength:20}), itemList(values.items,false));
+      input('배출 주소',values,'address',{maxlength:300}), input('행정동',values,'dong',{maxlength:20}), itemList(values.items,false).element);
   } else {
     content.append(input('하차지',values,'site',{maxlength:120}),input('하차 중량(kg)',values,'weight_kg',{inputmode:'decimal'}));
   }
@@ -270,6 +364,12 @@ function editWork({body, group, draft, address, update, active, finish, confirm}
     if (closing || processingPhoto) return;
     closing = true; submit.disabled = true;
     try {
+      const invalidQuantity = form.querySelector('.pickup-pair input[aria-invalid="true"]');
+      if (invalidQuantity) {
+        invalidQuantity.focus({preventScroll:true});
+        invalidQuantity.scrollIntoView({block:'center'});
+        return;
+      }
       const entry = kind === 'collection' ? collectEntry(draft.id,draft.stop,values) :
         kind === 'intake' ? intakeEntry(draft.id,values) : unloadEntry(draft.id,values);
       if (kind === 'collection' && collectedCount(entry) > 0)

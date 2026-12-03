@@ -97,8 +97,13 @@ def main():
             expect(phone.get_by_label("추가 품목 수거 수량")).to_have_value("2")
             expect(phone.get_by_role("checkbox", name="실물 배출표 확인 · 이번 수거 5장")).to_be_enabled()
             expect(phone.get_by_role("checkbox", name="실물 배출표 확인 · 이번 수거 5장")).not_to_be_checked()
-            phone.get_by_label(item_name + " 수거 수량", exact=True).fill("2")
-            phone.get_by_label("추가 품목 수거 수량").fill("1")
+            phone.locator("fieldset.pickup-item").get_by_role("button", name="수거 수량 줄이기", exact=True).click()
+            expect(phone.get_by_label(item_name + " 수거 수량", exact=True)).to_have_value("2")
+            expect(phone.get_by_label("추가 품목 수거 수량")).to_have_value("2")
+            phone.locator("fieldset.pickup-added-item").get_by_role("button", name="수거 수량 줄이기", exact=True).click()
+            expect(phone.get_by_label("추가 품목 수거 수량")).to_have_value("1")
+            phone.get_by_role("button", name="전·후 사진 보기", exact=True).click()
+            expect(phone.get_by_role("button", name="수거 전 사진 첨부", exact=True)).to_be_focused()
             for phase, picture in [("전", Image.effect_noise((2400, 1800), 110)), ("후", Image.new("RGB", (80, 60), "blue"))]:
                 buf = BytesIO()
                 picture.save(buf, "JPEG", quality=90)
@@ -141,6 +146,7 @@ def main():
             phone.wait_for_function("""() => document.querySelector('img[alt="수거 후 사진"]')?.naturalWidth === 64""",
                                     timeout=5000)
             phone.get_by_label("변동·미수거 사유").fill("수거지에 두 개 배출")
+            phone.get_by_role("button", name="수량 변경", exact=True).click()
             phone.get_by_role("checkbox", name="실물 배출표 확인 · 이번 수거 3장").check()
             phone.get_by_role("button", name="수거 결과 저장").click()
             phone.get_by_role("button", name="1번 수거 결과 수정").click()
@@ -175,6 +181,8 @@ def main():
             expect(confirm).to_be_visible()
             expect(review).to_contain_text("반영 예정 4건")
             expect(review).to_contain_text("가상 추가 탁자")
+            expect(review).to_contain_text("수거지에 두 개 배출")
+            expect(review).to_contain_text("수량 변경")
             expect(review).to_contain_text("수거 전 1장 · 수거 후 1장")
             detail = "requests/" + request["id"]
             assert api(pc, office, detail)["status"] != "PARTIAL"
@@ -183,8 +191,12 @@ def main():
             picker.set_input_files(file)
             confirm.click()
             expect(review).to_contain_text("반영 4건 · 이미 반영 0건")
-            assert api(pc, office, detail)["status"] == "PARTIAL"
-            photos = api(pc, office, detail)["photos"]
+            applied = api(pc, office, detail)
+            assert applied["status"] == "PARTIAL"
+            quantities = {line["name"]: (line["confirmed"], line["previous"], line["remaining"])
+                          for line in applied["collection"]["lines"]}
+            assert quantities == {fee["name"]: (3, 2, 1), "가상 추가 탁자": (2, 1, 1)}
+            photos = applied["photos"]
             assert sorted(p["phase"] for p in photos) == ["AFTER", "BEFORE"]
             for photo in photos:
                 image = pc.request.get(office + "api/photo/" + photo["photo_id"], headers={"X-DG-CSRF": "1"})
