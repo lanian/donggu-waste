@@ -514,6 +514,32 @@ main.center > p { color: var(--muted); }
 .guest-work-form legend { font-weight: 700; }
 .guest-work-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .guest-work-actions .btn { flex: 1 1 8em; }
+.record-filters { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px; margin: 12px 0 6px; }
+.record-filters > div { display: grid; gap: 4px; min-width: 0; }
+.record-filters label { font-size: var(--t-sm); font-weight: 700; }
+.record-draft-filter { display: flex; align-items: center; gap: 8px; grid-column: 1 / -1; min-height: 44px; }
+.record-draft-filter input { inline-size: 22px; block-size: 22px; flex: none; accent-color: var(--brand); }
+.record-filters select { width: 100%; min-width: 0; min-height: 48px; margin: 0; }
+.record-group-count { margin-block: 6px; }
+.record-group h2 { margin: 0; font-size: var(--t-lg); scroll-margin-top: calc(var(--bar-h) + 8px); }
+.record-group h2 + p { margin: 4px 0 8px; }
+.record-group .record-resume { width: 100%; min-height: var(--tap); }
+.record-counts { display: flex; flex-wrap: wrap; gap: 6px; padding: 0; margin: 10px 0; list-style: none; }
+.record-counts li { padding: 3px 7px; border-radius: 6px; background: var(--neutral-bg); color: var(--ink); font-size: var(--t-sm); }
+.record-counts .unfiled { background: var(--warn-bg); color: var(--warn-ink); }
+.record-counts .waiting { background: var(--field-bg); color: var(--field-ink); }
+.record-counts .confirmed { background: var(--ok-bg); color: var(--ok-ink); }
+.record-details { border-top: 1px solid var(--line-strong); }
+.record-details summary { padding: 12px 2px; min-height: 48px; font-weight: 700; cursor: pointer; }
+.record-entries { padding: 0; margin: 0; list-style: none; }
+.record-entries li { padding: 8px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.record-collection ul { margin: 0; padding-left: 1.2em; }
+.record-collection span { display: block; color: var(--muted); font-size: var(--t-sm); }
+.record-collection summary { font-size: var(--t-sm); }
+@media (max-width: 360px) {
+  .fs-xl .record-filters { grid-template-columns: minmax(0,1fr); }
+}
+.record-directory > .guest-work-form:not(.pickup-form) { background: var(--card); border-radius: var(--r-card); padding: 12px; }
 /* 배차 QR 수거 기록. 배출장소·수량 입력·저장 위치를 품목 수에 관계없이 찾을 수 있게 한다. */
 main:has(.pickup-form) { padding-bottom: calc(var(--actionbar-space) + var(--safe-bottom) + 20px); }
 .card:has(> .pickup-form) { padding: 0; box-shadow: none; background: transparent; }

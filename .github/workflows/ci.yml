@@ -214,6 +214,7 @@ jobs:
           - test_first_use_paper
           - test_guest_work_flow
           - test_guest_work_mobile
+          - test_guest_record_history
           - test_guest_work_ack_ui
           - test_guest_fee_picker_ui
           - test_guest_route_mobile

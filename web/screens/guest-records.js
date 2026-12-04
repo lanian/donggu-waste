@@ -1,0 +1,130 @@
+import { btn, go, h } from '../core.js';
+
+export const recordsRoute = '#/guest-list/records';
+const stages = ['파일에 담기 전', 'PC 확인 대기', 'PC 반영 확인'];
+
+export function retainedRecords(groups, today) {
+  return groups.filter(g => (!g.closed && (g.entries.length || g.draft || g.delivery)) ||
+    (g.archivedCount && g.work_date >= today));
+}
+
+export function frozenDraft(group) {
+  const draft = group.draft;
+  if (!draft) return false;
+  if (draft.kind === 'collection' && group.archivedStops?.includes(draft.seq)) return true;
+  return group.entries.slice(0, group.exported || 0).some(entry => entry.id === draft.id ||
+    (draft.kind === 'collection' && entry.kind === 'collection' && draft.seq === entry.seq));
+}
+
+export const canResumeDraft = group => !!group.draft && !group.closed && !group.delivery && !frozenDraft(group);
+const draftName = draft => draft.kind === 'collection' ? draft.seq + '번 수거 결과' :
+  draft.kind === 'intake' ? '현장 접수' : '하차 기록';
+
+export function recordSummary(groups, today) {
+  const kept = retainedRecords(groups, today), drafts = kept.filter(canResumeDraft);
+  const single = drafts.length === 1 ? drafts[0] : null;
+  return {
+    available:kept.length > 0, count:kept.reduce((n, g) => n + (g.closed ? 0 : g.entries.length + Number(!!g.draft)), 0),
+    drafts:drafts.length,
+    single:single && {ticket:single.ticket, id:single.draft.id,
+      label:[single.work_date, single.crew, '발급 ' + single.issue_no + '번', draftName(single.draft)].join(' · ')},
+  };
+}
+
+function stageIndex(group, index, acknowledged) {
+  if (index >= (group.exported || 0)) return 0;
+  return acknowledged.has(group.entries[index].id) ? 2 : 1;
+}
+export const recordStage = (group, index, acknowledged) => stages[stageIndex(group, index, acknowledged)];
+
+export function savedCollection(entry, stop, result, stage) {
+  function quantity(label, confirmed, collected, unit = '') {
+    return h('li', {}, h('strong', {}, label), h('span', {}, '현장 확인 ' + confirmed + unit + ' · 수거 ' + collected + unit));
+  }
+  const items = entry.qty.map((qty, i) => {
+    const item = stop?.items[i];
+    const label = item ? [item.name, item.spec].filter(Boolean).join(' · ') : '배차 품목 ' + (i + 1);
+    return quantity(label, entry.confirmed[i], qty, item?.unit);
+  });
+  for (const item of entry.additions) items.push(quantity('현장 추가 · ' + item.name, item.qty, item.collected));
+  return h('li', {}, h('details', {class:'record-collection'},
+    h('summary', {}, entry.seq + '번 수거 결과 · ' + result + ' · ' + stage),
+    h('ul', {'aria-label':'저장한 수거 수량'}, items), entry.reason ? h('p', {}, '사유 · ' + entry.reason) : null));
+}
+
+export function showRecordDirectory(body, {groups, today, filters, openDraft, detailsFor, focusTicket}) {
+  const ordered = retainedRecords(groups, today).sort((a, b) => b.work_date.localeCompare(a.work_date) ||
+    a.crew.localeCompare(b.crew, 'ko') || b.issue_no - a.issue_no);
+  const results = h('div', {class:'record-groups'});
+  const count = h('p', {class:'small record-group-count', role:'status'});
+  const dispatch = btn('배차와 현장 기록', () => go('#/guest-list'), 'ghost big');
+  function selector(label, key, all, values) {
+    if (!values.includes(filters[key])) filters[key] = '';
+    const id = 'record-filter-' + key;
+    const input = h('select', {id}, h('option', {value:''}, all), values.map(v => h('option', {value:v}, v)));
+    input.value = filters[key];
+    input.addEventListener('change', () => { filters[key] = input.value; showGroups(); });
+    return h('div', {}, h('label', {for:id}, label), input);
+  }
+  function card(group, only) {
+    const title = group.crew + ' · ' + group.work_date + ' · 발급 ' + group.issue_no + '번';
+    const heading = h('h2', {tabindex:'-1'}, group.crew);
+    const panel = h('section', {class:'card record-group', 'aria-label':title}, heading,
+      h('p', {class:'small'}, group.work_date + ' · 발급 ' + group.issue_no + '번'));
+    if (focusTicket === group.ticket) requestAnimationFrame(() => {
+      if (heading.isConnected) heading.focus();
+    });
+    if (group.archivedCount) panel.append(h('p', {class:'small'}, 'PC 반영 확인 후 정리한 기록 ' + group.archivedCount + '건'));
+    if (group.closed) return panel;
+    if (group.draft && !group.delivery) {
+      const editable = canResumeDraft(group);
+      panel.append(btn(draftName(group.draft) + (editable ? ' 이어쓰기' : ' 초안 확인'), () => openDraft(group),
+        editable ? 'primary record-resume' : 'record-resume'));
+    }
+    if (group.delivery) panel.append(h('p', {class:'small'}, '결과 파일 전달 중 · 같은 파일을 다시 저장하거나 공유하세요.'));
+    if (!group.entries.length && !group.delivery) return panel;
+    const totals = [0, 0, 0], ack = new Set(group.acknowledged);
+    group.entries.forEach((entry, i) => totals[stageIndex(group, i, ack)]++);
+    panel.append(h('ul', {class:'record-counts', 'aria-label':'전송 상태'},
+      stages.map((label, i) => h('li', {class:totals[i] ? ['unfiled','waiting','confirmed'][i] : null}, label + ' ' + totals[i] + '건'))));
+    const details = h('details', {class:'record-details'}, h('summary', {}, '저장한 기록 ' + group.entries.length + '건 · 전송'));
+    let loaded = false;
+    function loadDetails() {
+      if (loaded || !details.open) return;
+      loaded = true;
+      details.append(detailsFor(group));
+    }
+    details.open = filters.expanded.get(group.ticket) ?? (only || !!group.delivery);
+    loadDetails();
+    details.addEventListener('toggle', () => {
+      if (!details.isConnected) return;
+      filters.expanded.set(group.ticket, details.open);
+      loadDetails();
+    });
+    panel.append(details);
+    return panel;
+  }
+  function showGroups() {
+    const matches = ordered.filter(g => (!filters.day || filters.day === g.work_date) &&
+      (!filters.crew || filters.crew === g.crew) && (!filters.draftsOnly || (!g.closed && g.draft)));
+    count.textContent = '배차 ' + matches.length + '건';
+    results.replaceChildren(...(matches.length ? matches.map(g => card(g, matches.length === 1)) :
+      [h('p', {class:'empty'}, '조건에 맞는 현장 기록이 없습니다.')]));
+    focusTicket = null;
+  }
+  if (!ordered.length) {
+    body.replaceChildren(h('p', {class:'empty'}, '이 휴대폰에 보관된 현장 기록이 없습니다.'), dispatch);
+    return;
+  }
+  const days = [...new Set(ordered.map(g => g.work_date))];
+  const crews = [...new Set(ordered.map(g => g.crew))].sort((a, b) => a.localeCompare(b, 'ko'));
+  const form = h('div', {class:'record-filters'}, selector('작업일', 'day', '전체 날짜', days),
+    selector('수거팀', 'crew', '전체 팀', crews));
+  if (ordered.some(g => !g.closed && g.draft)) {
+    const drafts = h('input', {type:'checkbox', checked:filters.draftsOnly});
+    drafts.addEventListener('change', () => { filters.draftsOnly = drafts.checked; showGroups(); });
+    form.append(h('label', {class:'record-draft-filter'}, drafts, '작성 중인 기록만'));
+  } else filters.draftsOnly = false;
+  body.replaceChildren(...(ordered.length > 1 ? [form, count] : []), results, dispatch);
+  showGroups();
+}
