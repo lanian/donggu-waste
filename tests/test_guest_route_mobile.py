@@ -2,6 +2,7 @@
 import os
 
 from playwright.sync_api import expect, sync_playwright
+from dispatch_map_checks import check_cached_map, check_other_maps, check_qr_map
 
 from test_review_ui import PIN, mobile_server
 from test_workflow_mobile import route, seed
@@ -30,6 +31,7 @@ def main():
                                {'kind':'stop','seq':2}, {'kind':'final','label':'시험 반입장'},
                                {'kind':'depot','label':'시험 차고지','point':[35.14,126.91]}])
             phone.on('request', lambda req: requests.append(req.url))
+            check_qr_map(phone, work)
             phone.evaluate("async x => (await import('./store.js')).putSecure('guestList',x)", work)
             route(phone, '#/guest-list')
             expect(phone.get_by_label('방문 순서').get_by_role('heading')).to_have_text(
@@ -91,6 +93,11 @@ def main():
             expect(phone.get_by_role('button',name='주소 복사')).to_have_count(2)
             expect(phone.get_by_role('button',name='지도 보기',exact=False)).to_have_count(0)
             print('PASS 통신 차단 미등록 배차 순서·로컬 지도 핀·주소 복사·구형 업무 QR')
+            check_cached_map(phone, {**work, 'schema': 'dg.guest-work/3', 'route': [
+                {'kind':'stop','seq':1,'point':[35.147,126.92]}, {'kind':'stop','seq':2},
+                {'kind':'end','label':'시험 종료지','point':[35.14,126.91]}]})
+            check_other_maps(browser, site)
+            print('PASS 큰 배차 지도 · QR·PC수신·단독 방문 순서, 하차·복귀, 내 위치와 화면 전환')
         finally:
             ctx.close()
             browser.close()

@@ -681,6 +681,51 @@ details.revisit summary { min-height: var(--tap); display: flex; align-items: ce
 
 /* ---- 지도 ---- */
 .mapbox { position: relative; width: 100%; height: 60vh; min-height: 320px; border-radius: var(--r-card); overflow: hidden; background: var(--neutral-bg); margin: 8px 0; box-shadow: var(--shadow); }
+.dispatch-map-team { margin-block: 8px; }
+.dispatch-map-team h2, .dispatch-map-team p { margin-block: 2px; }
+.dispatch-map-team .btn, .dispatch-counts .dispatch-map-link { min-height: 44px; margin: 0; color: var(--field-ink); }
+.dispatch-counts .dispatch-map-link { border-color: var(--line-strong); }
+.visit-map-board { display: grid; gap: 8px; min-width: 0; }
+.visit-map-tools, .visit-steps { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 5px; }
+.visit-map-board .btn { min-width: 0; min-height: 48px; margin: 0; padding: 6px; font-size: var(--t-sm); line-height: 1.25; }
+.visit-map-tools .visit-expand { background: var(--brand); border-color: var(--brand); color: var(--brand-ink); }
+.visit-map-stage { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.visit-map-stage .mapbox { margin: 0; height: clamp(190px, 45vh, 410px); height: clamp(190px, 45dvh, 410px); min-height: 0; }
+.visit-legend { display: flex; align-items: baseline; gap: 6px; margin: 4px 0 0; color: var(--muted); font-size: var(--t-xs); }
+.visit-legend::before { content: ""; flex: 0 0 1.8em; border-top: 3px dashed #174f94; }
+.visit-navigation { min-width: 0; padding: 6px 10px 10px; background: var(--card); border: 1px solid var(--line-strong); border-radius: var(--r-card); }
+.visit-label { display: flex; align-items: center; gap: 8px; min-height: 44px; }
+.visit-label label { margin: 0; font-weight: 800; }
+.visit-count { color: var(--muted); font-size: var(--t-sm); white-space: nowrap; }
+.visit-label .visit-open { margin-left: auto; color: var(--field-ink); }
+.visit-open[hidden], .visit-map .msg:empty, .visit-description:empty { display: none; }
+.visit-navigation select { display: block; width: 100%; min-width: 0; min-height: 44px; margin: 0; padding: 5px 6px; font: inherit; font-weight: 700; }
+.visit-description { margin: 4px 0; color: var(--muted); font-size: var(--t-sm); overflow-wrap: anywhere; }
+.visit-steps { margin-top: 6px; }
+.visit-steps .visit-step { border-color: var(--line-strong); }
+.visit-map .pin[class*="visit-site-"] { background: var(--field); color: var(--on-info); border-radius: var(--r-control); }
+.visit-map .pin.visit-site-depot, .visit-map .pin.visit-site-end { background: var(--ink); color: var(--card); }
+.visit-map .pin[aria-current="step"] { z-index: 3; outline: 3px solid var(--focus); outline-offset: 1px; }
+.visit-map-dialog { position: fixed; inset: 0; box-sizing: border-box; width: 100%; max-width: none;
+  height: 100vh; height: 100dvh; max-height: none; padding: max(6px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right))
+    max(6px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left)); margin: 0; border: 0; background: var(--bg); color: var(--ink); }
+.visit-map-dialog::backdrop { background: var(--bg); }
+.veil .visit-map-dialog[open] { visibility: hidden; }
+.visit-map-dialog .visit-map-board { height: 100%; grid-template-rows: auto minmax(60px,1fr) auto auto; gap: 4px; }
+.visit-map-dialog .mapbox { flex: 1; height: 0; }
+.visit-map-dialog .visit-navigation { display: flex; flex-direction: column; min-height: 0; max-height: 47vh; max-height: 47dvh; }
+.visit-map-dialog .visit-label, .visit-map-dialog select, .visit-map-dialog .visit-steps { flex: none; }
+.visit-map-dialog .visit-description { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.visit-map-dialog .msg { margin: 0; }
+.visit-notices .msg { font-size: var(--t-xs); }
+.visit-notices .msg:not(.err) { color: var(--muted); }
+@media (orientation: landscape) and (max-height: 520px) {
+  .visit-map-dialog .visit-map-board { grid-template-columns: minmax(0,5fr) minmax(0,4fr); grid-template-rows: auto minmax(0,1fr) auto; }
+  .visit-map-dialog .visit-map-tools { grid-column: 1 / -1; }
+  .visit-map-dialog .visit-map-stage { grid-column: 1; grid-row: 2; }
+  .visit-map-dialog .visit-navigation, .visit-map-dialog .visit-empty { grid-column: 2; grid-row: 2 / 4; max-height: none; }
+  .visit-map-dialog .visit-notices { grid-column: 1; grid-row: 3; }
+}
 .location-picker { position: fixed; inset: var(--picker-top, 0px) 0 auto; height: 100vh;
   height: var(--picker-height, 100dvh); display: flex; flex-direction: column; padding-bottom: 0; }
 .location-picker > .bar { flex: none; }

@@ -55,7 +55,7 @@ function tabBar(active) {
     h('a', { href, class: 't-' + k, 'aria-current': k === active ? 'page' : null, 'aria-label': name || null }, t, mark || null)));
 }
 // 뒤로 단추 하나: 이름은 목적지에서 정한다(← 목록 · ← 찾기 · ← 설정 · ← 접수 · ← 결과 보내기). 설정에서 연 화면은 설정으로 돌아간다.
-const BACK_NAMES = { '#/home': '목록', '#/find': '찾기', '#/settings': '설정', '#/export': '결과 보내기', '#/backup': '백업', '#/unload': '하차 기록' };
+const BACK_NAMES = { '#/home': '목록', '#/guest-list': '배차 목록', '#/find': '찾기', '#/settings': '설정', '#/export': '결과 보내기', '#/backup': '백업', '#/unload': '하차 기록' };
 const backName = (to) => (String(to).startsWith('#/stop/') ? '접수' : BACK_NAMES[to] || '목록');
 // 받침이 있으면 '으로'(ㄹ 받침은 '로'): 목록으로 · 찾기로 · 설정으로 · 접수로
 const ro = (word) => { const c = word.charCodeAt(word.length - 1) - 0xac00; return c >= 0 && c <= 11171 && c % 28 && c % 28 !== 8 ? '으로' : '로'; };

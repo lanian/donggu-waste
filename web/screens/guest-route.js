@@ -3,8 +3,8 @@ import { attachDongBoundaries, boundaryCredit } from '../dong-boundaries.js';
 import { createMap, localMapStyle, pin } from '../map.js';
 
 const sites = { mid: '중간 하차', final: '최종 하차', depot: '차고지 복귀', end: '종료지' };
-const pinLabels = { mid: '하차', final: '하차', depot: '복귀', end: '종료' };
-export const destinationTitle = node => node.kind === 'stop' ? node.seq + '번 수거지' : sites[node.kind] + ' · ' + node.label;
+export const pinLabels = { mid: '하차', final: '하차', depot: '복귀', end: '종료' };
+export const destinationTitle = node => node.kind === 'stop' ? node.seq + '번 수거지' : [sites[node.kind], node.label].filter(Boolean).join(' · ');
 
 function copyAddress(address) {
   const fallback = h('input', { readonly: true, value: address, hidden: true, 'aria-label': '길게 눌러 복사할 주소' });

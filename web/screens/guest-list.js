@@ -60,7 +60,7 @@ window.addEventListener('hashchange', () => {
 });
 window.addEventListener('pagehide', leaveGuest);
 window.addEventListener('pageshow', (event) => {
-  if (event.persisted && [paperRoute, '#/guest-list', '#/map', '#/export'].includes(location.hash)) render();
+  if (event.persisted && [paperRoute, '#/guest-list', '#/map', '#/map/dispatch', '#/export'].includes(location.hash)) render();
 });
 
 // 목록과 홈 지도에서 같은 방문 순서, 기록 상태, 다음 수거지를 사용한다.
@@ -229,7 +229,8 @@ export async function screenGuestList({sending = false, mapView = null} = {}) {
           h('p',{},saved.work_date+' · '+saved.assign_ver+'차 배차 · '+(saved.entry_until ? '전일 수거 결과 입력' : work ? '현장 업무' : '조회 전용'))),
           btn(work ? '업무 메뉴' : '배차 관리',() => toolsHeading.focus(),'ghost dispatch-tools-link')),
         h('div',{class:'dispatch-counts'},h('strong',{},'방문 '+saved.stops.length+'곳'),
-          work ? h('span',{},'기록 '+count+'곳 · 미기록 '+(saved.stops.length-count)+'곳') : null),
+          work ? h('span',{},'기록 '+count+'곳 · 미기록 '+(saved.stops.length-count)+'곳') : null,
+          nodes.length ? btn('배차 지도', () => go('#/map/dispatch'), 'ghost dispatch-map-link') : null),
         saved.entry_until ? h('p',{class:'callout info'},'실제 수거일 '+saved.work_date+'의 결과를 입력하세요. 목록은 '+saved.entry_until+'까지 열 수 있습니다.') : null),
       nodes.length ? h('ol', { class: 'stops dispatch-itinerary', 'aria-label': '방문 순서' }, ...nodes.map(visitCard)) :
         h('p', {}, '이번 배차에는 방문할 수거지가 없습니다.'),

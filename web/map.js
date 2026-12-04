@@ -77,6 +77,12 @@ export function pin(ml, map, { lng, lat, label, name = null, cls = '', onClick }
 // 미리 받는 것도 같은 지도 서버의 같은 조각(줌 14 이하)뿐이다. 받은 조각은 서비스 워커가 크기 한도(50MB, 오래 안 쓴 것부터 지움) 안에서 보관한다.
 // 요청 주소에는 조각 번호(약 2km 단위 격자)만 들어가며, 어느 지점을 도는지는 범위를 넓혀(여유 1km 이상) 드러나지 않게 한다.
 export const TILE_CACHE = 'dg-tiles-v1';
+export async function canLoadBaseMap() {
+  if (navigator.onLine) return true;
+  try {
+    return !!navigator.serviceWorker?.controller && !!(await caches.match(STYLE_URL, {cacheName:TILE_CACHE, ignoreVary:true}));
+  } catch { return false; }
+}
 export const TILE_INDEX = 'https://tiles.openfreemap.org/__dg_tile_index__';
 export const DONGGU_BBOX = [126.905, 35.06, 127.02, 35.175]; // 광주 동구 대략 범위 [서, 남, 동, 북]
 export function lonLatToTile(lon, lat, z) {
