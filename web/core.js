@@ -779,33 +779,6 @@ async function reloadWhenSafe() {
   if (pendingPhotos.length || photoFlushing || stepFlush.size || saveFailed) return;  // 사진 저장·다시 저장이 끝나면 다시 부름
   location.reload();
 }
-if ('serviceWorker' in navigator) {
-  let updateRequested = false;
-  navigator.serviceWorker.register('./sw.js').then((reg) => {
-    const offer = (w) => {
-      if (document.querySelector('.update')) return;
-      const msg = h('span', {}, '새 버전이 있습니다. ');
-      const bar = h('div', { class: 'update', role: 'status' }, msg, btn('업데이트', async () => {
-        if (!S.isUnlocked()) return toast(pendingPhotos.length ? '잠금을 풀어 방금 찍은 사진을 저장한 뒤 업데이트하세요.' : '잠금을 푼 뒤 업데이트하세요.', 'bad');
-        msg.textContent = '저장을 마치는 중… ';
-        await settleWrites();
-        if (writesPending()) { msg.textContent = '새 버전이 있습니다. '; return toast(saveFailed ? '저장되지 않은 기록이 있어 지금은 업데이트하지 않습니다. 결과를 먼저 보내 주세요.' : '사진·기록 저장이 끝난 뒤 다시 눌러 주세요.', 'bad'); }
-        updateRequested = true;
-        w.postMessage('SKIP_WAITING');
-      }, 'primary'));
-      document.body.append(bar);
-    };
-    if (reg.waiting) offer(reg.waiting);
-    reg.addEventListener('updatefound', () => {
-      const w = reg.installing;
-      w && w.addEventListener('statechange', () => { if (w.state === 'installed' && navigator.serviceWorker.controller) offer(w); });
-    });
-  }).catch(() => {});
-  // 첫 설치 때는 새로고침하지 않는다(입력 중인 화면 보호). 사용자가 [업데이트]를 눌렀을 때만 새로고침.
-  const hadController = !!navigator.serviceWorker.controller;
-  let reloaded = false;
-  navigator.serviceWorker.addEventListener('controllerchange', () => { if ((hadController || updateRequested) && !reloaded) { reloaded = true; reloadWhenSafe(); } });
-}
 
 // 저장소 열림 기다리기: 대개 바로 열린다. 다른 창(특히 이전 버전 앱 창)이 붙잡고 있으면 놓는 즉시 저절로 계속한다.
 // ------------------------------------------------------------ 화면 모듈과 라우터 잇기

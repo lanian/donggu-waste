@@ -20,11 +20,12 @@ import { screenRegister } from './screens/register.js';
 import { screenResultQr } from './screens/resultqr.js';
 import { screenQrTestResult, screenReceived, screenScan } from './screens/scan.js';
 import { screenSettings } from './screens/settings.js';
+import { startAppUpdates } from './app-update.js';
 import { screenFix, screenPcInputHelp, screenStop } from './screens/stop.js';
 import { screenUnload } from './screens/unload.js';
 
 setRender(render);  // 화면 모듈이 core 의 render() 로 다시 그릴 수 있게
-export const APP_VERSION = '0.14.61';
+export const APP_VERSION = '0.14.62';
 let renderSeq = 0;
 const listRoutes = ['#/home', '#/find'];
 const detailRoutes = ['stop', 'add', 'fix', 'intake', 'map', 'pick', 'pc-input'];
@@ -146,6 +147,7 @@ async function render() {
 addEventListener('hashchange', render);
 
 // ------------------------------------------------------------ 서비스 워커 (업데이트는 사용자가 눌러야 적용)
+startAppUpdates();
 let storeReady = false;
 const storeWait = S.whenReady().then(() => { storeReady = true; });
 function waitScreen() {

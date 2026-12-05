@@ -14,6 +14,7 @@ import { won } from '../fees.js';
 import { LOCK_CHOICES, TEXT_SIZES, addrRoute, ago, allStops, ask, autoLockStatus, btn, commit, currentTextSize, errMsg, go, h, isDark, isSolo, needBackup, prefs, render, setAutoLockEnabled, setLockMs, setMapEnabled, setPrefs, setSt, setTextSize, sheet, smsTemplates, st, stopCamera, tabBar, toast, outbox, say, msgBox, ui, unsent, workerName } from '../core.js';
 import { CHECKS, installCard, runningAsApp } from '../widgets.js';
 import { APP_VERSION } from '../app.js';
+import { settingsUpdateCard } from '../app-update.js';
 
 // 선택지 묶음: .seg 틀 안의 고르는 단추(고른 것은 aria-pressed + 선택 표시)
 const seg = (label, opts, cur, onPick, cls = '') => h('div', { class: 'seg ' + cls, role: 'group', 'aria-label': label },
@@ -84,15 +85,6 @@ async function screenSettings() {
   try { const e = await navigator.storage.estimate(); quota = `${(e.usage / 1048576).toFixed(1)}MB 사용`; } catch {}
   const set = async (patch, msg) => { Object.assign(st, patch); if ('lockMin' in patch) setLockMs(patch.lockMin * 60000); await commit(); if (msg) toast(msg); render(); };
   const solo = isSolo();
-
-  // ---- 도움말·점검
-  const checked = st.deviceCheck && Object.keys(st.deviceCheck).length ? ` (${CHECKS.filter(([k]) => st.deviceCheck[k] && st.deviceCheck[k].result).length}/${CHECKS.length})` : '';
-  const helpGroup = group('help-group', '도움말·점검',
-    h('section', { class: 'card' },
-      h('p', { class: 'small' }, '한 지점에서 무엇을 어떤 순서로 하는지 한 장으로 봅니다.'),
-      btn('현장 처리 순서', () => go('#/help'), 'big'),
-      h('p', { class: 'small' }, '설치·지문·주소 검색·길안내·카메라가 이 휴대폰에서 되는지 눌러 보고, 결과를 담당자에게 보냅니다.'),
-      btn(`현장 점검${checked}`, () => go('#/check'), 'big')));
 
   // ---- 화면: 밝기·글자 크기·고대비 (자주 바꾸고, '자동'이 휴대폰의 어두운 화면을 따라가 어둡게만 보이는 경우가 있어 위쪽에)
   const screenGroup = group('screen', '화면',
@@ -255,6 +247,14 @@ async function screenSettings() {
       setSt(null); location.hash = ''; location.reload();
     }, 'danger'));
 
+  // 저장소 조회 중에 바뀐 업데이트 상태까지 담아 첫 카드에 표시한다.
+  const checked = st.deviceCheck && Object.keys(st.deviceCheck).length ? ` (${CHECKS.filter(([k]) => st.deviceCheck[k] && st.deviceCheck[k].result).length}/${CHECKS.length})` : '';
+  const helpGroup = group('help-group', '도움말·점검', settingsUpdateCard(APP_VERSION),
+    h('section', { class: 'card' },
+      h('p', { class: 'small' }, '한 지점에서 무엇을 어떤 순서로 하는지 한 장으로 봅니다.'),
+      btn('현장 처리 순서', () => go('#/help'), 'big'),
+      h('p', { class: 'small' }, '설치·지문·주소 검색·길안내·카메라가 이 휴대폰에서 되는지 눌러 보고, 결과를 담당자에게 보냅니다.'),
+      btn(`현장 점검${checked}`, () => go('#/check'), 'big')));
   return h('main', { class: 'with-tabs settings' },
     h('header', { class: 'bar' }, h('h1', { class: 'bar-title' }, '설정')),
     helpGroup, screenGroup, meGroup, keepGroup, admin, infoGroup, danger,

@@ -1,7 +1,7 @@
 """실제 SW/PIN/IndexedDB: 최초 설치 문서의 명시 업데이트와 저장 보호.
 
 현재 web 파일에서 app/SW 버전만 바꾸는 로컬 fixture다. 과거 Git 객체나 공개
-서비스를 사용하지 않으며, 실제 50개 파일 캐시·설치·활성화·재시작을 거친다.
+서비스를 사용하지 않으며, 실제 앱 파일 캐시·설치·활성화·재시작을 거친다.
 """
 import base64
 import contextlib
@@ -38,8 +38,13 @@ def update_server():
             if not path.is_relative_to(WEB.resolve()) or not path.is_file():
                 self.send_error(404)
                 return
+            if rel == 'sw.js':
+                self.server.worker_requests += 1
+                if not self.server.script_gate.wait(15) or self.server.script_error:
+                    self.send_error(503)
+                    return
             # Hold a precache-only icon so the first claim occurs after the PIN input.
-            if rel == 'icons/icon-512.png' and not self.server.install_gate.wait(20):
+            if rel == 'icons/icon-512.png' and (not self.server.install_gate.wait(20) or self.server.icon_error):
                 self.send_error(503)
                 return
             data = path.read_bytes()
@@ -63,20 +68,27 @@ def update_server():
 
     server = Server(('127.0.0.1', 0), Handler)
     server.version, server.install_gate = OLD, threading.Event()
+    server.script_gate = threading.Event()
+    server.script_gate.set()
+    server.worker_requests, server.script_error, server.icon_error = 0, False, False
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
         yield server, f'http://127.0.0.1:{server.server_address[1]}/'
     finally:
+        server.script_gate.set()
         server.install_gate.set()
         server.shutdown()
         server.server_close()
 
 
-def unlock(page):
+def unlock(page, *, settings=False):
     page.get_by_placeholder('PIN', exact=True).fill(PIN)
     page.get_by_role('button', name='잠금 해제', exact=True).click()
-    expect(page.get_by_role('region', name='자주 쓰는 기능', exact=True)).to_be_visible()
+    if settings:
+        expect(page.get_by_role('region', name='앱 업데이트', exact=True)).to_contain_text(NEW)
+    else:
+        expect(page.get_by_role('region', name='자주 쓰는 기능', exact=True)).to_be_visible()
 
 
 def prepare(browser, server, url):
@@ -123,11 +135,18 @@ def still_waiting(page, doc):
     assert page.evaluate('navigator.serviceWorker.getRegistration().then(r=>!!r.waiting)')
 
 
-def verify_updated(page, before, doc):
+def add_pending_photo(page):
+    image = io.BytesIO()
+    Image.new('RGB', (8, 8), '#0b7a55').save(image, 'JPEG')
+    page.evaluate("""async data=>{const C=await import('./core.js');C.pendingPhotos.push({stopId:'workflow-1',phase:'BEFORE',lineId:null,
+      file:new File([Uint8Array.from(atob(data),c=>c.charCodeAt(0))],'fixture.jpg',{type:'image/jpeg'}),at:new Date().toISOString(),fileTs:null,geo:null});}""", base64.b64encode(image.getvalue()).decode())
+
+
+def verify_updated(page, before, doc, *, settings=False):
     expect(page.get_by_placeholder('PIN', exact=True)).to_be_visible(timeout=10000)
     assert page.evaluate('window.__updateProbe.documentId') != doc
     assert page.evaluate("import('./app.js').then(A=>A.APP_VERSION)") == NEW
-    unlock(page)
+    unlock(page, settings=settings)
     assert snapshot(page) == before, '업데이트 전 저장된 접수·기록·사진·설정을 보존한다'
     assert page.evaluate("import('./core.js').then(C=>C.autoLockStatus().enabled)") is False
     assert page.evaluate('caches.keys()').count('dg-app-' + NEW) == 1
@@ -143,10 +162,7 @@ def first_document_case(browser, shots):
             expect(page.get_by_role('alert').filter(has_text='잠금을 푼 뒤 업데이트하세요')).to_be_visible()
             still_waiting(page, doc)
             unlock(page)
-            image = io.BytesIO()
-            Image.new('RGB', (8, 8), '#0b7a55').save(image, 'JPEG')
-            page.evaluate("""async data=>{const C=await import('./core.js');C.pendingPhotos.push({stopId:'workflow-1',phase:'BEFORE',lineId:null,
-              file:new File([Uint8Array.from(atob(data),c=>c.charCodeAt(0))],'fixture.jpg',{type:'image/jpeg'}),at:new Date().toISOString(),fileTs:null,geo:null});}""", base64.b64encode(image.getvalue()).decode())
+            add_pending_photo(page)
             update.click()
             expect(page.get_by_role('alert').filter(has_text='사진·기록 저장이 끝난 뒤')).to_be_visible()
             still_waiting(page, doc)
@@ -182,10 +198,102 @@ def controlled_document_case(browser, shots):
             unlock(page)
             assert page.evaluate('window.__updateProbe.initialController') is True
             doc, before = page.evaluate('window.__updateProbe.documentId'), snapshot(page)
-            offer(page, server).click()
-            verify_updated(page, before, doc)
+            page.get_by_role('link', name='설정', exact=True).click()
+            panel = page.get_by_role('region', name='앱 업데이트', exact=True)
+            check = panel.get_by_role('button', name='업데이트 확인', exact=True)
+            feedback = panel.get_by_role('status')
+            expect(check).to_be_in_viewport(timeout=3500)
+            expect(panel).to_contain_text(OLD)
+            typed = page.get_by_label('작업자 이름', exact=True)
+            typed.fill('가상 입력 중')
+            count = server.worker_requests
+            server.script_gate.clear()
+            check.click()
+            busy = panel.get_by_role('button', name='확인 중…', exact=True)
+            expect(busy).to_be_disabled()
+            busy.dispatch_event('click')
+            server.script_gate.set()
+            expect(feedback).to_contain_text('최신 버전입니다')
+            assert server.worker_requests == count + 1, '같은 확인을 중복으로 전송함'
+            expect(typed).to_have_value('가상 입력 중')
+            assert page.evaluate('window.__updateProbe.documentId') == doc
+
+            context.set_offline(True)
+            check.click()
+            expect(feedback).to_contain_text('인터넷에 연결')
+            expect(check).to_be_enabled()
+            context.set_offline(False)
+            server.script_error = True
+            check.click()
+            expect(feedback).to_contain_text('확인하지 못했습니다')
+            expect(check).to_be_enabled()
+            server.script_error = False
+            server.version = NEW
+            server.icon_error = True
+            check.click()
+            expect(feedback).to_contain_text('새 버전을 받지 못했습니다', timeout=20000)
+            expect(panel.get_by_role('button', name='지금 업데이트', exact=True)).to_have_count(0)
+            assert page.evaluate("import('./app.js').then(A=>A.APP_VERSION)") == OLD
+            server.icon_error = False
+            server.install_gate.clear()
+            check.click()
+            expect(feedback).to_contain_text('새 버전을 받는 중')
+            expect(panel.get_by_role('button', name='지금 업데이트', exact=True)).to_have_count(0)
+            page.get_by_role('link', name='목록', exact=True).click()
+            server.install_gate.set()
+            banner = page.get_by_role('button', name='업데이트', exact=True)
+            expect(banner).to_be_visible(timeout=20000)
+            page.get_by_role('link', name='설정', exact=True).click()
+            apply = panel.get_by_role('button', name='지금 업데이트', exact=True)
+            expect(apply).to_be_in_viewport()
+            expect(banner).to_be_hidden()
+            still_waiting(page, doc)
+            page.screenshot(path=str(shots / 'settings-update-ready.png'))
+            add_pending_photo(page)
+            apply.click()
+            expect(feedback).to_contain_text('사진·기록 저장이 끝난 뒤')
+            still_waiting(page, doc)
+            page.evaluate("import('./core.js').then(C=>C.flushPhotos())")
+            before = snapshot(page)
+            assert len(before['photos']) == 1
+            context.set_offline(True)
+            apply.click()
+            verify_updated(page, before, doc, settings=True)
             page.screenshot(path=str(shots / 'controlled-document-updated.png'), full_page=True)
-            print('PASS: 기존 controller 문서의 명시 업데이트/PIN/자료보존', flush=True)
+            print('PASS: 설정에서 실제 새 버전 확인, 최신·통신 실패·재시도·설치 중 상태, 같은 자리에서 오프라인 적용/PIN/자료 보존', flush=True)
+        finally:
+            context.close()
+
+
+def first_install_retry(browser):
+    with update_server() as (server, url):
+        server.install_gate.set()
+        server.icon_error = True
+        context = browser.new_context(viewport={'width':320, 'height':568})
+        try:
+            page = context.new_page()
+            page.goto(url)
+            page.get_by_placeholder('숫자 6자리 이상').fill(PIN)
+            page.get_by_placeholder('한 번 더', exact=True).fill(PIN)
+            page.get_by_role('button', name='PIN 설정', exact=True).click()
+            expect(page.get_by_role('button', name='이 휴대폰만으로 사용', exact=True)).to_be_visible()
+            seed(page, {'textSize':'xl'}, registered=False)
+            page.get_by_role('link', name='설정', exact=True).click()
+            panel = page.get_by_role('region', name='앱 업데이트', exact=True)
+            feedback = panel.get_by_role('status')
+            expect(feedback).to_contain_text('새 버전을 받지 못했습니다', timeout=20000)
+            server.icon_error = False
+            server.install_gate.clear()
+            check = panel.get_by_role('button', name='업데이트 확인', exact=True)
+            check.click()
+            expect(feedback).to_contain_text('앱을 처음 준비')
+            expect(panel.get_by_role('button', name='지금 업데이트', exact=True)).to_have_count(0)
+            server.install_gate.set()
+            expect(check).to_be_enabled(timeout=20000)
+            check.click()
+            expect(feedback).to_contain_text('최신 버전입니다')
+            assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+            print('PASS: 첫 설치 실패 후 화면에서 재등록, 첫 설치를 업데이트와 구분 · 320px 큰 글씨', flush=True)
         finally:
             context.close()
 
@@ -198,6 +306,7 @@ def main():
         try:
             first_document_case(browser, output)
             controlled_document_case(browser, output)
+            first_install_retry(browser)
         finally:
             browser.close()
 
