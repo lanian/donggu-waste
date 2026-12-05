@@ -1,6 +1,6 @@
 import { TEXT_SIZES, btn, currentTextSize, h, handoff, msgBox, photoJpeg, say, setTextSize, startCamera, stepFlush, stopCamera, toast } from '../core.js';
 import { markAcknowledged, removableWorkIds, removeAcknowledged, verifyWorkAck } from '../guest-ack.js';
-import { collectEntry, collectionNeedsReason, createWorkFile, intakeEntry, outcome, unloadEntry, workFileRanges } from '../guest-work.js';
+import { collectEntry, collectionNeedsReason, createWorkFile, draftForKind, intakeEntry, outcome, unloadEntry, updateWorkDraft, workDrafts, workFileRanges } from '../guest-work.js';
 import { frozenDraft, recordStage, savedCollection } from './guest-records.js';
 
 import { isGuestWork as workList } from '../guest-list.js';
@@ -43,8 +43,7 @@ function editWork({body, group, draft, address, update, active, finish, confirm,
       if (generationAtInput !== generation) return;
       await update(group.ticket, current => {
         checkVisit(current);
-        if (current.draft && current.draft.id !== draft.id) throw new Error('다른 기록을 입력 중입니다. 배차 화면을 다시 여세요.');
-        current.draft = {...draft, values:snapshot};
+        updateWorkDraft(current, {...draft, values:snapshot});
       });
     });
     const operation = pending;
@@ -357,7 +356,7 @@ function editWork({body, group, draft, address, update, active, finish, confirm,
     closing = true;
     try {
       await pending.catch(() => {});
-      await update(group.ticket, current => { if (current.draft?.id === draft.id) current.draft = null; });
+      await update(group.ticket, current => updateWorkDraft(current, draft, {remove:true}));
       if (connected()) finish();
     } catch (e) { if (connected()) say(message,e.message,true); } finally { closing = false; }
   }, 'ghost big');
@@ -380,14 +379,13 @@ function editWork({body, group, draft, address, update, active, finish, confirm,
       await pending.catch(() => {});
       await update(group.ticket, current => {
         checkVisit(current);
-        if (current.draft && current.draft.id !== draft.id) throw new Error('다른 초안이 열려 있습니다. 목록을 다시 여세요.');
         const index = current.entries.findIndex(e => e.id === entry.id || (kind==='collection' && e.kind===kind && e.seq===entry.seq));
         if (index < 0) current.entries.push(entry);
         else {
           if (index < current.exported || current.entries[index].id !== entry.id) throw new Error('이 방문의 결과가 이미 저장되었습니다. 목록을 다시 여세요.');
           current.entries[index] = entry;
         }
-        current.draft = null;
+        updateWorkDraft(current, draft, {remove:true});
       });
       if (connected()) { toast(title+' 저장 완료'); finish(); }
     } catch (e) {
@@ -412,7 +410,11 @@ function editWork({body, group, draft, address, update, active, finish, confirm,
       h('div',{class:'pickup-size'},h('label',{for:size.id},'화면 크기'),size));
     form.append(head, content, message, h('div',{class:'pickup-secondary'},back,discard),
       h('div',{class:'footbar pickup-footer'},summary,submit));
-  } else form.append(heading, ...(records ? [h('p',{class:'small'},group.crew+' · '+group.work_date+' · 발급 '+group.issue_no+'번')] : []), content, message, submit, back, discard);
+  } else {
+    form.append(heading);
+    if (records || kind === 'intake') form.append(h('p',{class:'small'},group.crew+' · '+group.work_date+' · 발급 '+group.issue_no+'번'));
+    form.append(content, message, submit, back, discard);
+  }
   if (readOnly) {
     for (const control of form.querySelectorAll('input, textarea, select, button')) {
       if (control !== back && control !== discard && control.id !== 'pickup-screen-size') control.disabled = true;
@@ -430,7 +432,8 @@ export function guestWorkControls({list, groups, update, body, active, finish, c
     entries:[], exported:0, draft:null, revision:0, entry_until:list.entry_until,
   }) : null;
   const start = (kind, stop, previous, group = current) => {
-    if (group.draft) { resume(group); return; }
+    const existing = draftForKind(group, kind);
+    if (existing) { resume(group, existing); return; }
     const draft = {id:previous?.id ?? crypto.randomUUID(),kind};
     if (kind === 'collection') {
       draft.seq = stop.seq;
@@ -446,12 +449,12 @@ export function guestWorkControls({list, groups, update, body, active, finish, c
     openDraft(group,draft,stop?.address);
   };
   function openDraft(group,draft,address) {
-    editWork({body,group,draft,address,update,active,confirm,onRecordBack,readOnly:frozenDraft(group),
+    editWork({body,group,draft,address,update,active,confirm,onRecordBack,readOnly:frozenDraft(group, draft),
       finish:() => finish(draft.kind === 'collection' && group.ticket === list?.ticket ? draft.seq : undefined)});
   }
-  function resume(group) {
-    const address = group.ticket === list?.ticket && list.stops.find(stop => stop.seq === group.draft.seq)?.address;
-    openDraft(group,group.draft,address);
+  function resume(group, draft) {
+    const address = group.ticket === list?.ticket && list.stops.find(stop => stop.seq === draft.seq)?.address;
+    openDraft(group,draft,address);
   }
   const visits = new Map(), archived = new Set(current?.archivedStops), acknowledged = new Set(current?.acknowledged);
   current?.entries.forEach((entry,index) => { if (entry.kind === 'collection') visits.set(entry.seq,{entry,index}); });
@@ -466,16 +469,16 @@ export function guestWorkControls({list, groups, update, body, active, finish, c
     const tone = previous ? (complete ? 'done' : 'attention') : 'pending';
     if (previous && visit.index < current.exported)
       return {status,tone,transfer:ack ? 'PC 반영 확인' : '결과 파일에 담았습니다.'};
-    const editing = current.draft?.kind === 'collection' && current.draft.seq === stop.seq;
+    const visitDraft = draftForKind(current, 'collection');
+    const editing = visitDraft?.kind === 'collection' && visitDraft.seq === stop.seq;
     const label = editing ? '이어쓰기' : previous ? '수정' : '기록';
     const draftStatus = previous ? status+' · 수정 중' : '작성 중';
     return {status:editing ? draftStatus : status,tone:editing ? 'editing' : tone,
-      action:btn(label, () => editing ? resume(current) : start('collection',stop,previous),'dispatch-record',
-        {'aria-label':stop.seq+'번 수거 결과 '+label,disabled:!!(current.delivery || (current.draft && !editing))})};
+      action:btn(label, () => editing ? resume(current, visitDraft) : start('collection',stop,previous),'dispatch-record',
+        {'aria-label':stop.seq+'번 수거 결과 '+label,disabled:!!(current.delivery || (visitDraft && !editing))})};
   }
   const actions = current && !list.entry_until && !current.closed ? h('div', {class:'guest-work-actions'},
-    btn('현장 접수 추가', () => start('intake'),'big',{disabled:!!(current.draft || current.delivery)}),
-    btn('하차 기록 추가', () => start('unload'),'big',{disabled:!!(current.draft || current.delivery)})) : null;
+    btn('하차 기록 추가', () => start('unload'),'big',{disabled:!!(draftForKind(current, 'unload') || current.delivery)})) : null;
   function readAck(group) {
     const video = h('video', {playsinline:true, muted:true, class:'cam'}), message = msgBox();
     const title = h('h2', {tabindex:'-1'}, 'PC 반영 확인 QR 읽기');
@@ -601,7 +604,7 @@ export function guestWorkControls({list, groups, update, body, active, finish, c
         const isIntake = entry.kind === 'intake', label = isIntake ? '현장 접수' : '하차 기록';
         const detail = isIntake ? entry.address+' · '+entry.items.map(it=>it.name+' '+it.qty+'개').join(', ') :
           entry.site+' · '+entry.weight_kg+'kg';
-        return h('li',{},label+' · '+detail+state, !sending && i>=group.exported && !group.draft && !group.delivery ?
+        return h('li',{},label+' · '+detail+state, !sending && i>=group.exported && !draftForKind(group,entry.kind) && !group.delivery ?
           btn(label+' 수정',()=>start(entry.kind,null,entry,group),'ghost') : null);
       })) : null;
     return h(records ? 'div' : 'section', records ? {} : panel, records ? null : heading,
@@ -609,8 +612,8 @@ export function guestWorkControls({list, groups, update, body, active, finish, c
         '저장 '+group.entries.length+'건 · 파일에 담은 기록 '+group.exported+'건 · PC 반영 확인 '+acknowledged.size+'건') : null,
       !records && group.archivedCount ? h('p',{class:'small'},'PC 반영 확인 후 정리한 기록 '+group.archivedCount+'건') : null,
       !records && group.delivery ? h('p',{class:'small',role:'status'},'전달을 마치려면 같은 결과 파일을 다시 저장하거나 공유하세요.') : null,
-      !records && !sending && group.draft ? btn('입력 중인 '+({collection:'수거 결과',intake:'현장 접수',unload:'하차 기록'}[group.draft.kind])+
-        (frozenDraft(group) ? ' 초안 확인' : ' 이어쓰기'),()=>resume(group),'primary big',{disabled:!!group.delivery}) : null,
+      ...(!records && !sending ? workDrafts(group).map(draft => btn('입력 중인 '+({collection:'수거 결과',intake:'현장 접수',unload:'하차 기록'}[draft.kind])+
+        (frozenDraft(group, draft) ? ' 초안 확인' : ' 이어쓰기'),()=>resume(group, draft),'primary big',{disabled:!!group.delivery})) : []),
       !sending ? savedRows : null,
       ...files, group.entries.length ? h('p',{class:'small'},'파일을 PC 담당자에게 전달하세요. PC의 [결과 가져오기 → 현장 업무 결과 확인]에서 반영합니다.') : null,
       group.exported > acknowledged.size && !group.delivery ? btn('PC 반영 확인 QR 읽기', () => readAck(group), 'big') : null,
@@ -620,13 +623,13 @@ export function guestWorkControls({list, groups, update, body, active, finish, c
       removable.length ? btn('반영한 기록 정리', async () => {
         const remaining = group.entries.length - removable.length;
         const detail = group.crew+'의 PC 반영을 확인한 '+removable.length+'건을 이 휴대폰에서 지웁니다.' +
-          (remaining ? ' 나머지 '+remaining+'건은 보관합니다.' : '') + (group.draft ? ' 입력 중인 초안도 보관합니다.' : '');
+          (remaining ? ' 나머지 '+remaining+'건은 보관합니다.' : '') + (workDrafts(group).length ? ' 입력 중인 초안도 보관합니다.' : '');
         if (!await confirm('확인된 현장 기록을 정리할까요?',detail,'반영 확인 후 정리','danger')) return;
         try {
           await update(group.ticket, target => {
             removeAcknowledged(target, removable);
             const visitsFinished = past || list.stops.every(stop => target.archivedStops.includes(stop.seq));
-            if (visitsFinished && !target.entries.length && !target.draft) {
+            if (visitsFinished && !target.entries.length && !workDrafts(target).length) {
               target.closed=true;
               delete target.return_key; delete target.ack_pc;
             }
@@ -635,12 +638,13 @@ export function guestWorkControls({list, groups, update, body, active, finish, c
         } catch (e) { if (active()) say(msg,e.message,true); }
       },'ghost big') : null,
       sending && savedRows ? h('details',{},h('summary',{},'저장한 기록 보기'),savedRows) : null,
-      sending && group.draft ? h('p',{class:'small'},'작성 중인 초안은 배차와 현장 기록에서 저장하면 보낼 수 있습니다.') : null, msg);
+      sending && workDrafts(group).length ? h('p',{class:'small'},'작성 중인 초안은 배차와 현장 기록에서 저장하면 보낼 수 있습니다.') : null, msg);
   }
-  let visible = groups.filter(g=>!g.closed && (g.entries.length || g.draft));
+  let visible = groups.filter(g=>!g.closed && (g.entries.length || workDrafts(g).length));
   if (sending && current) {
     const past = visible.filter(g=>g.ticket !== current.ticket);
     visible = current.entries.length ? [current, ...past] : [...past, current];
   }
-  return {actions, stopControls, logs:records ? [] : visible.map(history), resumeDraft:resume, detailsFor:history};
+  return {actions, stopControls, logs:records ? [] : visible.map(history), resumeDraft:resume, detailsFor:history,
+    openIntake:() => start('intake')};
 }

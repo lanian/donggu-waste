@@ -1,4 +1,25 @@
 // 업무 QR을 받은 휴대폰이 담당 PC에 보낼 수거 기록.
+export function workDrafts(group) {
+  return [group?.draft, group?.intakeDraft].filter(Boolean);
+}
+
+export function draftForKind(group, kind) {
+  return workDrafts(group).find(draft => kind === 'intake' ? draft.kind === 'intake' : draft.kind !== 'intake');
+}
+
+// 기존 단일 초안은 그대로 읽는다. 두 종류를 함께 작성할 때에만 현장 접수를 따로 보관한다.
+export function updateWorkDraft(group, draft, {remove = false} = {}) {
+  const current = draftForKind(group, draft.kind);
+  if (current && current.id !== draft.id) throw new Error('다른 기록을 입력 중입니다. 배차 화면을 다시 여세요.');
+  const remaining = workDrafts(group).filter(item => item.id !== draft.id);
+  if (!remove) remaining.push(draft);
+  const intake = remaining.find(item => item.kind === 'intake');
+  const visit = remaining.find(item => item.kind !== 'intake');
+  group.draft = visit || intake || null;
+  if (visit && intake) group.intakeDraft = intake;
+  else delete group.intakeDraft;
+}
+
 function number(value, label, max = 9999, min = 0) {
   if (!/^\d+$/.test(String(value)) || Number(value) < min || Number(value) > max)
     throw new Error(label + '에 ' + min + '~' + max + ' 사이의 정수를 입력하세요.');

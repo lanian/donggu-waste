@@ -7,7 +7,7 @@ import { finalUnloadState, TOLL_GUIDANCE } from '../final-unload.js';
 import { appLogo, btn, commit, flushSteps, go, h, isSolo, lockNow, mdOf, outbox, pcStops, pcWorkDate, pendingPhotos, render, saveFailed, st, tabBar, themeToggle, toast, todayKST, ui } from '../core.js';
 import { navBtn, unloadLoc } from '../widgets.js';
 import { screenMode } from './mode.js';
-import { guestRecordSummary, loadGuestList, openGuestRecords, startGuestDispatch } from './guest-list.js';
+import { fieldIntakeRoute, guestRecordSummary, loadGuestList, openGuestRecords, startGuestDispatch } from './guest-list.js';
 import { isGuestWork } from '../guest-list.js';
 import { screenHomeSolo } from './solo.js';
 import { openFinder } from './find.js';
@@ -20,8 +20,9 @@ async function screenHome() {
   if (!st.mode) return screenMode();
   if (isSolo()) return screenHomeSolo();
   const registered = !!(await S.getRaw('pc')) && !!(await S.getRaw('device'));
-  const [guest, records] = await Promise.all([registered ? null : loadGuestList().catch(() => null),
+  const [received, records] = await Promise.all([loadGuestList().catch(() => null),
     guestRecordSummary().catch(() => ({available:true, count:0, drafts:0, readFailed:true}))]);
+  const guest = registered ? null : received;
   const ob = outbox();  // 화면 표시용: 보낼 기록(어느 파일에도 없음) · 확인 대기(보냈지만 D-코드 전)
   const dl = st.daylist;
   const wd = pcWorkDate();
@@ -150,6 +151,7 @@ async function screenHome() {
     h('h2', { class: 'section-label' }, '자주 쓰는 기능'),
     records.readFailed ? h('p',{class:'msg err',role:'alert'},'현장 기록을 읽지 못했습니다. [현장 기록 보기]를 눌러 다시 확인하세요.') : null,
     h('div', { class: 'grid2' },
+      !registered || received || records.available ? btn('현장 접수 추가', () => go(fieldIntakeRoute), 'big intake-btn') : null,
       registered ? btn('오늘 목록 받기', () => go('#/scan'), 'big') : null,
       btn('종이 배차표에서 목록 받기', () => go('#/guest-list/paper'), 'big'),
       deviceWork ? btn(sendTool, () => go('#/export'), 'big' + (stale ? ' warn' : '')) : null,

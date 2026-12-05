@@ -1,33 +1,35 @@
 import { btn, go, h } from '../core.js';
+import { workDrafts } from '../guest-work.js';
 
 export const recordsRoute = '#/guest-list/records';
 const stages = ['파일에 담기 전', 'PC 확인 대기', 'PC 반영 확인'];
 
 export function retainedRecords(groups, today) {
-  return groups.filter(g => (!g.closed && (g.entries.length || g.draft || g.delivery)) ||
+  return groups.filter(g => (!g.closed && (g.entries.length || workDrafts(g).length || g.delivery)) ||
     (g.archivedCount && g.work_date >= today));
 }
 
-export function frozenDraft(group) {
-  const draft = group.draft;
+export function frozenDraft(group, draft) {
   if (!draft) return false;
   if (draft.kind === 'collection' && group.archivedStops?.includes(draft.seq)) return true;
   return group.entries.slice(0, group.exported || 0).some(entry => entry.id === draft.id ||
     (draft.kind === 'collection' && entry.kind === 'collection' && draft.seq === entry.seq));
 }
 
-export const canResumeDraft = group => !!group.draft && !group.closed && !group.delivery && !frozenDraft(group);
+const canResumeDraft = (group, draft) => !group.closed && !group.delivery && !frozenDraft(group, draft);
 const draftName = draft => draft.kind === 'collection' ? draft.seq + '번 수거 결과' :
   draft.kind === 'intake' ? '현장 접수' : '하차 기록';
 
 export function recordSummary(groups, today) {
-  const kept = retainedRecords(groups, today), drafts = kept.filter(canResumeDraft);
+  const kept = retainedRecords(groups, today);
+  const drafts = kept.flatMap(group => workDrafts(group).filter(draft => canResumeDraft(group, draft))
+    .map(draft => ({group, draft})));
   const single = drafts.length === 1 ? drafts[0] : null;
   return {
-    available:kept.length > 0, count:kept.reduce((n, g) => n + (g.closed ? 0 : g.entries.length + Number(!!g.draft)), 0),
+    available:kept.length > 0, count:kept.reduce((n, g) => n + (g.closed ? 0 : g.entries.length + workDrafts(g).length), 0),
     drafts:drafts.length,
-    single:single && {ticket:single.ticket, id:single.draft.id,
-      label:[single.work_date, single.crew, '발급 ' + single.issue_no + '번', draftName(single.draft)].join(' · ')},
+    single:single && {ticket:single.group.ticket, id:single.draft.id,
+      label:[single.group.work_date, single.group.crew, '발급 ' + single.group.issue_no + '번', draftName(single.draft)].join(' · ')},
   };
 }
 
@@ -76,10 +78,12 @@ export function showRecordDirectory(body, {groups, today, filters, openDraft, de
     });
     if (group.archivedCount) panel.append(h('p', {class:'small'}, 'PC 반영 확인 후 정리한 기록 ' + group.archivedCount + '건'));
     if (group.closed) return panel;
-    if (group.draft && !group.delivery) {
-      const editable = canResumeDraft(group);
-      panel.append(btn(draftName(group.draft) + (editable ? ' 이어쓰기' : ' 초안 확인'), () => openDraft(group),
-        editable ? 'primary record-resume' : 'record-resume'));
+    if (!group.delivery) {
+      for (const draft of workDrafts(group)) {
+        const editable = canResumeDraft(group, draft);
+        panel.append(btn(draftName(draft) + (editable ? ' 이어쓰기' : ' 초안 확인'), () => openDraft(group, draft),
+          editable ? 'primary record-resume' : 'record-resume'));
+      }
     }
     if (group.delivery) panel.append(h('p', {class:'small'}, '결과 파일 전달 중 · 같은 파일을 다시 저장하거나 공유하세요.'));
     if (!group.entries.length && !group.delivery) return panel;
@@ -106,7 +110,7 @@ export function showRecordDirectory(body, {groups, today, filters, openDraft, de
   }
   function showGroups() {
     const matches = ordered.filter(g => (!filters.day || filters.day === g.work_date) &&
-      (!filters.crew || filters.crew === g.crew) && (!filters.draftsOnly || (!g.closed && g.draft)));
+      (!filters.crew || filters.crew === g.crew) && (!filters.draftsOnly || (!g.closed && workDrafts(g).length)));
     count.textContent = '배차 ' + matches.length + '건';
     results.replaceChildren(...(matches.length ? matches.map(g => card(g, matches.length === 1)) :
       [h('p', {class:'empty'}, '조건에 맞는 현장 기록이 없습니다.')]));
@@ -120,7 +124,7 @@ export function showRecordDirectory(body, {groups, today, filters, openDraft, de
   const crews = [...new Set(ordered.map(g => g.crew))].sort((a, b) => a.localeCompare(b, 'ko'));
   const form = h('div', {class:'record-filters'}, selector('작업일', 'day', '전체 날짜', days),
     selector('수거팀', 'crew', '전체 팀', crews));
-  if (ordered.some(g => !g.closed && g.draft)) {
+  if (ordered.some(g => !g.closed && workDrafts(g).length)) {
     const drafts = h('input', {type:'checkbox', checked:filters.draftsOnly});
     drafts.addEventListener('change', () => { filters.draftsOnly = drafts.checked; showGroups(); });
     form.append(h('label', {class:'record-draft-filter'}, drafts, '작성 중인 기록만'));

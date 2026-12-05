@@ -5,6 +5,8 @@ from uuid import UUID
 
 from playwright.sync_api import expect, sync_playwright
 
+from test_guest_list_workflow import install_camera
+from test_guest_mobile_guards import guest_qr
 from test_review_ui import PIN, mobile_server, unlock
 from test_workflow_mobile import open_mobile, route, seed
 
@@ -115,6 +117,68 @@ def check_offline_resume(browser, url):
         ctx.close()
 
 
+def check_field_intake_access(browser, url):
+    ctx, page = open_mobile(browser, url)
+    button = lambda label: page.get_by_role('button', name=label, exact=True)
+    try:
+        dates = seed(page, registered=False)
+        home = page.get_by_role('region', name='자주 쓰는 기능')
+        home.get_by_role('button', name='현장 접수 추가', exact=True).click(timeout=3000)
+        expect(button('현장 업무 QR 읽기')).to_be_visible()
+        button('현장 업무 QR 읽기').click()
+        expect(page.get_by_text('열쇠 QR을 비추세요', exact=True)).to_be_visible()
+        button('현장 접수로 돌아가기').click()
+        expect(button('현장 업무 QR 읽기')).to_be_visible()
+
+        team = group('가상 현장팀', dates['today'], 3)
+        stop = dict(seq=1, address='가상로 1', dong='가상동', items=[dict(name='의자', spec='', qty=1, unit='개')])
+        work = dict(schema='dg.guest-work/1', work_date=dates['today'], crew=team['crew'], crew_id='fixture',
+                    issue_no=3, assign_ver=1, ticket=team['ticket'], return_key=team['return_key'], stops=[stop])
+        readonly = {k:v for k,v in work.items() if k not in ('ticket','return_key')}
+        readonly['schema'] = 'dg.guest-list/1'
+        install_camera(page, size=(48, 48))
+        page.evaluate("frames => { window.framesToScan = frames; window.jsQR = () => framesToScan.length ? {data:framesToScan.shift()} : null; }", guest_qr(readonly))
+        button('현장 업무 QR 읽기').click()
+        expect(page.get_by_text('현장 접수를 작성할 수거팀의 현장 업무 QR을 읽어 주세요.', exact=True)).to_be_visible()
+        page.evaluate("frames => { window.framesToScan = frames; }", guest_qr(work))
+        button('QR 다시 읽기').click()
+        expect(page.get_by_label('신청인', exact=True)).to_be_visible()
+        button('배차로 돌아가기').click()
+        expect(button('현장 접수 추가')).to_be_in_viewport()
+        assert button('현장 접수 추가').evaluate("(b) => !!(b.compareDocumentPosition(document.querySelector('.dispatch-itinerary')) & Node.DOCUMENT_POSITION_FOLLOWING)")
+        button('1번 수거 결과 기록').click()
+        page.get_by_label('변동·미수거 사유').fill('기존 가상 기록')
+        button('배차로 돌아가기').click()
+        expect(button('현장 접수 추가')).to_be_enabled()
+        route(page, '#/home')
+        home.get_by_role('button', name='현장 접수 추가', exact=True).click()
+        expect(page.get_by_label('신청인', exact=True)).to_be_visible()
+        for label, value in [('신청인','가상 접수'), ('연락처','01000001234'), ('배출 주소','가상로 2'), ('품목명','가상 의자')]:
+            page.get_by_label(label, exact=True).fill(value)
+        button('배차로 돌아가기').click()
+        route(page, '#/home')
+        button('현장 기록 이어보기').click()
+        expect(button('1번 수거 결과 이어쓰기')).to_be_visible()
+        button('현장 접수 이어쓰기').click()
+        expect(page.get_by_label('신청인', exact=True)).to_have_value('가상 접수')
+        button('현장 접수 저장').click()
+        button('1번 수거 결과 이어쓰기').click()
+        expect(page.get_by_label('변동·미수거 사유')).to_have_value('기존 가상 기록')
+        saved = page.evaluate("import('./store.js').then(s => s.getSecure('guestWorkJournal'))")
+        assert len(saved[0]['entries']) == 1 and saved[0]['entries'][0]['kind'] == 'intake'
+        assert saved[0]['draft']['kind'] == 'collection'
+
+        for restricted in (readonly, {**work, 'work_date':dates['yesterday'], 'entry_until':dates['today']}):
+            put(page, [], restricted)
+            route(page, '#/guest-list')
+            button('오늘 현장 접수').click()
+            expect(button('현장 업무 QR 읽기')).to_be_visible()
+            expect(page.get_by_label('신청인', exact=True)).to_have_count(0)
+        print('PASS 개인폰 홈·배차 상단 현장 접수, 수거 초안과 독립 저장·복귀, 업무 QR 안내')
+    finally:
+        ctx.close()
+
+
 def main():
     with mobile_server() as url, sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=os.getenv('CHROME') or pw.chromium.executable_path)
@@ -211,6 +275,7 @@ def main():
             print('PASS 홈에서 초안 직접 복원, 여러 팀·날짜·발급 회차 선택, 부분 PC 반영, 필터 복귀와 잠금')
             check_record_guards(browser, url)
             check_offline_resume(browser, url)
+            check_field_intake_access(browser, url)
         finally:
             ctx.close()
             browser.close()

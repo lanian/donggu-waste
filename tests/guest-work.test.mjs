@@ -1,13 +1,29 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { validateGuestList } from '../web/guest-list.js';
-import { collectEntry, createWorkFile, workFileRanges } from '../web/guest-work.js';
+import { collectEntry, createWorkFile, draftForKind, updateWorkDraft, workDrafts, workFileRanges } from '../web/guest-work.js';
 
 const ticket = 'opaque-pc-ticket';
 const key = crypto.getRandomValues(new Uint8Array(32));
 const visit = {seq: 3, address: '가상로 5', dong: '시험동', items: [{name:'의자', spec:'', qty:3, unit:'개'}]};
 const work = {schema:'dg.guest-work/1', crew:'시험팀', crew_id:'test', assign_ver:1, issue_no:9,
   work_date:'2030-01-01', stops:[visit], ticket, return_key:Buffer.from(key).toString('base64url')};
+
+test('이전 접수 초안도 하차와 함께 보관하고 선택한 초안만 변경한다', () => {
+  const intake = {kind:'intake', id:'draft-a', values:{address:'가상길'}};
+  const unload = {kind:'unload', id:'draft-b', values:{site:'시험장'}};
+  const group = {draft:intake};
+  updateWorkDraft(group, unload);
+  assert.deepEqual(workDrafts(group), [unload, intake]);
+  assert.throws(() => updateWorkDraft(group, {...unload, id:'new-unload'}));
+  assert.throws(() => updateWorkDraft(group, {...intake, id:'new-intake'}, {remove:true}));
+  assert.deepEqual(draftForKind(group, 'intake'), intake);
+  updateWorkDraft(group, unload, {remove:true});
+  assert.deepEqual(workDrafts(group), [intake]);
+  updateWorkDraft(group, unload);
+  updateWorkDraft(group, intake, {remove:true});
+  assert.deepEqual(workDrafts(group), [unload]);
+});
 
 test('업무 QR만 결과 열쇠와 발급표를 받는다', () => {
   assert.equal(validateGuestList(work), work);

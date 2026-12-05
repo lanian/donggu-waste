@@ -1,4 +1,5 @@
 import { concat, eq, importEcdsaPub, sha256, toHex } from './proto.js';
+import { workDrafts } from './guest-work.js';
 
 const enc = new TextEncoder(), magic = enc.encode('DGACKKEY');
 const invalid = () => new Error('이 배차에서 보낸 기록과 일치하는 PC 반영 확인 QR을 읽어 주세요.');
@@ -48,9 +49,10 @@ export function markAcknowledged(group, proof) {
 export function removableWorkIds(group) {
   if (group.closed || group.delivery) return [];
   const acknowledged = new Set(group.acknowledged);
-  const draft = group.draft;
+  const drafts = workDrafts(group);
   return group.entries.slice(0, group.exported).filter(entry => acknowledged.has(entry.id) &&
-    entry.id !== draft?.id && !(entry.kind === 'collection' && draft?.kind === 'collection' && entry.seq === draft.seq)
+    !drafts.some(draft => entry.id === draft.id ||
+      (entry.kind === 'collection' && draft.kind === 'collection' && entry.seq === draft.seq))
   ).map(entry => entry.id);
 }
 

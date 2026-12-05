@@ -1,7 +1,8 @@
 import { GuestScan, guestListExpiry, guestUpdate, isGuestWork } from '../guest-list.js';
 import * as S from '../store.js';
 import { guestWorkControls } from './guest-work.js';
-import { canResumeDraft, recordSummary, recordsRoute, retainedRecords, showRecordDirectory } from './guest-records.js';
+import { draftForKind, workDrafts } from '../guest-work.js';
+import { recordSummary, recordsRoute, retainedRecords, showRecordDirectory } from './guest-records.js';
 import { destinationActions, destinationTitle, showGuestMap } from './guest-route.js';
 import { nearbyPanel, sameDisposalAddress } from '../widgets.js';
 import { backBtn, btn, go, h, msgBox, onLock, render, say, sheet, st, startCamera, stopCamera, tabBar, toast, todayKST } from '../core.js';
@@ -10,7 +11,7 @@ const STORE = 'guestList';
 const WORK = 'guestWorkJournal';
 export async function pendingGuestRecords() {
   const groups = await S.getSecure(WORK) || [];
-  return groups.reduce((count, group) => count + (group.closed ? 0 : group.entries.length + Number(!!group.draft)), 0);
+  return groups.reduce((count, group) => count + (group.closed ? 0 : group.entries.length + workDrafts(group).length), 0);
 }
 export async function guestRecordSummary() {
   return recordSummary(await S.getSecure(WORK) || [], todayKST());
@@ -65,14 +66,15 @@ export function startGuestDispatch() {
 function leaveGuest() { scanOnEntry = false; leaveView?.(); leaveView = null; }
 onLock(() => { visitFromMap = null; requestedDraft = null; recordOrigin = '#/home'; leaveGuest(); });
 const paperRoute = '#/guest-list/paper';
+export const fieldIntakeRoute = '#/guest-list/intake';
 window.addEventListener('hashchange', () => {
   if (location.hash !== '#/guest-list') visitFromMap = null;
   if (location.hash !== recordsRoute) { requestedDraft = null; recordOrigin = '#/home'; }
-  if (![paperRoute, '#/guest-list', recordsRoute].includes(location.hash)) leaveGuest();
+  if (![paperRoute, '#/guest-list', recordsRoute, fieldIntakeRoute].includes(location.hash)) leaveGuest();
 });
 window.addEventListener('pagehide', () => { requestedDraft = null; recordOrigin = '#/home'; leaveGuest(); });
 window.addEventListener('pageshow', (event) => {
-  if (event.persisted && [paperRoute, '#/guest-list', recordsRoute, '#/map', '#/map/dispatch', '#/export'].includes(location.hash)) render();
+  if (event.persisted && [paperRoute, '#/guest-list', recordsRoute, fieldIntakeRoute, '#/map', '#/map/dispatch', '#/export'].includes(location.hash)) render();
 });
 
 // 목록과 홈 지도에서 같은 방문 순서, 기록 상태, 다음 수거지를 사용한다.
@@ -93,6 +95,7 @@ export async function screenGuestList({sending = false, mapView = null} = {}) {
   leaveGuest();
   const owner = st, route = location.hash;
   const paper = route === paperRoute;
+  const intake = route === fieldIntakeRoute && !sending && !mapView;
   const records = route === recordsRoute && !sending && !mapView;
   const view = h('main', { class: sending ? 'with-tabs' : '' }), body = h('section', { class: records ? 'record-directory' : sending ? '' : 'card' });
   const controller = new AbortController();
@@ -112,15 +115,15 @@ export async function screenGuestList({sending = false, mapView = null} = {}) {
     const today = todayKST();
     const list = await readCurrent(today);
     const all = await S.getSecure(WORK) || [];
-    const kept = all.filter(g => g.work_date >= today || (!g.closed && (g.entries.length || g.draft || g.delivery)));
+    const kept = all.filter(g => g.work_date >= today || (!g.closed && (g.entries.length || workDrafts(g).length || g.delivery)));
     if (kept.length !== all.length) await S.putSecure(WORK, kept, {recoverOnFailure:false});
     return [list, kept];
   });
   if (!alive()) return view;
   saved = stored;
   if (mapView && !saved) { leaveGuest(); return null; }
-  const heading = h('h1', { class: 'bar-title' }, sending ? '결과 보내기' : records ? '현장 기록' : '배차와 현장 기록');
-  const bar = h('header', {class:'bar'}, backBtn(), heading);
+  const heading = h('h1', { class: 'bar-title' }, sending ? '결과 보내기' : records ? '현장 기록' : intake ? '현장 접수' : '배차와 현장 기록');
+  const bar = h('header', {class:'bar'}, intake ? backBtn('#/guest-list') : backBtn(), heading);
   if (!mapView) view.append(bar, body);
   if (sending) view.append(tabBar('send'));
   const onNewDay = () => {
@@ -171,22 +174,23 @@ export async function screenGuestList({sending = false, mapView = null} = {}) {
     bar.replaceChildren(backBtn(recordOrigin), heading);
     const onRecordBack = back => bar.replaceChildren(btn('← 현장 기록', back, 'ghost back-btn'), heading);
     const controls = guestWorkControls({list:saved, groups, update:updateWork, body, active:shown, finish:showRecords, confirm, onRecordBack});
-    function openDraft(group) {
+    function openDraft(group, draft) {
       focusTicket = group.ticket;
-      controls.resumeDraft(group);
+      controls.resumeDraft(group, draft);
     }
     if (requestedDraft) {
       const target = requestedDraft;
       requestedDraft = null;
-      const editable = groups.filter(canResumeDraft);
-      if (target.choose && editable.length) filters.draftsOnly = true;
-      if (editable.length === 1 && editable[0].ticket === target.ticket && editable[0].draft.id === target.id) {
-        openDraft(editable[0]);
+      const {single, drafts} = recordSummary(groups, todayKST());
+      if (target.choose && drafts) filters.draftsOnly = true;
+      if (single && single.ticket === target.ticket && single.id === target.id) {
+        const group = groups.find(g => g.ticket === single.ticket);
+        openDraft(group, workDrafts(group).find(d => d.id === single.id));
         requestAnimationFrame(() => { if (shown()) body.querySelector('form h2')?.focus(); });
         return;
       }
     }
-    if (focusTicket && !groups.find(group => group.ticket === focusTicket)?.draft) filters.draftsOnly = false;
+    if (focusTicket && !workDrafts(groups.find(group => group.ticket === focusTicket)).length) filters.draftsOnly = false;
     const detailsFor = group => {
       const details = controls.detailsFor(group);
       details.addEventListener('click', event => {
@@ -204,6 +208,24 @@ export async function screenGuestList({sending = false, mapView = null} = {}) {
       ...(retainedRecords(groups, todayKST()).length ? [btn('현장 기록 보기', () => openGuestRecords(), 'big')] : []),
       btn('배차와 현장 기록', () => go('#/guest-list'), 'big'),
       ...(st.events.length || st.intakeDraft ? [btn('기존 기록 암호화 백업', () => go('#/backup'), 'big')] : []));
+  }
+  function showIntake() {
+    const group = groups.find(g => g.ticket === saved?.ticket);
+    if (!isGuestWork(saved) || saved.entry_until || group?.closed) {
+      const reason = !saved ? '새 현장 접수를 저장할 수거팀의 배차를 받아 주세요.' :
+        group?.closed ? '이 배차는 마감되었습니다. 새 접수를 받을 팀의 배차를 읽어 주세요.' :
+        saved.entry_until ? '전일 배차에는 그날의 수거 결과를 입력합니다. 새 현장 접수는 오늘 배차에서 작성하세요.' :
+        '지금 받은 배차는 조회용입니다. 새 현장 접수에는 수거팀의 현장 업무 QR이 필요합니다.';
+      body.replaceChildren(h('p', {}, reason), h('p', {class:'small'}, 'PC의 목록 전송에서 현장 업무 QR을 열고 열쇠 QR, 목록 QR 순서로 읽으세요.'),
+        btn('현장 업무 QR 읽기', () => showScanner(), 'primary big'));
+      return;
+    }
+    if (group?.delivery) {
+      body.replaceChildren(h('p', {}, '전달 중인 결과 파일을 마치면 이 배차에서 현장 접수를 작성할 수 있습니다.'),
+        btn('결과 보내기', () => go('#/export'), 'primary big'));
+      return;
+    }
+    guestWorkControls({list:saved, groups, update:updateWork, body, active:shown, finish:() => go('#/guest-list'), confirm}).openIntake();
   }
   function showList(focusSeq) {
     closeMap?.(); closeMap = null;
@@ -265,6 +287,9 @@ export async function screenGuestList({sending = false, mapView = null} = {}) {
     const next = nodes[nextIndex], beforeNext = nodes[nextIndex - 1];
     const nextId = 'guest-next-collection';
     const count = saved?.stops.filter(s => recorded.has(s.seq)).length || 0;
+    const intakeLabel = work && !saved.entry_until && !group?.closed
+      ? (draftForKind(group, 'intake') ? '현장 접수 이어쓰기' : '현장 접수 추가') : '오늘 현장 접수';
+    const intakeButton = btn(intakeLabel, () => go(fieldIntakeRoute), 'big intake-btn');
     const toolsHeading = h('h3',{tabindex:'-1'},work ? '현장 업무' : '배차 관리');
     const manage = h('section',{class:saved ? 'card dispatch-tools' : ''},saved ? toolsHeading : null,
       retainedRecords(groups, todayKST()).length ? btn('현장 기록 보기', () => openGuestRecords(), 'big') : null,
@@ -279,7 +304,7 @@ export async function screenGuestList({sending = false, mapView = null} = {}) {
         h('div',{class:'dispatch-counts'},h('strong',{},'방문 '+saved.stops.length+'곳'),
           work ? h('span',{},'기록 '+count+'곳 · 미기록 '+(saved.stops.length-count)+'곳') : null,
           nodes.length ? btn('배차 지도', () => go('#/map/dispatch'), 'ghost dispatch-map-link') : null),
-        saved.entry_until ? h('p',{class:'callout info'},'실제 수거일 '+saved.work_date+'의 결과를 입력하세요. 목록은 '+saved.entry_until+'까지 열 수 있습니다.') : null),
+        intakeButton, saved.entry_until ? h('p',{class:'callout info'},'실제 수거일 '+saved.work_date+'의 결과를 입력하세요. 목록은 '+saved.entry_until+'까지 열 수 있습니다.') : null),
       nodes.length ? h('ol', { class: 'stops dispatch-itinerary', 'aria-label': '방문 순서' }, ...nodes.map(visitCard)) :
         h('p', {}, '이번 배차에는 방문할 수거지가 없습니다.'),
       next && beforeNext?.kind === 'mid' ? h('p', {class:'small'}, next.seq + '번 수거 전 예정된 중간 하차 · ' + beforeNext.label) : null,
@@ -287,7 +312,7 @@ export async function screenGuestList({sending = false, mapView = null} = {}) {
         if (next.point) openMap(next, bySeq.get(next.seq).address, nextId);
         else view.querySelector('#guest-visit-' + next.seq)?.focus();
       }, 'big', { id: nextId }) : null,
-    ].filter(Boolean) : [h('p', {}, '받은 배차 목록이 없습니다. PC의 목록 전송 화면에서 배차 QR을 여세요.')]),manage);
+    ].filter(Boolean) : [h('p', {}, '받은 배차 목록이 없습니다. PC의 목록 전송 화면에서 배차 QR을 여세요.'), intakeButton]),manage);
     if (focusSeq != null) view.querySelector('#guest-visit-'+focusSeq)?.focus();
     async function clearList() {
       if (!await confirm('조회 목록을 지울까요?', titleOf(saved) + ' 배차를 이 휴대폰에서 지웁니다.' + (work ? ' 저장한 현장 기록과 초안은 별도로 보관됩니다.' : ''), '지우기', 'danger')) return;
@@ -401,6 +426,8 @@ export async function screenGuestList({sending = false, mapView = null} = {}) {
         try {
           const opened = await scan.open();
           if (!active()) return;
+          if (intake && (!isGuestWork(opened) || opened.entry_until))
+            throw new Error('현장 접수를 작성할 수거팀의 현장 업무 QR을 읽어 주세요.');
           decoded = opened;
         } catch (e) {
           if (active()) {
@@ -424,7 +451,7 @@ export async function screenGuestList({sending = false, mapView = null} = {}) {
     };
     showStage(false);
     body.classList.add('guest-scanner');
-    const cancel = btn(fromHome ? '촬영 취소' : '목록으로 돌아가기', () => {
+    const cancel = btn(fromHome ? '촬영 취소' : intake ? '현장 접수로 돌아가기' : '목록으로 돌아가기', () => {
       stopCamera();
       if (fromHome) go('#/home'); else render();
     }, 'ghost big');
@@ -450,7 +477,8 @@ export async function screenGuestList({sending = false, mapView = null} = {}) {
   });
   else if (sending) showSend();
   else if (records) showRecords();
-  else if (paper || (startFromHome && !saved && !groups.some(g => !g.closed && (g.entries.length || g.draft)))) showScanner(true);
+  else if (intake) showIntake();
+  else if (paper || (startFromHome && !saved && !groups.some(g => !g.closed && (g.entries.length || workDrafts(g).length)))) showScanner(true);
   else {
     const seq = visitFromMap && sameIssue(visitFromMap, saved) ? visitFromMap.seq : null;
     visitFromMap = null;
