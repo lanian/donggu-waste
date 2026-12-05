@@ -12,7 +12,7 @@ import { needsFeeNotice } from '../fees.js';
 import { won } from '../fees.js';
 import { finalUnloadState } from '../final-unload.js';
 import { addEvent, ask, backBtn, backName, btn, camInput, cancelAsked, changeReqs, commit, dial, digits, dongOf, errMsg, fieldEditable, findStop, flushSteps, fmtPhone, go, h, handoff, isSolo, msgBox, nextSeq, onLock, openExternal, pcStops, pcWorkDate, pendingPhotos, photoUrls, quantityInput, reduceMotion, render, ro, saveFailed, saving, say, sheet, smsTemplates, st, stepper, toast, todayKST, ui } from '../core.js';
-import { NO_LOC, navBtn, nearbyPanel, sameDisposalAddress } from '../widgets.js';
+import { NO_LOC, navBtn, nearbyPanel, sameDisposalAddress, viewPhoto } from '../widgets.js';
 import { loadChip, needsResult, nextToVisit, stateBadge, stopState } from './stoplist.js';
 import { intermediateUnload } from './unload.js';
 
@@ -22,7 +22,6 @@ const settledStateWrites = new WeakSet();
 const collectionPending = () => saveFailed || S.hasPendingSecure('state');
 const priorQty = (stop, line) => Math.max(0, Number(stop.items.find((item) => item.line_id === line.line_id)?.prior_collected) || 0);
 const KEEP_OUT = ['FEE_REFUSED', 'NO_STICKER'];
-let photoViewerController = null;
 const memoOperations = new WeakMap(), memoRecoveries = new Map();
 // 저장에 실패한 메모는 잠금 뒤 다시 시도할 수 있게 이벤트 ID만 남긴다. 원문(text·draft)과 저장 중 작업(promise, 옛 업무 상태를 붙잡음)은
 // 잠글 때 버린다: 원문은 이미 대기 암호문 안의 이벤트에 있고, 다시 시도는 그 이벤트 ID로 찾는다.
@@ -37,59 +36,6 @@ addEventListener('hashchange', () => { savedBand = null; });
 // 증거 사진을 찍으러 간 미수거: ui.photoThen = { id, outcome } (접수 ID·결과 이름만, 개인정보 없음). 사진이 저장되면 그 지점 화면에
 // "사진 저장됨 — [미수거로 저장]" 한 번으로 마친다. 결과를 저장하거나 다른 지점을 열거나 잠그면 지운다.
 onLock(() => { delete ui.photoThen; });
-
-// 원본 암호문을 읽기만 한다. 창을 벗어나거나 잠그면 사진 URL과 읽기 결과를 버린다.
-async function viewPhoto(photo, detail, current) {
-  if (!current() || photoViewerController) return;
-  const owner = st, route = location.hash, controller = new AbortController();
-  photoViewerController = controller;
-  let imageUrl = null, generation = 0;
-  const image = h('img', { alt: detail, hidden: true });
-  const stage = h('div', { class: 'photo-view-stage' }, image);
-  const message = h('p', { class: 'small', role: 'status' });
-  const retry = btn('사진 다시 불러오기', () => load(), 'opt', { hidden: true });
-  const zoom = btn('확대', () => {
-    const expanded = stage.classList.toggle('zoomed');
-    zoom.textContent = expanded ? '맞춤 보기' : '확대'; zoom.setAttribute('aria-pressed', String(expanded));
-  }, 'opt', { 'aria-pressed': 'false', disabled: true });
-  const body = h('div', { class: 'photo-viewer' }, h('p', { class: 'small' }, detail), stage, message,
-    h('div', { class: 'grid2 photo-view-tools' }, zoom, retry));
-  const owned = () => st === owner && S.isUnlocked() && location.hash === route && current();
-  const active = () => owned() && body.isConnected && !controller.signal.aborted;
-  const releaseUrl = () => { if (imageUrl) URL.revokeObjectURL(imageUrl); imageUrl = null; image.removeAttribute('src'); };
-  const load = async () => {
-    if (!active()) return;
-    const mine = ++generation;
-    releaseUrl(); image.hidden = true; zoom.disabled = true; retry.hidden = true;
-    stage.classList.remove('zoomed'); zoom.textContent = '확대'; zoom.setAttribute('aria-pressed', 'false');
-    message.textContent = '사진을 불러오는 중…'; message.className = 'small';
-    try {
-      const bytes = await S.getSecureBytes('ph:' + photo.photo_id);
-      if (mine !== generation || !active()) return;
-      if (!bytes) throw new Error('사진 파일이 이 휴대폰에 없습니다. 사진 기록은 유지됩니다.');
-      imageUrl = URL.createObjectURL(new Blob([bytes], { type: 'image/jpeg' })); image.src = imageUrl;
-      await image.decode();
-      if (mine !== generation || !active()) return;
-      image.hidden = false; zoom.disabled = false; message.textContent = '확대하면 사진을 밀어 자세히 볼 수 있습니다.';
-    } catch (error) {
-      if (mine !== generation || !active()) return;
-      releaseUrl(); message.textContent = error?.message?.includes('사진 파일') ? error.message : '사진을 불러오지 못했습니다. 다시 시도해 주세요.';
-      message.className = 'small err'; retry.hidden = false;
-    }
-  };
-  const leave = () => controller.abort();
-  addEventListener('hashchange', leave);
-  const observer = new MutationObserver(() => { if (!owned()) leave(); });
-  observer.observe(document.body, { childList: true, subtree: true });
-  try {
-    const closed = sheet({ title: '현장 사진 크게 보기', body, cancel: '사진 닫기', signal: controller.signal });
-    body.closest('dialog')?.classList.add('photo-sheet');
-    load(); await closed;
-  } finally {
-    generation++; controller.abort(); observer.disconnect(); removeEventListener('hashchange', leave); releaseUrl();
-    if (photoViewerController === controller) photoViewerController = null;
-  }
-}
 
 let pcHelpCopy = null;
 // 화면/복사 전용: 주민 정보나 전송 동작을 포함하지 않고 PC의 수거 입력을 돕는다.
@@ -654,7 +600,8 @@ async function screenStop(id) {
     const phase = p.phase === 'BEFORE' ? '수거 전' : '수거 후', instant = new Date(p.taken_at || '');
     const detail = [phase, p.line_id ? lineName(p.line_id) : '접수 전체', Number.isFinite(instant.getTime())
       ? '촬영 ' + new Intl.DateTimeFormat('ko-KR', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Seoul' }).format(instant) : '촬영 시각 없음'].join(' · ');
-    const open = h('button', { type: 'button', class: 'photo-thumb', 'aria-label': `${phase} 사진 크게 보기`, onclick: () => viewPhoto(p, detail, current) }, img, h('span', {}, '크게 보기'));
+    const open = h('button', { type: 'button', class: 'photo-thumb', 'aria-label': `${phase} 사진 크게 보기`,
+      onclick: () => viewPhoto(detail, () => S.getSecureBytes('ph:' + p.photo_id), current) }, img, h('span', {}, '크게 보기'));
     const figure = h('figure', {}, open, h('figcaption', {}, (p.phase === 'BEFORE' ? '전' : '후') + (p.line_id ? ` · ${lineName(p.line_id)}` : '') + (Number.isFinite(instant.getTime()) ? ` · ${hhmm(p.taken_at)}` : '')));
     const previewCurrent = () => current() && img.isConnected && S.isUnlocked();
     const previewFailed = () => {

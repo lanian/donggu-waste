@@ -1,5 +1,7 @@
 import { btn, go, h } from '../core.js';
+import { unb64 } from '../backup.js';
 import { workDrafts } from '../guest-work.js';
+import { viewPhoto } from '../widgets.js';
 
 export const recordsRoute = '#/guest-list/records';
 export const fieldIntakeRoute = '#/guest-list/intake';
@@ -43,7 +45,7 @@ function stageIndex(group, index, acknowledged) {
 }
 export const recordStage = (group, index, acknowledged) => stages[stageIndex(group, index, acknowledged)];
 
-export function savedCollection(entry, stop, result, stage) {
+export function savedCollection(entry, stop, result, stage, edit) {
   function quantity(label, confirmed, collected, unit = '') {
     return h('li', {}, h('strong', {}, label), h('span', {}, '현장 확인 ' + confirmed + unit + ' · 수거 ' + collected + unit));
   }
@@ -53,12 +55,22 @@ export function savedCollection(entry, stop, result, stage) {
     return quantity(label, entry.confirmed[i], qty, item?.unit);
   });
   for (const item of entry.additions) items.push(quantity('현장 추가 · ' + item.name, item.qty, item.collected));
-  return h('li', {}, h('details', {class:'record-collection'},
+  const photos = [];
+  for (const [phase, label] of [['BEFORE', '수거 전 사진'], ['AFTER', '수거 후 사진']]) {
+    const photo = entry.photos?.find(p => p.phase === phase);
+    if (photo) photos.push(btn(label + ' 보기', event => {
+      const opener = event.currentTarget;
+      viewPhoto(entry.seq + '번 · ' + label, () => unb64(photo.jpeg), () => opener.isConnected);
+    }, 'ghost', {'aria-haspopup':'dialog'}));
+  }
+  return h('li', {}, h('details', {class:'record-collection', 'data-record-id':entry.id},
     h('summary', {}, entry.seq + '번 수거 결과 · ' + result + ' · ' + stage),
-    h('ul', {'aria-label':'저장한 수거 수량'}, items), entry.reason ? h('p', {}, '사유 · ' + entry.reason) : null));
+    h('ul', {'aria-label':'저장한 수거 수량'}, items), entry.reason ? h('p', {}, '사유 · ' + entry.reason) : null,
+    photos.length ? h('div', {class:'record-photos', role:'group', 'aria-label':'저장한 수거 사진'}, photos) :
+      h('p', {class:'small'}, '첨부한 사진이 없습니다.'), edit));
 }
 
-export function showRecordDirectory(body, {groups, today, filters, openDraft, detailsFor, focusTicket}) {
+export function showRecordDirectory(body, {groups, today, filters, openDraft, detailsFor, focusTicket, focusEntry}) {
   const ordered = retainedRecords(groups, today).sort((a, b) => b.work_date.localeCompare(a.work_date) ||
     recordGroupName(a).localeCompare(recordGroupName(b), 'ko') || (b.issue_no || 0) - (a.issue_no || 0));
   const results = h('div', {class:'record-groups'});
@@ -80,7 +92,10 @@ export function showRecordDirectory(body, {groups, today, filters, openDraft, de
     const panel = h('section', {class:'card record-group', 'aria-label':title}, heading,
       h('p', {class:'small'}, dateLabel));
     if (focusTicket === group.ticket) requestAnimationFrame(() => {
-      if (heading.isConnected) heading.focus();
+      if (!heading.isConnected) return;
+      const record = focusEntry && panel.querySelector('[data-record-id="' + CSS.escape(focusEntry) + '"]');
+      if (record) record.open = true;
+      (record?.querySelector('summary') || heading).focus();
     });
     if (group.archivedCount) panel.append(h('p', {class:'small'}, 'PC 반영 확인 후 정리한 기록 ' + group.archivedCount + '건'));
     if (group.closed) return panel;

@@ -154,6 +154,20 @@ def main():
             expect(phone.get_by_role("img", name="수거 전 사진")).to_be_visible()
             expect(phone.get_by_role("img", name="수거 후 사진")).to_be_visible()
             phone.get_by_role("button", name="수거 결과 저장").click()
+            phone.get_by_role("button", name="현장 기록 보기", exact=True).click()
+            visit = phone.locator("details.record-collection")
+            visit.locator("summary").click()
+            visit.get_by_role("button", name="수거 후 사진 보기").click()
+            viewer = phone.get_by_role("dialog", name="현장 사진 크게 보기")
+            expect(viewer.get_by_role("img")).to_be_visible()
+            assert viewer.get_by_role("img").evaluate("(img) => img.naturalWidth") == 64
+            viewer.get_by_role("button", name="사진 닫기").click()
+            visit.get_by_role("button", name="1번 수거 결과 수정").click()
+            reason = phone.get_by_label("변동·미수거 사유")
+            reason.fill(reason.input_value() + " · 기록 상세에서 확인")
+            phone.get_by_role("button", name="수거 결과 저장").click()
+            expect(visit.locator("summary")).to_be_focused()
+            phone.get_by_role("button", name="← 배차 목록", exact=True).click()
             phone.get_by_role("button", name="현장 접수 추가").click()
             for label, value in [("신청인", "가상 현장"), ("연락처", "01000001234"), ("배출 주소", "가상로 77"),
                                  ("행정동", "지산1동"), ("품목명", "가상 추가 의자")]:
@@ -184,6 +198,7 @@ def main():
             expect(review).to_contain_text("가상 추가 탁자")
             expect(review).to_contain_text("수거지에 두 개 배출")
             expect(review).to_contain_text("수량 변경")
+            expect(review).to_contain_text("기록 상세에서 확인")
             expect(review).to_contain_text("수거 전 1장 · 수거 후 1장")
             detail = "requests/" + request["id"]
             assert api(pc, office, detail)["status"] != "PARTIAL"

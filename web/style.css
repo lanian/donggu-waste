@@ -536,6 +536,8 @@ main.center > p { color: var(--muted); }
 .record-collection ul { margin: 0; padding-left: 1.2em; }
 .record-collection span { display: block; color: var(--muted); font-size: var(--t-sm); }
 .record-collection summary { font-size: var(--t-sm); }
+.record-photos { display: flex; flex-wrap: wrap; gap: 8px; margin-block: 10px; }
+.record-photos .btn { min-height: var(--tap); }
 @media (max-width: 360px) {
   .fs-xl .record-filters { grid-template-columns: minmax(0,1fr); }
 }

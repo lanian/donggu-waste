@@ -388,7 +388,7 @@ function editWork({body, group, draft, address, update, active, finish, confirm,
           current.entries[index] = entry;
         }
         updateWorkDraft(current, draft, {remove:true});
-      });
+      }, kind === 'collection' ? 'save-visit' : '');
       if (connected()) { toast(group.local_intake ? '현장 접수를 휴대폰에 저장했습니다.' : title+' 저장 완료'); finish(); }
     } catch (e) {
       if (connected() && kind === 'collection' && e.field === 'reason') {
@@ -479,8 +479,23 @@ export function guestWorkControls({list, groups, update, body, active, finish, c
     const label = editing ? '이어쓰기' : previous ? '수정' : '기록';
     const draftStatus = previous ? status+' · 수정 중' : '작성 중';
     return {status:editing ? draftStatus : status,tone:editing ? 'editing' : tone,
-      action:btn(label, () => editing ? resume(current, visitDraft) : start('collection',stop,previous),'dispatch-record',
+      action:btn(records ? '수거 결과 '+label : label, () => editing ? resume(current, visitDraft) : start('collection',stop,previous),
+        records ? 'primary big' : 'dispatch-record',
         {'aria-label':stop.seq+'번 수거 결과 '+label,disabled:!!(current.delivery || (visitDraft && !editing))})};
+  }
+  function savedEdit(group, entry, index, stop, acknowledged) {
+    const hint = text => h('p', {class:'small'}, text);
+    if (index < group.exported) return hint(acknowledged ?
+      '정정이 필요하면 PC 담당자에게 요청하세요. 반영된 수거 내역은 PC의 접수 상세 → 현장 결과에서 확인합니다.' :
+      '고칠 내용은 PC 담당자에게 알려 주세요. 반영 여부는 PC의 결과 가져오기 → 현장 업무 결과 확인에서 확인합니다.');
+    if (group.delivery) return hint('결과 파일 전달 중입니다. 파일 전달을 마친 뒤 전송 상태를 확인하세요.');
+    if (!stop) return hint('현재 배차에서 찾을 수 없는 방문입니다. 이전 배차의 기록을 고치려면 결과 파일을 보내기 전에 PC 담당자에게 알려 주세요.');
+    const action = stopControls(stop)?.action;
+    if (!action || visits.get(stop.seq)?.entry.id !== entry.id) return hint('이 방문의 최신 기록은 배차 목록에서 확인하세요.');
+    if (!action.disabled) return action;
+    const draft = draftForKind(group, 'collection');
+    const name = draft.kind === 'unload' ? '하차 기록' : draft.seq+'번 수거 결과';
+    return h('div', {}, action, hint('작성 중인 '+name+'부터 마치면 이 수거 결과를 수정할 수 있습니다.'));
   }
   const actions = current && !list.entry_until && !current.closed ? h('div', {class:'guest-work-actions'},
     btn('하차 기록 추가', () => start('unload'),'big',{disabled:!!(draftForKind(current, 'unload') || current.delivery)})) : null;
@@ -615,7 +630,10 @@ export function guestWorkControls({list, groups, update, body, active, finish, c
           i < group.exported ? (acknowledged.has(entry.id) ? ' · PC 반영 확인' : ' · PC 확인 대기') : '';
         if (entry.kind === 'collection') {
           const result = recordedOutcome(entry, acknowledged.has(entry.id));
-          if (records) return savedCollection(entry, past ? null : list.stops.find(stop => stop.seq === entry.seq), result, stage);
+          if (records) {
+            const stop = past ? null : list.stops.find(stop => stop.seq === entry.seq);
+            return savedCollection(entry, stop, result, stage, savedEdit(group, entry, i, stop, acknowledged.has(entry.id)));
+          }
           return h('li',{},entry.seq+'번 · '+result+state);
         }
         const isIntake = entry.kind === 'intake', label = isIntake ? '현장 접수' : '하차 기록';

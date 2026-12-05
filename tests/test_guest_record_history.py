@@ -28,6 +28,147 @@ def put(page, groups, dispatch=None):
     }""", [groups, dispatch])
 
 
+def collection_fixture(day):
+    work = group('가상 사진팀', day, 21)
+    stop = dict(seq=1, address='가상 수거길 1', dong='가상동', items=[dict(name='의자', spec='', qty=2, unit='개')])
+    work['entries'] = [dict(id=uid(21), kind='collection', seq=1, confirmed=[2], qty=[1],
+                            additions=[], reason='한 개 남음', labels_checked=True)]
+    dispatch = dict(schema='dg.guest-work/1', work_date=day, crew=work['crew'], crew_id='fixture',
+                    issue_no=21, assign_ver=1, ticket=work['ticket'], return_key=work['return_key'], stops=[stop])
+    return work, dispatch
+
+
+def open_collection(page):
+    route(page, '#/guest-list/records')
+    detail = page.locator('details.record-collection')
+    detail.locator('summary').click()
+    return detail
+
+
+def open_offline_mobile(browser, url):
+    ctx = browser.new_context(viewport={'width':360, 'height':740})
+    page = ctx.new_page()
+    page.goto(url)
+    page.get_by_placeholder('숫자 6자리 이상').fill(PIN)
+    page.get_by_placeholder('한 번 더', exact=True).fill(PIN)
+    page.get_by_role('button', name='PIN 설정', exact=True).click()
+    expect(page.get_by_role('button', name='이 휴대폰만으로 사용')).to_be_visible()
+    return ctx, page
+
+
+def check_saved_photos(browser, url):
+    ctx, page = open_offline_mobile(browser, url)
+    try:
+        work, dispatch = collection_fixture(seed(page, registered=False)['today'])
+        photos = page.evaluate("""() => ['BEFORE', 'AFTER'].map((phase, i) => {
+            const canvas = document.createElement('canvas');
+            canvas.width = 3 + i; canvas.height = 2;
+            canvas.getContext('2d').fillRect(0, 0, 2, 2);
+            return {phase, jpeg:canvas.toDataURL('image/jpeg').split(',')[1]};
+        })""")
+        work['entries'][0]['photos'] = list(reversed(photos))
+        work['exported'] = 1
+        put(page, [work], dispatch)
+        page.wait_for_function("() => !!navigator.serviceWorker.controller")
+        ctx.set_offline(True)
+        detail = open_collection(page)
+        dialog = page.get_by_role('dialog', name='현장 사진 크게 보기', exact=True)
+        for title, width in [('수거 전', 3), ('수거 후', 4)]:
+            opener = detail.get_by_role('button', name=title+' 사진 보기', exact=True)
+            expect(opener).to_be_visible(timeout=2500)
+            opener.click()
+            expect(dialog.get_by_role('img')).to_be_visible()
+            assert dialog.locator('img').evaluate('(img) => img.naturalWidth') == width
+            dialog.get_by_role('button', name='확대', exact=True).click()
+            expect(dialog.get_by_role('button', name='맞춤 보기')).to_have_attribute('aria-pressed', 'true')
+            dialog.get_by_role('button', name='사진 닫기', exact=True).click()
+            expect(opener).to_be_focused()
+        assert page.evaluate("import('./store.js').then(s => s.getSecure('guestWorkJournal'))") == [work]
+        detail.get_by_role('button', name='수거 후 사진 보기').click()
+        page.evaluate("import('./core.js').then(c => c.lockNow())")
+        expect(page.get_by_placeholder('PIN', exact=True)).to_be_visible()
+        expect(dialog).to_have_count(0)
+        unlock(page)
+        work['entries'][0]['photos'] = [dict(phase='AFTER', jpeg='YWJj')]
+        put(page, [work], None)
+        detail = open_collection(page)
+        expect(detail.get_by_role('button', name='수거 전 사진 보기')).to_have_count(0)
+        detail.get_by_role('button', name='수거 후 사진 보기').click()
+        expect(dialog.get_by_text('사진을 불러오지 못했습니다.', exact=False)).to_be_visible()
+        dialog.get_by_role('button', name='사진 닫기', exact=True).click()
+        assert page.evaluate("import('./store.js').then(s => s.getSecure('guestWorkJournal'))") == [work]
+        print('PASS 저장된 전·후 사진 오프라인 확대, 초점 복귀, 잠금, 손상 사진과 이전 배차 조회')
+    finally:
+        ctx.close()
+
+
+def check_saved_edit(browser, url):
+    ctx, page = open_mobile(browser, url)
+    try:
+        work, dispatch = collection_fixture(seed(page, registered=True)['today'])
+        put(page, [work], dispatch)
+        detail = open_collection(page)
+        edit = detail.get_by_role('button', name='1번 수거 결과 수정', exact=True)
+        expect(edit).to_be_enabled(timeout=2500)
+        expect(detail).to_contain_text('첨부한 사진이 없습니다.')
+        edit.click()
+        reason = page.get_by_label('변동·미수거 사유')
+        expect(reason).to_have_value('한 개 남음')
+        reason.fill('다음 방문에 한 개 수거')
+        page.get_by_role('button', name='현장 기록으로 돌아가기', exact=True).click()
+        expect(detail.locator('summary')).to_be_focused()
+        detail.get_by_role('button', name='1번 수거 결과 이어쓰기', exact=True).click()
+        expect(reason).to_have_value('다음 방문에 한 개 수거')
+        page.get_by_role('button', name='수거 결과 저장', exact=True).click()
+        expect(detail.locator('summary')).to_be_focused()
+        expect(detail.get_by_text('사유 · 다음 방문에 한 개 수거')).to_be_visible()
+        saved = page.evaluate("import('./store.js').then(s => s.getSecure('guestWorkJournal'))")[0]
+        entry = {**work['entries'][0], 'reason':'다음 방문에 한 개 수거'}
+        assert saved['entries'] == [entry] and saved['draft'] is None and saved['exported'] == 0
+
+        work.update(draft=dict(id=uid(22), kind='unload', values={'site':'가상 반입지', 'weight_kg':'7'}))
+        put(page, [work], dispatch)
+        detail = open_collection(page)
+        expect(edit).to_be_disabled()
+        expect(detail).to_contain_text('작성 중인 하차 기록')
+        del work['draft']
+        work['delivery'] = {'from':0, 'end':1, 'attempts':['prior']}
+        put(page, [work], dispatch)
+        detail = open_collection(page)
+        expect(detail).to_contain_text('전달 중')
+        expect(detail.get_by_role('button', name='1번 수거 결과 수정', disabled=False)).to_have_count(0)
+        del work['delivery']
+        for confirmed in (False, True):
+            work.update(exported=1, acknowledged=[entry['id']] if confirmed else [])
+            put(page, [work], dispatch)
+            detail = open_collection(page)
+            expect(edit).to_have_count(0)
+            expect(detail).to_contain_text('접수 상세 → 현장 결과' if confirmed else '결과 가져오기 → 현장 업무 결과 확인')
+        work.update(exported=0, acknowledged=[])
+        put(page, [work], {**dispatch, 'ticket':'다른-발급-회차', 'issue_no':22})
+        detail = open_collection(page)
+        expect(edit).to_have_count(0)
+        expect(detail).to_contain_text('이전 배차')
+        expect(detail).to_contain_text('배차 품목 1')
+        put(page, [work], dispatch)
+        open_collection(page)
+        edit.click()
+        page.get_by_label('변동·미수거 사유').fill('배차 교체 중 작성한 초안')
+        page.wait_for_function("""async () => {
+            const [g] = await (await import('./store.js')).getSecure('guestWorkJournal');
+            return g.draft?.values.reason === '배차 교체 중 작성한 초안';
+        }""")
+        page.evaluate("""async list => (await import('./store.js')).putSecure('guestList', list)""",
+                      {**dispatch, 'ticket':'다른-발급-회차', 'issue_no':22})
+        page.get_by_role('button', name='수거 결과 저장', exact=True).click()
+        expect(page.get_by_role('alert').filter(has_text='배차가 바뀌었습니다')).to_be_visible(timeout=2500)
+        kept = page.evaluate("import('./store.js').then(s => s.getSecure('guestWorkJournal'))")[0]
+        assert kept['entries'] == work['entries'] and kept['draft']['values']['reason'] == '배차 교체 중 작성한 초안'
+        print('PASS 상세에서 같은 수거 결과 수정·이어쓰기, 방문 복귀, 다른 초안·전달 중·PC 확인·배차 교체 보호')
+    finally:
+        ctx.close()
+
+
 def check_record_guards(browser, url):
     ctx, page = open_mobile(browser, url)
     try:
@@ -84,14 +225,8 @@ def check_record_guards(browser, url):
 
 
 def check_offline_resume(browser, url):
-    ctx = browser.new_context(viewport={'width':360, 'height':740})
+    ctx, page = open_offline_mobile(browser, url)
     try:
-        page = ctx.new_page()
-        page.goto(url)
-        page.get_by_placeholder('숫자 6자리 이상').fill(PIN)
-        page.get_by_placeholder('한 번 더', exact=True).fill(PIN)
-        page.get_by_role('button', name='PIN 설정', exact=True).click()
-        expect(page.get_by_role('button', name='이 휴대폰만으로 사용')).to_be_visible()
         day = seed(page, registered=False)['yesterday']
         old = group('가상 오프라인팀', day, 4)
         old['draft'] = dict(id=uid(18), kind='unload', values={'site':'오프라인 시험장','weight_kg':'18'})
@@ -280,6 +415,8 @@ def main():
             check_record_guards(browser, url)
             check_offline_resume(browser, url)
             check_field_intake_access(browser, url)
+            check_saved_photos(browser, url)
+            check_saved_edit(browser, url)
         finally:
             ctx.close()
             browser.close()

@@ -144,16 +144,21 @@ export async function screenGuestList({sending = false, mapView = null} = {}) {
     title, text, choices: [{ label, value: true, cls }], signal: controller.signal,
   })) === true && shown();
 
-  const updateWork = (ticket, change, transfer = '', localDate = null) => withStore(async () => {
+  const updateWork = (ticket, change, operation = '', localDate = null) => withStore(async () => {
     if (!sameSession()) throw new Error('화면을 다시 열어 기록을 확인하세요.');
     const disk = await S.getSecure(WORK) || [];
     const index = disk.findIndex(g=>g.ticket === ticket);
     const observed = groups.find(g=>g.ticket === ticket);
     const target = disk[index];
     // 전달 완료/취소는 시도 ID로 자기 예약만 처리한다. 다른 창에서 먼저 끝낼 수도 있다.
-    if ((transfer !== 'settle' && (target?.revision || 0) !== (observed?.revision || 0)) || target?.closed || (observed && !target))
+    if ((operation !== 'settle' && (target?.revision || 0) !== (observed?.revision || 0)) || target?.closed || (observed && !target))
       throw new Error('다른 창에서 현장 기록이 바뀌었습니다. 배차 화면을 다시 열어 확인하세요.');
-    if (!transfer && target?.delivery) throw new Error('파일 전달이 진행 중입니다. 같은 결과 파일을 저장한 뒤 계속하세요.');
+    if (target?.delivery && !['prepare', 'settle'].includes(operation)) throw new Error('파일 전달이 진행 중입니다. 같은 결과 파일을 저장한 뒤 계속하세요.');
+    if (operation === 'save-visit' && target && ticket === saved?.ticket) {
+      const latest = await S.getSecure(STORE);
+      if (!isGuestWork(latest) || latest.ticket !== ticket || guestListExpiry(latest) < todayKST())
+        throw new Error('배차가 바뀌었습니다. 현장 기록을 다시 열어 원본과 초안을 확인하세요.');
+    }
     let group = target;
     if (!group && localDate && ticket === LOCAL_INTAKE_PREFIX+localDate) {
       group = localIntakeGroup(localDate);
@@ -175,7 +180,7 @@ export async function screenGuestList({sending = false, mapView = null} = {}) {
 
   const expandedVisits = new Set();
   const filters = {day:'', crew:'', draftsOnly:false, expanded:new Map()};
-  let focusTicket = null;
+  let focusTicket = null, focusEntry = null;
   function showRecords() {
     bar.replaceChildren(backBtn(recordOrigin), heading);
     const onRecordBack = back => bar.replaceChildren(btn('← 현장 기록', back, 'ghost back-btn'), heading);
@@ -204,12 +209,15 @@ export async function screenGuestList({sending = false, mapView = null} = {}) {
     const detailsFor = group => {
       const details = controls.detailsFor(group);
       details.addEventListener('click', event => {
-        if (event.target.closest('button')) focusTicket = group.ticket;
+        if (event.target.closest('button')) {
+          focusTicket = group.ticket;
+          focusEntry = event.target.closest('.record-collection')?.dataset.recordId ?? null;
+        }
       }, {capture:true});
       return details;
     };
-    showRecordDirectory(body, {groups, today:todayKST(), filters, openDraft, detailsFor, focusTicket});
-    focusTicket = null;
+    showRecordDirectory(body, {groups, today:todayKST(), filters, openDraft, detailsFor, focusTicket, focusEntry});
+    focusTicket = null; focusEntry = null;
   }
   function showSend() {
     const controls = guestWorkControls({list:saved, groups, update:updateWork, body, active:shown, finish:showSend, confirm, sending:true});

@@ -5,6 +5,62 @@ import * as S from './store.js';
 import { qtyText, searchFees, won } from './fees.js';
 import { addEvent, btn, camera, commit, go, h, isIOS, launchApp, lineFromRow, quantityValue, render, sheet, st, toast, ui } from './core.js';
 
+let photoViewerController = null;
+// 사진은 열 때만 읽고, 닫거나 화면을 벗어나면 임시 URL을 해제한다.
+export async function viewPhoto(detail, readBytes, current) {
+  if (!current() || photoViewerController) return;
+  const owner = st, route = location.hash, controller = new AbortController();
+  photoViewerController = controller;
+  let imageUrl = null, generation = 0;
+  const image = h('img', { alt: detail, hidden: true });
+  const stage = h('div', { class: 'photo-view-stage' }, image);
+  const message = h('p', { class: 'small', role: 'status' });
+  const retry = btn('사진 다시 불러오기', () => load(), 'opt', { hidden: true });
+  const zoom = btn('확대', () => {
+    const expanded = stage.classList.toggle('zoomed');
+    zoom.textContent = expanded ? '맞춤 보기' : '확대'; zoom.setAttribute('aria-pressed', String(expanded));
+  }, 'opt', { 'aria-pressed': 'false', disabled: true });
+  const body = h('div', { class: 'photo-viewer' }, h('p', { class: 'small' }, detail), stage, message,
+    h('div', { class: 'grid2 photo-view-tools' }, zoom, retry));
+  const owned = () => st === owner && S.isUnlocked() && location.hash === route && current();
+  const active = () => owned() && body.isConnected && !controller.signal.aborted;
+  const releaseUrl = () => { if (imageUrl) URL.revokeObjectURL(imageUrl); imageUrl = null; image.removeAttribute('src'); };
+  const load = async () => {
+    if (!active()) return;
+    const mine = ++generation;
+    releaseUrl(); image.hidden = true; zoom.disabled = true; retry.hidden = true;
+    stage.classList.remove('zoomed'); zoom.textContent = '확대'; zoom.setAttribute('aria-pressed', 'false');
+    message.textContent = '사진을 불러오는 중…'; message.className = 'small';
+    try {
+      const bytes = await readBytes();
+      if (mine !== generation || !active()) return;
+      if (!bytes) throw new Error('사진 파일이 이 휴대폰에 없습니다. 사진 기록은 유지됩니다.');
+      imageUrl = URL.createObjectURL(new Blob([bytes], { type: 'image/jpeg' })); image.src = imageUrl;
+      await image.decode();
+      if (mine !== generation || !active()) return;
+      image.hidden = false; zoom.disabled = false; message.textContent = '확대하면 사진을 밀어 자세히 볼 수 있습니다.';
+    } catch (error) {
+      if (mine !== generation || !active()) return;
+      releaseUrl(); message.textContent = error?.message?.includes('사진 파일') ? error.message : '사진을 불러오지 못했습니다. 다시 시도해 주세요.';
+      message.className = 'small err'; retry.hidden = false;
+    }
+  };
+  const leave = () => controller.abort();
+  addEventListener('hashchange', leave);
+  addEventListener('pagehide', leave);
+  const observer = new MutationObserver(() => { if (!owned()) leave(); });
+  observer.observe(document.body, { childList: true, subtree: true });
+  try {
+    const closed = sheet({ title: '현장 사진 크게 보기', body, cancel: '사진 닫기', signal: controller.signal });
+    body.closest('dialog')?.classList.add('photo-sheet');
+    load(); await closed;
+  } finally {
+    generation++; controller.abort(); observer.disconnect(); releaseUrl();
+    removeEventListener('hashchange', leave); removeEventListener('pagehide', leave);
+    if (photoViewerController === controller) photoViewerController = null;
+  }
+}
+
 export function sameDisposalAddress(a, b) {
   const clean = (s) => (s || '').normalize('NFC').trim().replace(/\s+/g, ' ');
   const address = clean(a.address);
