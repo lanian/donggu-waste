@@ -90,6 +90,7 @@ test('전일 전용 업무 QR은 발급일만 수신하고 조회용·임의 날
   const today = '2028-03-01';
   const work = { ...list, schema: 'dg.guest-work/1', return_key: 'A'.repeat(43), ticket: 'fixture', entry_until: today };
   assert.deepEqual(validateGuestList(work), work);
+  assert.throws(() => validateGuestList({ ...work, ticket: 'local-intake:' + today }), /형식/);
   assert.equal(guestUpdate(null, work, today), 'save');
   assert.equal(guestUpdate(work, work, today), 'duplicate');
   assert.equal(guestUpdate(work, { ...list, work_date: today }, today), 'replace');

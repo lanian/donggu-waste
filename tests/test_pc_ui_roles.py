@@ -20,7 +20,7 @@ from dgpc import server as SV  # noqa: E402
 
 # 화면 기능 → 그 기능이 부르는 서버 경로(모두 같은 역할이어야 한다)
 CAN_ROUTES = {
-    "work": [("POST", "requests"), ("POST", "requests/{id}"), ("POST", "requests/bulk")],
+    "work": [("POST", "requests"), ("POST", "requests/{id}"), ("POST", "requests/bulk"), ("POST", "import/field-intakes")],
     "calendar": [("GET", "calendar")],
     "dongDetect": [("GET", "dong-detect")],
     "unloadWrite": [("POST", "unloads")],

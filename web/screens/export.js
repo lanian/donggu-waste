@@ -7,7 +7,7 @@ import { deriveStop } from '../fees.js';
 import { addrRoute, allStops, ask, backBtn, btn, commit, emptyState, errMsg, flowSteps, flushSteps, footBar, go, h, msgBox, outbox, render, say, setSt, smsTemplates, st, tabBar, toast, todayKST, ui, unsent, writesPending } from '../core.js';
 import { APP_VERSION } from '../app.js';
 import { closeCheckBox } from './stoplist.js';
-import { screenGuestList } from './guest-list.js';
+import { guestRecordSummary, openGuestRecords, screenGuestList } from './guest-list.js';
 
 async function buildPhotoBatch(candidates, checkView, seal) {
   const photos = [];
@@ -44,6 +44,8 @@ async function screenExport() {
   const pc = await S.getRaw('pc'), dev = await S.getRaw('device');
   if (owner !== st || route !== location.hash || !S.isUnlocked()) return h('main');
   if (!pc || !dev) return screenGuestList({sending:true});
+  const {hasLocalIntakes} = await guestRecordSummary();
+  if (owner !== st || route !== location.hash || !S.isUnlocked()) return h('main');
   const targetState = st, targetList = st.daylist, targetHash = location.hash;
   let view, cleaning = false, makingPhotos = false, confirmingPhotos = false;
   const pending = unsent();  // 결과 파일에 담는 기록(D-코드 전 전부) — 전송 형식 그대로
@@ -362,6 +364,7 @@ async function screenExport() {
   if (cur !== 1) { confirm.classList.remove('primary', 'huge'); confirm.classList.add('big'); }
   view = h('main', { class: 'export-screen' },
     h('header', { class: 'bar' }, backBtn(), h('h1', { class: 'bar-title' }, '결과 보내기')),
+    hasLocalIntakes ? btn('배차 없는 현장 접수 보내기', () => openGuestRecords(), 'big') : null,
     closeCheckBox(),
     flowSteps(['결과 파일', '결과 반영 코드', '사진 파일', '사진 회수 코드', '정리'], cur),
     msg,  // 결과 파일을 만든 뒤 다음 단계(②)로 넘어가 ① 카드가 접혀도 안내가 보이게 카드 밖에 둔다

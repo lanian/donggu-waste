@@ -136,6 +136,7 @@ jobs:
       - run: python tests/test_pc_collection_api.py
       - run: python tests/test_date_visibility_api.py
       - run: python tests/test_pc_import_field_review_api.py
+      - run: python tests/test_mobile_field_intake_import.py
       - run: python tests/test_desktop_connection.py
       - run: python tests/test_desktop_diagnostics.py
       - run: python tests/test_desktop_operations.py
@@ -213,6 +214,7 @@ jobs:
           - test_guest_list_workflow
           - test_first_use_paper
           - test_guest_work_flow
+          - test_local_intake_file
           - test_guest_work_mobile
           - test_guest_record_history
           - test_guest_work_ack_ui

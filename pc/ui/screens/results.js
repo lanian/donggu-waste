@@ -4,6 +4,7 @@ import { CONTACT, NOTICE, NO_PHOTO, REASON, SMS_T, STATUS, STICKER, api, boot, b
 import { loadJsQR } from '../widgets.js';
 import { refreshBadges } from './home.js';
 import { guestWorkCard } from './guest-work.js';
+import { fieldIntakeFileCard } from './field-intake-file.js';
 
 // 확인 코드 표시 (휴대폰과 같은 이름·앞 글자): 수신 코드 R- (휴대폰 → PC), 결과 반영 코드 D-, 사진 회수 코드 P- (PC → 휴대폰)
 const CODE_NAME = { R: '수신 코드', D: '결과 반영 코드', P: '사진 회수 코드' };
@@ -191,6 +192,7 @@ async function screenResults() {
   const field = boot.me.role === 'FIELD';  // 수거팀 계정은 충돌함을 보지 않는다(사무실 판단)
   loadRecent().then(() => { fill(); if (!field) loadConf(); });
   screen.append(h('div', {}, pagehead('결과 가져오기', field ? null : h('a', { href: '#conflicts', class: 'small', onclick: (e) => { e.preventDefault(); conf.scrollIntoView(); } }, '충돌함으로 ↓')),
+    can('work') ? fieldIntakeFileCard(active, () => refreshBadges(true)) : null,
     can('work') ? guestWorkCard(active, () => { loadRecent().then(fill); refreshBadges(true); }) : null,
     h('div', { class: 'card' }, h('h2', {}, '결과·사진 파일 넣기'), drop,
       h('p', { class: 'muted small' }, '결과 파일은 업무 메일 첨부, 사진 파일은 승인된 보안 매체로 받습니다. 같은 파일을 여러 번 넣어도 한 번만 반영됩니다.')),

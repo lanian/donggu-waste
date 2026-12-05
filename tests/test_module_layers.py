@@ -27,7 +27,7 @@ LAYERS = [
     ["assign", "backup"],
     ["close", "reports", "guest_list"],
     ["config", "guest_work"],
-    ["addrsearch", "vworld"],
+    ["addrsearch", "vworld", "field_intake_file"],
     ["dong_work"],
     ["followups", "dong_performance"],
     ["service"],

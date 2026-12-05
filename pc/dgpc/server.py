@@ -42,7 +42,7 @@ import queue
 from . import area as A, assign as AS, backup as BK, dong_work as DW, external as X, finance as FN, followups as FU, geo, ops as OPS, osrm, privacy as PV, routing, service as S, store, users as U
 from .paths import resource_root
 from . import dong_performance
-from . import device_approval, guest_list, guest_work
+from . import device_approval, field_intake_file, guest_list, guest_work
 from . import numbered_labels as NL, label_auto as LA, official_forms as OF, operation_print as OP, pc_collection as PC, reports as RP, route_depots as DP, vworld as VW
 
 ROOT = resource_root()
@@ -1511,6 +1511,27 @@ class Handler(BaseHTTPRequestHandler):
             if error:
                 return error
             return S.import_solo(CON, body, pw, qs.get("crew") or None, opened=opened)
+
+    @endpoint("POST", "import/field-intakes", WORK, lock="none")
+    def ep_import_field_intakes(self, qs):
+        """배차 없는 휴대폰의 현장 접수 파일을 미리 보거나 확인한 내용만 미배정 접수로 반영."""
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+            encoded = self.headers.get("X-DG-Pass", "")
+            if len(encoded) > 684:
+                raise ValueError
+            password = base64.b64decode(encoded, validate=True).decode("utf-8")
+        except (ValueError, UnicodeError):
+            raise S.UserError("파일 크기와 파일 비밀번호를 확인해 주세요.")
+        if not 0 <= length <= field_intake_file.MAX_BYTES:
+            raise S.UserError("현장 접수 파일은 2MB까지 가져올 수 있습니다.")
+        data = field_intake_file.open_file(self.body(), password)
+        with LOCK:
+            error = self._write_session_error()
+            if error:
+                return error
+            return field_intake_file.review(CON, data, self.user["user_id"], apply=qs.get("preview") != "1",
+                                            token=self.headers.get("X-DG-Review"))
 
     @endpoint("POST", "requests/import", WORK, lock="none")
     def ep_requests_import(self, qs):

@@ -614,15 +614,20 @@ def check_field_intake(con, rid: str) -> dict:
 
 
 # ------------------------------------------------------------------ 휴대폰 단독 방식 자료 → PC로 옮기기
-def open_solo_backup(raw: bytes, password: str) -> dict:
-    """휴대폰 단독 방식 백업(.dgb: 'DGB1'|salt16|iv12|AES-GCM, PBKDF2-SHA256 60만 회, deflate-raw JSON)을 연다."""
+def decrypt_phone_file(raw: bytes, password: str, file_label: str) -> bytes:
+    """휴대폰의 DGB1 봉투를 인증·복호화한다. 호출자가 내부 형식과 용량을 검사한다."""
     if len(raw) < 48 or raw[:4] != b"DGB1":
-        raise UserError("휴대폰 백업 파일(.dgb)이 아닙니다.")
+        raise UserError(f"{file_label} 파일인지 확인해 주세요.")
     key = hashlib.pbkdf2_hmac("sha256", (password or "").encode(), raw[4:20], 600000, 32)
     try:
-        plain = AESGCM(key).decrypt(raw[20:32], raw[32:], b"DGB1")
+        return AESGCM(key).decrypt(raw[20:32], raw[32:], b"DGB1")
     except Exception:
-        raise UserError("백업 비밀번호가 틀렸거나 파일이 손상되었습니다.")
+        raise UserError("파일 비밀번호가 틀렸거나 파일이 손상되었습니다.")
+
+
+def open_solo_backup(raw: bytes, password: str) -> dict:
+    """휴대폰 단독 방식 백업(.dgb: DGB1 봉투에 든 deflate-raw JSON)을 연다."""
+    plain = decrypt_phone_file(raw, password, "휴대폰 단독 백업(.dgb)")
     obj = json.loads(zlib.decompress(plain, -15).decode())
     if obj.get("format") != "dg.backup/1":
         raise UserError("지원하지 않는 백업 형식입니다.")

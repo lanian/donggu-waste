@@ -2,7 +2,10 @@ import { btn, go, h } from '../core.js';
 import { workDrafts } from '../guest-work.js';
 
 export const recordsRoute = '#/guest-list/records';
+export const fieldIntakeRoute = '#/guest-list/intake';
 const stages = ['파일에 담기 전', 'PC 확인 대기', 'PC 반영 확인'];
+export const recordGroupName = group => group.local_intake ? '배차 없는 현장 접수' : group.crew;
+export const recordGroupDate = group => group.local_intake ? group.work_date : group.work_date+' · 발급 '+group.issue_no+'번';
 
 export function retainedRecords(groups, today) {
   return groups.filter(g => (!g.closed && (g.entries.length || workDrafts(g).length || g.delivery)) ||
@@ -27,9 +30,10 @@ export function recordSummary(groups, today) {
   const single = drafts.length === 1 ? drafts[0] : null;
   return {
     available:kept.length > 0, count:kept.reduce((n, g) => n + (g.closed ? 0 : g.entries.length + workDrafts(g).length), 0),
+    hasLocalIntakes:kept.some(g => g.local_intake),
     drafts:drafts.length,
     single:single && {ticket:single.group.ticket, id:single.draft.id,
-      label:[single.group.work_date, single.group.crew, '발급 ' + single.group.issue_no + '번', draftName(single.draft)].join(' · ')},
+      label:[recordGroupName(single.group), recordGroupDate(single.group), draftName(single.draft)].join(' · ')},
   };
 }
 
@@ -56,10 +60,11 @@ export function savedCollection(entry, stop, result, stage) {
 
 export function showRecordDirectory(body, {groups, today, filters, openDraft, detailsFor, focusTicket}) {
   const ordered = retainedRecords(groups, today).sort((a, b) => b.work_date.localeCompare(a.work_date) ||
-    a.crew.localeCompare(b.crew, 'ko') || b.issue_no - a.issue_no);
+    recordGroupName(a).localeCompare(recordGroupName(b), 'ko') || (b.issue_no || 0) - (a.issue_no || 0));
   const results = h('div', {class:'record-groups'});
   const count = h('p', {class:'small record-group-count', role:'status'});
   const dispatch = btn('배차와 현장 기록', () => go('#/guest-list'), 'ghost big');
+  const addIntake = btn('현장 접수 추가', () => go(fieldIntakeRoute), 'big');
   function selector(label, key, all, values) {
     if (!values.includes(filters[key])) filters[key] = '';
     const id = 'record-filter-' + key;
@@ -69,10 +74,11 @@ export function showRecordDirectory(body, {groups, today, filters, openDraft, de
     return h('div', {}, h('label', {for:id}, label), input);
   }
   function card(group, only) {
-    const title = group.crew + ' · ' + group.work_date + ' · 발급 ' + group.issue_no + '번';
-    const heading = h('h2', {tabindex:'-1'}, group.crew);
+    const name = recordGroupName(group), dateLabel = recordGroupDate(group);
+    const title = name + ' · ' + dateLabel;
+    const heading = h('h2', {tabindex:'-1'}, name);
     const panel = h('section', {class:'card record-group', 'aria-label':title}, heading,
-      h('p', {class:'small'}, group.work_date + ' · 발급 ' + group.issue_no + '번'));
+      h('p', {class:'small'}, dateLabel));
     if (focusTicket === group.ticket) requestAnimationFrame(() => {
       if (heading.isConnected) heading.focus();
     });
@@ -85,12 +91,17 @@ export function showRecordDirectory(body, {groups, today, filters, openDraft, de
           editable ? 'primary record-resume' : 'record-resume'));
       }
     }
-    if (group.delivery) panel.append(h('p', {class:'small'}, '결과 파일 전달 중 · 같은 파일을 다시 저장하거나 공유하세요.'));
+    if (group.delivery) panel.append(h('p', {class:'small'}, group.local_intake ?
+      '접수 파일 저장이 중단되었습니다. 같은 범위를 다시 저장하세요.' : '결과 파일 전달 중 · 같은 파일을 다시 저장하거나 공유하세요.'));
     if (!group.entries.length && !group.delivery) return panel;
-    const totals = [0, 0, 0], ack = new Set(group.acknowledged);
-    group.entries.forEach((entry, i) => totals[stageIndex(group, i, ack)]++);
-    panel.append(h('ul', {class:'record-counts', 'aria-label':'전송 상태'},
-      stages.map((label, i) => h('li', {class:totals[i] ? ['unfiled','waiting','confirmed'][i] : null}, label + ' ' + totals[i] + '건'))));
+    if (group.local_intake) {
+      panel.append(h('p', {class:'small'}, '파일에 담기 전 '+(group.entries.length-group.exported)+'건 · 파일에 담음 '+group.exported+'건'));
+    } else {
+      const totals = [0, 0, 0], ack = new Set(group.acknowledged);
+      group.entries.forEach((entry, i) => totals[stageIndex(group, i, ack)]++);
+      panel.append(h('ul', {class:'record-counts', 'aria-label':'전송 상태'},
+        stages.map((label, i) => h('li', {class:totals[i] ? ['unfiled','waiting','confirmed'][i] : null}, label + ' ' + totals[i] + '건'))));
+    }
     const details = h('details', {class:'record-details'}, h('summary', {}, '저장한 기록 ' + group.entries.length + '건 · 전송'));
     let loaded = false;
     function loadDetails() {
@@ -110,18 +121,18 @@ export function showRecordDirectory(body, {groups, today, filters, openDraft, de
   }
   function showGroups() {
     const matches = ordered.filter(g => (!filters.day || filters.day === g.work_date) &&
-      (!filters.crew || filters.crew === g.crew) && (!filters.draftsOnly || (!g.closed && workDrafts(g).length)));
-    count.textContent = '배차 ' + matches.length + '건';
+      (!filters.crew || filters.crew === recordGroupName(g)) && (!filters.draftsOnly || (!g.closed && workDrafts(g).length)));
+    count.textContent = '기록 묶음 ' + matches.length + '개';
     results.replaceChildren(...(matches.length ? matches.map(g => card(g, matches.length === 1)) :
       [h('p', {class:'empty'}, '조건에 맞는 현장 기록이 없습니다.')]));
     focusTicket = null;
   }
   if (!ordered.length) {
-    body.replaceChildren(h('p', {class:'empty'}, '이 휴대폰에 보관된 현장 기록이 없습니다.'), dispatch);
+    body.replaceChildren(h('p', {class:'empty'}, '이 휴대폰에 보관된 현장 기록이 없습니다.'), addIntake, dispatch);
     return;
   }
   const days = [...new Set(ordered.map(g => g.work_date))];
-  const crews = [...new Set(ordered.map(g => g.crew))].sort((a, b) => a.localeCompare(b, 'ko'));
+  const crews = [...new Set(ordered.map(recordGroupName))].sort((a, b) => a.localeCompare(b, 'ko'));
   const form = h('div', {class:'record-filters'}, selector('작업일', 'day', '전체 날짜', days),
     selector('수거팀', 'crew', '전체 팀', crews));
   if (ordered.some(g => !g.closed && workDrafts(g).length)) {
@@ -129,6 +140,6 @@ export function showRecordDirectory(body, {groups, today, filters, openDraft, de
     drafts.addEventListener('change', () => { filters.draftsOnly = drafts.checked; showGroups(); });
     form.append(h('label', {class:'record-draft-filter'}, drafts, '작성 중인 기록만'));
   } else filters.draftsOnly = false;
-  body.replaceChildren(...(ordered.length > 1 ? [form, count] : []), results, dispatch);
+  body.replaceChildren(...(ordered.length > 1 ? [form, count] : []), results, addIntake, dispatch);
   showGroups();
 }

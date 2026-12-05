@@ -23,7 +23,7 @@ DIST = ROOT / "dist" / "desktop"
 DATA_JSON = ("fee_table.json", "labels.json", "item_handling.json", "dong_centers.json")
 PUBLIC_ICONS = ("icon.svg", "icon-180.png", "icon-192.png", "icon-512.png")
 PRIVATE_DIRS = {"state", "out", "logs", "backups", "pre-migration", "tests", "shots", ".git", ".venv", "__pycache__"}
-PRIVATE_SUFFIXES = {".db", ".sqlite", ".sqlite3", ".dgr", ".dgp", ".dgb", ".dgbak", ".dgabk",
+PRIVATE_SUFFIXES = {".db", ".sqlite", ".sqlite3", ".dgr", ".dgp", ".dgb", ".dgbak", ".dgabk", ".dgintake",
                     ".pem", ".key", ".pfx", ".p12", ".y4m", ".log"}
 
 

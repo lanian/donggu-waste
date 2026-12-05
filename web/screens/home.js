@@ -70,9 +70,9 @@ async function screenHome() {
   };
   else if (reconfirm) next = { key: 'stop', title: `${reconfirm.s.seq}번 수거 결과를 재확인하세요`, detail: '결과 저장 뒤 수량이 바뀌었습니다. 현재 수량에 맞는 결과를 다시 선택해 저장하세요.', label: `${reconfirm.s.seq}번 결과 재확인`, run: () => go(`#/stop/${reconfirm.s.request_id}`) };
   else if (!registered && (records.drafts || (!guest && records.count))) next = {
-    key:'records', title:records.drafts ? '작성 중인 현장 기록이 있습니다' : '이전 배차의 현장 기록이 남아 있습니다',
+    key:'records', title:records.drafts ? '작성 중인 현장 기록이 있습니다' : '휴대폰에 저장한 현장 기록이 있습니다',
     detail:records.single?.label || (records.drafts ? '작성 중 '+records.drafts+'건 · 이어 쓸 기록을 고르세요.' :
-      '보관 중 '+records.count+'건 · 결과 파일과 PC 반영 상태를 확인하세요.'),
+      '보관 중 '+records.count+'건 · 보낼 기록과 파일 저장 상태를 확인하세요.'),
     label:'현장 기록 이어보기', run:() => openGuestRecords(records),
   };
   else if (guest) next = { key: 'guest', title: isGuestWork(guest) ? '받은 배차에서 현장 업무를 이어가세요' : '받은 배차 목록을 확인하세요', detail: `${guest.work_date} · ${guest.crew} · 수거지 ${guest.stops.length}곳`, label: '받은 배차 목록 열기', run: () => go('#/guest-list') };

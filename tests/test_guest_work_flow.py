@@ -8,6 +8,7 @@ from tempfile import TemporaryDirectory
 from playwright.sync_api import expect, sync_playwright
 from PIL import Image
 
+from local_intake_flow_checks import check_local_intake_roundtrip
 from test_dong_work_e2e import api
 from test_guest_list_workflow import add_visit, assign_visit, open_scanner, read_screen_frames, send_camera_image
 from test_review_ui import mobile_server, pc_server
@@ -233,6 +234,7 @@ def main():
             print("기기 등록 없는 QR 수신·추가 품목 일괄 수거/미수거·오프라인 전후 사진·PC 접수 상세 이미지·재전송·반영 확인 통과")
             check_previous_day(browser, pc, office, site, day)
             print("전일 전용 QR 오프라인 결과 저장과 PC에서 오늘 수거 일정으로 이동 통과")
+            check_local_intake_roundtrip(browser, pc, office, site, Path(tmp))
         finally:
             browser.close()
 

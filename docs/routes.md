@@ -130,6 +130,7 @@
 | `import/result` | ✓ | ✓ | ✓ |  |  | none |  |  | 휴대폰 결과 파일 가져오기(수거팀은 자기 팀 휴대폰 파일만). |
 | `import/photos` | ✓ | ✓ | ✓ |  |  | none |  |  | 휴대폰 사진 묶음 가져오기. |
 | `import/solo` | ✓ | ✓ |  |  |  | none |  |  | 단독 휴대폰 백업 옮기기(접수를 만든다). PBKDF2 60만 회는 잠금 밖. |
+| `import/field-intakes` | ✓ | ✓ |  |  |  | none |  |  | 배차 없는 휴대폰의 현장 접수 파일을 미리 보거나 확인한 내용만 미배정 접수로 반영. |
 | `requests/import` | ✓ | ✓ |  |  |  | none |  |  | 접수 CSV 일괄 등록(preview=1 은 조회 전용 연결에서 미리보기). |
 | `recon` | ✓ | ✓ |  |  |  | none |  |  | 세외수입 납부 자료 대사(preview=1 은 미리보기). |
 | `recon-exceptions/{id}` | ✓ | ✓ |  |  |  | write |  |  | 대사 불일치 검토 상태·근거 기록. |
@@ -223,4 +224,4 @@
 | `road-rules/apply` | ✓ |  |  |  |  | none |  |  | 검증한 도로망으로 전환하는 작업. |
 | `road-rules/rollback` | ✓ |  |  |  |  | none |  |  | 이전에 사용한 도로망으로 복원하는 작업. |
 
-경로 194개 (로그인 전 4개 제외).
+경로 195개 (로그인 전 4개 제외).

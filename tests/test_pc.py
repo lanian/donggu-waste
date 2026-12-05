@@ -2710,6 +2710,7 @@ def v13_refactor():
         ("GET", ("road-rules", "road-rules/roads"), ("ADMIN",)),
         ("POST", ("road-rules/preview", "road-rules/apply", "road-rules/rollback"), ("ADMIN",)),
         ("POST", ("guest-lists", "guest-work-lists", "guest-work-preview", "guest-work-apply"), ("ADMIN", "INTAKE")),  # 미등록폰 조회용 배차 발급
+        ("POST", ("import/field-intakes",), ("ADMIN", "INTAKE")),
     ):
         snap.extend({"method": method, "path": path, "roles": roles, "must_change_ok": False} for path in paths)
     self_routes = {("GET", "bootstrap"), ("GET", "me"), ("POST", "prefs"), ("POST", "password")}
@@ -2730,7 +2731,7 @@ def v13_refactor():
                     "dong-work/performance", "dong-work/requests/{id}/nearby", "requests/{id}/nearby",
                     "dong-work/dong-detect", "dong-work/geocode", "dong-work/assignments", "dong-work/summary.csv", "dong-work/followups", "dong-work/followups/{id}"}
     ok(all(r.lock == ("write" if r.pattern in scoped_reads else "read") for r in SV.ROUTES if r.method == "GET") and
-       {r.pattern for r in SV.ROUTES if r.lock == "none"} == {"import/result", "import/photos", "import/solo", "requests/import", "recon", "addr-import",
+       {r.pattern for r in SV.ROUTES if r.lock == "none"} == {"import/result", "import/photos", "import/solo", "import/field-intakes", "requests/import", "recon", "addr-import",
                                                              "external/test", "route", "route-path", "backup", "backup/auto", "backup/retention", "privacy/purge",
                                                              "photo-purge", "refunds/sync", "integrity/full", "dong-work/route", "vworld/locate",
                                                              "road-rules/preview", "road-rules/apply", "road-rules/rollback",

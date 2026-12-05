@@ -310,6 +310,11 @@ def _prepare(con, ticket, entry, pc_checked=False):
             raise core.UserError("하차 중량은 0보다 크고 1,000,000kg 이하로 입력해 주세요.")
         data = {"crew_id": ticket["crew"], "work_date": ticket["date"], "place": site, "weight_kg": kg}
         return "하차", f"{site} · {kg:g} kg", lambda: assign.add_unload(con, data)
+    return prepare_intake(con, entry, ticket["date"], "GUEST-WORK:" + ticket["crew"])
+
+
+def prepare_intake(con, entry, work_date, origin, *, request_id=None, received_at=None):
+    """파일 미리보기와 PC 접수 반영에 같은 행정동·공식 요금표 판정을 사용한다."""
     name = _text(entry["name"], "신청인 이름", 60)
     phone = core.norm_phone(_text(entry["phone"], "연락처", 30))
     if not re.fullmatch(r"0[0-9]{8,10}", phone):
@@ -326,13 +331,13 @@ def _prepare(con, ticket, entry, pc_checked=False):
         "address": address,
         "dong": dong,
         "items": items,
-        "planned_date": ticket["date"],
+        "planned_date": work_date,
     }
     description = " / ".join(descriptions)
 
     def save():
-        rid = str(uuid.uuid4())
-        results._field_request(con, rid, data, "GUEST-WORK:" + ticket["crew"])
+        rid = request_id or str(uuid.uuid4())
+        results._field_request(con, rid, data, origin, device_ts=received_at)
         return rid
 
     return "현장 접수", f"{name} · {phone} · {address} {dong} · {description}", save

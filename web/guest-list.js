@@ -6,6 +6,7 @@ const MAX_FRAMES = 256;
 const MAX_BODY = 700;
 const FRAME_PREFIX = 'DGV1.';
 const KEY_PREFIX = 'DGVIEW1:';
+export const LOCAL_INTAKE_PREFIX = 'local-intake:';
 const keyPattern = /^DGVIEW1:([0-9a-f]{32}):([A-Za-z0-9_-]{42}[AEIMQUYcgkosw048])$/;
 
 const positive = (n) => Number.isSafeInteger(n) && n > 0;
@@ -79,7 +80,7 @@ export function validateGuestList(list) {
   }
   if (withDistances) names.push('nearby');
   if (withRoute) names.push('route');
-  if (!fields(list, names) || (work ? (!named(list.ticket) || !text(list.return_key) || !/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(list.return_key)) :
+  if (!fields(list, names) || (work ? (!named(list.ticket) || list.ticket.startsWith(LOCAL_INTAKE_PREFIX) || !text(list.return_key) || !/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(list.return_key)) :
       !['dg.guest-list/1', 'dg.guest-list/2'].includes(list.schema)) || !realDate(list.work_date) || !named(list.crew) || !named(list.crew_id) ||
       !positive(list.assign_ver) || !positive(list.issue_no) || !Array.isArray(list.stops)) bad();
   let previous = 0;

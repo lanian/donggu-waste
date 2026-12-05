@@ -124,11 +124,13 @@ def check_field_intake_access(browser, url):
         dates = seed(page, registered=False)
         home = page.get_by_role('region', name='자주 쓰는 기능')
         home.get_by_role('button', name='현장 접수 추가', exact=True).click(timeout=3000)
-        expect(button('현장 업무 QR 읽기')).to_be_visible()
-        button('현장 업무 QR 읽기').click()
-        expect(page.get_by_text('열쇠 QR을 비추세요', exact=True)).to_be_visible()
-        button('현장 접수로 돌아가기').click()
-        expect(button('현장 업무 QR 읽기')).to_be_visible()
+        expect(page.get_by_label('신청인', exact=True)).to_be_visible(timeout=3500)
+        expect(page.locator('video')).to_have_count(0)
+        page.get_by_label('신청인', exact=True).fill('독립 접수 초안')
+        button('현장 기록으로 돌아가기').click()
+        button('현장 접수 이어쓰기').click()
+        expect(page.get_by_label('신청인', exact=True)).to_have_value('독립 접수 초안')
+        route(page, '#/guest-list')
 
         team = group('가상 현장팀', dates['today'], 3)
         stop = dict(seq=1, address='가상로 1', dong='가상동', items=[dict(name='의자', spec='', qty=1, unit='개')])
@@ -137,13 +139,8 @@ def check_field_intake_access(browser, url):
         readonly = {k:v for k,v in work.items() if k not in ('ticket','return_key')}
         readonly['schema'] = 'dg.guest-list/1'
         install_camera(page, size=(48, 48))
-        page.evaluate("frames => { window.framesToScan = frames; window.jsQR = () => framesToScan.length ? {data:framesToScan.shift()} : null; }", guest_qr(readonly))
-        button('현장 업무 QR 읽기').click()
-        expect(page.get_by_text('현장 접수를 작성할 수거팀의 현장 업무 QR을 읽어 주세요.', exact=True)).to_be_visible()
-        page.evaluate("frames => { window.framesToScan = frames; }", guest_qr(work))
-        button('QR 다시 읽기').click()
-        expect(page.get_by_label('신청인', exact=True)).to_be_visible()
-        button('배차로 돌아가기').click()
+        page.evaluate("frames => { window.framesToScan = frames; window.jsQR = () => framesToScan.length ? {data:framesToScan.shift()} : null; }", guest_qr(work))
+        button('배차 QR 읽기').click()
         expect(button('현장 접수 추가')).to_be_in_viewport()
         assert button('현장 접수 추가').evaluate("(b) => !!(b.compareDocumentPosition(document.querySelector('.dispatch-itinerary')) & Node.DOCUMENT_POSITION_FOLLOWING)")
         button('1번 수거 결과 기록').click()
@@ -159,22 +156,29 @@ def check_field_intake_access(browser, url):
         route(page, '#/home')
         button('현장 기록 이어보기').click()
         expect(button('1번 수거 결과 이어쓰기')).to_be_visible()
-        button('현장 접수 이어쓰기').click()
+        team_record = page.get_by_role('region', name=f"{team['crew']} · {dates['today']} · 발급 3번", exact=True)
+        team_record.get_by_role('button', name='현장 접수 이어쓰기', exact=True).click()
         expect(page.get_by_label('신청인', exact=True)).to_have_value('가상 접수')
         button('현장 접수 저장').click()
         button('1번 수거 결과 이어쓰기').click()
         expect(page.get_by_label('변동·미수거 사유')).to_have_value('기존 가상 기록')
         saved = page.evaluate("import('./store.js').then(s => s.getSecure('guestWorkJournal'))")
-        assert len(saved[0]['entries']) == 1 and saved[0]['entries'][0]['kind'] == 'intake'
-        assert saved[0]['draft']['kind'] == 'collection'
+        assigned = next(g for g in saved if g['ticket'] == work['ticket'])
+        assert len(assigned['entries']) == 1 and assigned['entries'][0]['kind'] == 'intake'
+        assert assigned['draft']['kind'] == 'collection'
+        assert next(g for g in saved if g.get('local_intake'))['draft']['values']['name'] == '독립 접수 초안'
 
         for restricted in (readonly, {**work, 'work_date':dates['yesterday'], 'entry_until':dates['today']}):
             put(page, [], restricted)
             route(page, '#/guest-list')
             button('오늘 현장 접수').click()
-            expect(button('현장 업무 QR 읽기')).to_be_visible()
-            expect(page.get_by_label('신청인', exact=True)).to_have_count(0)
-        print('PASS 개인폰 홈·배차 상단 현장 접수, 수거 초안과 독립 저장·복귀, 업무 QR 안내')
+            expect(page.get_by_label('신청인', exact=True)).to_be_visible()
+            expect(page.locator('video')).to_have_count(0)
+            page.get_by_label('신청인', exact=True).fill('배차 밖 접수')
+            button('현장 기록으로 돌아가기').click()
+            local = page.evaluate("import('./store.js').then(s => s.getSecure('guestWorkJournal'))")
+            assert len(local) == 1 and local[0]['local_intake'] and local[0]['work_date'] == dates['today']
+        print('PASS 배차 없이 현장 접수·초안 복귀, 읽기 전용·전일 배차 격리, 기존 업무 QR 수거 초안 보존')
     finally:
         ctx.close()
 
