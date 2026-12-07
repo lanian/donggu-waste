@@ -1143,9 +1143,15 @@ def run():
         expect(page.locator(".kpi").first).to_be_visible()
         ok(page.locator(".todo-a", has_text="이번 달 접속기록 점검").count() == 0, "점검 완료 뒤 오늘 현황 알림 사라짐")
         page.goto(URL + "#/settings/basic")
-        ok(page.locator("nav.tabs a").count() == 11 and page.locator("nav.tabs a.on").inner_text() == "기본"
-           and page.locator("nav.tabs").get_by_role("link", name="도로 통행 정보", exact=True).is_visible(),
-           "설정: 기존 탭과 도로 통행 정보 탭, 기본 탭으로 진입")
+        settings_tabs = page.get_by_role("navigation", name="설정 묶음")
+        expect(settings_tabs.get_by_role("link")).to_have_text([
+            "기본", "수거팀", "기기", "행정동", "한도", "휴무일", "수수료·감면", "주소·외부 서비스",
+            "도로 통행 정보", "PC 간 동기화", "백업", "개인정보",
+        ])
+        expect(settings_tabs.get_by_role("link", name="도로 통행 정보", exact=True)).to_be_visible()
+        expect(settings_tabs.get_by_role("link", name="PC 간 동기화", exact=True)).to_be_visible()
+        ok(settings_tabs.locator("[aria-current='page']").inner_text() == "기본",
+           "설정: 기본 탭으로 진입하고 도로 통행 정보와 PC 간 동기화를 포함한 모든 탭 표시")
         page.screenshot(path=SHOTS / "pc_24_settings.png", full_page=True)
 
         # 통계·보고서 + 배차표 인쇄

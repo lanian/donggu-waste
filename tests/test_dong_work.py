@@ -247,13 +247,25 @@ class DongWorkHTTPTest(SessionHTTPTestCase):
         self.assertNotIn("external", boot["settings"])
         self.assertTrue(all("device_id" not in c for c in boot["crews"]))
         allowed = {("GET", "bootstrap"), ("GET", "me"), ("POST", "prefs"), ("POST", "password")}
+        # 동기화를 설정하지 않은 동 담당자는 빈 목록을 보고, 대상이 없는 상세·변경 요청은 거절된다.
+        scoped_peer = {
+            ("GET", "peer/records"): (200, "records"),
+            ("GET", "peer/actions"): (200, "actions"),
+            ("GET", "peer/record"): (400, None),
+            ("POST", "peer/action"): (400, None),
+            ("POST", "peer/decision"): (400, None),
+        }
         for route in SV.ROUTES:
-            if route.pattern.startswith("dong-work") or (route.method, route.pattern) in allowed:
+            key = route.method, route.pattern
+            if route.pattern.startswith("dong-work") or key in allowed:
                 continue
             path = route.pattern.replace("{id}", self.rc)
             with self.subTest(method=route.method, path=path):
-                status = self.get(path, cookie)[0] if route.method == "GET" else self.post(path, None, cookie)[0]
-                self.assertEqual(status, 403)
+                response = self.get(path, cookie) if route.method == "GET" else self.post(path, None, cookie)
+                expected_status, empty_list = scoped_peer.get(key, (403, None))
+                self.assertEqual(response[0], expected_status)
+                if empty_list:
+                    self.assertEqual(response[1][empty_list], [])
         for path in ("/bundle/12345678", "/print/batch/12345678", "/qrtest/12345678", "/print/doc/fake", "/print/requests/fake"):
             self.assertEqual(self.get(path, cookie)[0], 403, path)
         self.assertEqual(self.get("me", cookie)[0], 200)
