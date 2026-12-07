@@ -155,6 +155,26 @@ jobs:
       - run: python tests/test_official_forms.py
       - run: python tests/test_official_forms_api.py
 
+  peer:
+    name: 본청·두 동 PC 간 직접 동기화와 마감
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with: { python-version: '${{ env.PYTHON_VERSION }}', cache: pip, cache-dependency-path: pc/requirements.txt }
+      - run: pip install -r pc/requirements.txt
+      - run: |
+          python tests/test_peer_transport.py
+          python tests/test_peer_numbers.py
+          python tests/test_peer_records.py
+          python tests/test_peer_actions.py
+          python tests/test_peer_close.py
+          python tests/test_peer_api.py
+          python tests/test_peer_sync.py
+          python tests/test_peer_offices.py
+          python tests/test_peer_transferred_close.py
+
   e2e:
     name: 화면 종단 시험 (${{ matrix.suite }})
     runs-on: ubuntu-latest
@@ -169,6 +189,9 @@ jobs:
           - test_review_ui
           - test_review_followup_ui
           - test_dong_work_ui
+          - test_peer_ui
+          - test_peer_actions_ui
+          - test_peer_close_ui
           - test_dong_order_ui
           - test_dong_depots_ui
           - test_dong_depots_races_ui
@@ -363,6 +386,8 @@ jobs:
           python tests/test_desktop_bundle.py --exe dist/desktop/Donggu-PC/Donggu-PC.exe --legacy-dongs
           python tests/test_desktop_checker_bundle.py --exe dist/desktop/Donggu-PC/Donggu-PC.exe
           python tests/test_desktop_lan_bundle.py --exe dist/desktop/Donggu-PC/Donggu-PC.exe
+          DG_PEER_TEST_EXE=dist/desktop/Donggu-PC/Donggu-PC.exe python tests/test_peer_offices.py
+          DG_PEER_TEST_EXE=dist/desktop/Donggu-PC/Donggu-PC.exe python tests/test_peer_transferred_close.py
       - name: Windows 실행 앱 보관
         if: success() && runner.os == 'Windows'
         uses: actions/upload-artifact@v4
@@ -391,7 +416,7 @@ jobs:
 
   deploy:
     name: 휴대폰 앱 배포 (GitHub Pages)
-    needs: [version, test, e2e]
+    needs: [version, test, peer, e2e]
     # main push(자동), v* 태그 push, 또는 main·v* 태그에서 수동 실행. PR 은 시험만.
     if: >-
       (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))) ||

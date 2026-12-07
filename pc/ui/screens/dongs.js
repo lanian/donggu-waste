@@ -10,6 +10,7 @@ import { nearbyRequests } from './nearby_requests.js';
 import { addressDongSelection } from './address_dong.js';
 import { dongAreaMap } from './dong_area_map.js';
 import { dongPerformance } from './dong_performance.js';
+import { canReadPeer } from './peer_sync.js';
 
 const READ = new Set(['ADMIN', 'INTAKE', 'LEAD', 'DONG']);
 const WRITE = new Set(['ADMIN', 'INTAKE', 'DONG']);
@@ -469,7 +470,8 @@ async function screenDongs(arg = null) {
   }
   view = h('section', { class: 'dong-workspace' },
     h('div', { class: 'dw-heading' }, h('div', {}, h('span', { class: 'dw-eyebrow' }, '동별 통합 업무'), h('h1', {}, '동별 관리'), scopeText),
-      h('div', { class: 'dw-actions' }, btn('빠른 수수료 계산', () => go('#/calculator')), performance.toggle, create, calc, assign)),
+      h('div', { class: 'dw-actions' }, btn('빠른 수수료 계산', () => go('#/calculator')),
+        canReadPeer() ? btn('다른 PC 접수', () => go('#/peer'), '', { title: '연결한 다른 PC에서 받은 접수 (조회 전용)' }) : null, performance.toggle, create, calc, assign)),
     h('div', { class: 'dw-filters', role: 'search', 'aria-label': '동별 조회조건' }, h('label', { class: 'f' }, '집계·배차 기준일', date), dayOff, h('label', { class: 'f' }, '행정동 범위', dong),
       h('label', { class: 'f dw-search' }, '접수 찾기', search), btn('조회', () => { s.page = 1; load(); }), btn('집계 CSV', exportSummary, 'small')),
     h('div', { class: 'row', role: 'group', 'aria-label': '날짜 빠른 조회' }, btn('이전날', () => selectDay(moveDay(s.date, -1)), 'small'),

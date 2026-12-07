@@ -13,12 +13,12 @@ PKG = ROOT / "pc" / "dgpc"
 
 # 아래 → 위. 같은 단계끼리는 맨 위 import 로 서로 부르지 않는다.
 LAYERS = [
-    ["settings", "paths", "geo", "dong_defaults", "operation_print", "dispatch_print_map", "osrm"],  # 다른 업무 모듈을 부르지 않는 바닥
+    ["settings", "paths", "geo", "dong_defaults", "operation_print", "dispatch_print_map", "osrm", "peer_numbers", "peer_transport"],  # 다른 업무 모듈을 부르지 않는 바닥
     ["store"],
     ["core"],
-    ["fees", "external"],
+    ["fees", "external", "peer_close"],
     ["derive", "routing"],
-    ["collection", "payments", "devices", "users", "auditlog", "addresses"],
+    ["collection", "payments", "devices", "users", "auditlog", "addresses", "peer_records"],
     ["area", "finance", "label_auto", "photos", "dong_centers", "route_depots", "form_files", "device_approval", "dong_workload"],
     ["numbered_labels", "official_forms"],
     ["intake"],
@@ -30,6 +30,8 @@ LAYERS = [
     ["addrsearch", "vworld", "field_intake_file"],
     ["dong_work"],
     ["followups", "dong_performance"],
+    ["peer_actions"],
+    ["peer_sync"],
     ["service"],
     ["ops"],
     ["server"],
@@ -37,7 +39,7 @@ LAYERS = [
 
 # 위 계층을 함수 안에서 늦게 부르는 허용 목록 (모듈 → 부르는 모듈). 순환을 피하려는 것이므로 늘릴 때 이유를 적는다.
 LAZY_UP = {
-    "store": {"derive", "dong_defaults"},  # 구조 정리 단계에서 요약 열·기본 동 채우기
+    "store": {"derive", "dong_defaults", "peer_records", "peer_sync", "privacy", "core"},  # 구조 이전과 복원 시 파기 정보 재적용
     "derive": {"collection"},  # 이벤트 순서(event_order)
     "area": {"dong_centers", "route_depots", "routing"},  # 동 변경 때 센터·차고지·노선 갱신
     "dong_centers": {"area"},

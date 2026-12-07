@@ -6,7 +6,7 @@ import datetime as dt
 import json
 import uuid
 
-from dgpc import backup as _bk, privacy as _pv, area
+from dgpc import area, backup as _bk, peer_close as _peer, peer_records, privacy as _pv
 from dgpc.assign import list_unloads
 from dgpc.core import ACTOR, KST, LABELS, UserError, _date_ok, _secs, audit, close_info, get_setting, idempotent, now, one, rows, today_kst, tx
 from dgpc.derive import derive, payment_core, payment_status, prefetch
@@ -19,11 +19,12 @@ CARRY_KIND = {"RECEIVED": "미배정", "ASSIGNED": "결과 없음", "IN_PROGRESS
               "NOT_COLLECTED": "미수거 · 재방문 약속 없음", "ON_HOLD": "보류 · 재방문 약속 없음"}
 
 
-def carry_candidates(con, work_date: str) -> list[dict]:
+def carry_candidates(con, work_date: str, dong=None) -> list[dict]:
     """마감 때 다음 업무일로 넘길 접수: 그날 예정인데 끝나지 않은 건(미배정, 결과 없음, 재방문 약속 없는 일부·미수거·보류).
     재방문 약속이 있는 건은 이미 그 날짜로 옮겨져 있어 여기에 나오지 않는다."""
     out = []
-    for r in rows(con, "SELECT id, receipt_no, name, status, dong FROM request WHERE planned_date=? AND status NOT IN ('DONE','CANCELLED') ORDER BY receipt_no", (work_date,)):
+    for r in rows(con, """SELECT id, receipt_no, name, status, dong FROM request WHERE planned_date=?
+            AND (? IS NULL OR dong=?) AND status NOT IN ('DONE','CANCELLED') ORDER BY receipt_no""", (work_date, dong, dong)):
         out.append({"id": r["id"], "receipt_no": r["receipt_no"], "name": r["name"], "status": r["status"], "dong": r["dong"],
                     "kind": CARRY_KIND.get(r["status"], r["status"]), "to": area.next_working_day(con, work_date, r["dong"])})
     return out
@@ -40,14 +41,16 @@ def _carry(con, c: dict, work_date: str):
     audit(con, "request", r["id"], "CARRY", {"reason": "마감 이월", "from": work_date, "to": c["to"], "kind": c["kind"], **({"released": True} if released else {})})
 
 
-def _post_close_edits(con, work_date: str) -> list[dict]:
+def _post_close_edits(con, work_date: str, dong=None) -> list[dict]:
     """마감한 뒤 그날 접수·수납·환불 지급을 고친 기록(변경 이력의 '마감 후 수정' 표시)."""
     out = []
     for a in rows(con, """SELECT id, entity, entity_id, action, detail, at, actor FROM audit_log
             WHERE after_close=? AND entity IN ('request','payment','refund') ORDER BY id""", (work_date,)):
         d = json.loads(a["detail"] or "{}")
         rid = a["entity_id"] if a["entity"] == "request" else d.get("request")
-        rq = one(con, "SELECT receipt_no FROM request WHERE id=?", (rid,)) if rid else None
+        rq = one(con, "SELECT receipt_no, dong FROM request WHERE id=?", (rid,)) if rid else None
+        if dong and (not rq or rq["dong"] != dong):
+            continue
         out.append({"at": a["at"], "actor": a["actor"], "entity": a["entity"], "request_id": rid, "receipt_no": rq["receipt_no"] if rq else "",
                     # 환불의 PAY 는 '지급'(수납의 '납부'와 다름). 대사 반영은 사유 대신 출처를 보인다
                     "action": "REFUND_PAY" if a["entity"] == "refund" and a["action"] == "PAY" else a["action"],
@@ -56,14 +59,14 @@ def _post_close_edits(con, work_date: str) -> list[dict]:
     return out
 
 
-def _recovery_visits(con, batch_ids):
+def _recovery_visits(con, batch_ids, dong=None):
     """전송 이력으로 확인되는 최종 결과와 PC 직접 수거를 접수·회차에 연결한다."""
     return rows(con, """WITH visits AS (
         SELECT s.request_id, b.id AS batch_id, b.crew_id, b.work_date, b.created_at,
             r.planned_date, r.receipt_no, r.name, a.batch_id AS active_batch_id
         FROM assignment_batch b JOIN assignment_stop s ON s.batch_id=b.id
         JOIN request r ON r.id=s.request_id LEFT JOIN active_assignment a ON a.request_id=r.id
-        WHERE b.id IN (SELECT value FROM json_each(?)) AND r.status<>'CANCELLED'
+        WHERE b.id IN (SELECT value FROM json_each(?)) AND r.status<>'CANCELLED' AND (? IS NULL OR r.dong=?)
     ), attempts AS (
         SELECT e.event_id,e.request_id,e.assign_ver,e.device_id,e.base_req_ver,
             i.imported_at,COALESCE(e.resolved_at,i.imported_at) AS applied_at,
@@ -123,10 +126,10 @@ def _recovery_visits(con, batch_ids):
         OR (v.active_batch_id IS NULL AND v.planned_date=v.work_date)
         OR EXISTS (SELECT 1 FROM audit_log e WHERE e.entity='request' AND e.entity_id=v.request_id AND e.action='CARRY'
             AND e.at>=v.created_at AND json_extract(e.detail,'$.from')=v.work_date)
-    ORDER BY v.receipt_no""", (json.dumps(batch_ids),))
+    ORDER BY v.receipt_no""", (json.dumps(batch_ids), dong, dong))
 
 
-def _team_recovery(con, work_date, crew_id=None):
+def _team_recovery(con, work_date, crew_id=None, dong=None):
     batches = rows(con, """SELECT b.id AS batch_id,b.work_date,b.crew_id,c.name AS crew,b.assign_ver,
         t.displayed_at AS sent_at,t.receipt_confirmed_at,
         (SELECT g.at FROM audit_log g WHERE g.entity_id=b.id AND g.entity='guest_work_list' AND g.action='ISSUE'
@@ -140,8 +143,10 @@ def _team_recovery(con, work_date, crew_id=None):
         " ORDER BY c.name,b.id", (work_date,) if crew_id is None else (work_date, crew_id))
     grouped = {b["batch_id"]: [] for b in batches}
     if grouped:
-        for visit in _recovery_visits(con, list(grouped)):
+        for visit in _recovery_visits(con, list(grouped), dong):
             grouped[visit["batch_id"]].append(visit)
+    if dong:
+        batches = [b for b in batches if grouped[b["batch_id"]]]
     outstanding = []
     for b in batches:
         visits = grouped[b["batch_id"]]
@@ -171,16 +176,31 @@ def crews_without_result(con, work_date: str) -> list[dict]:
     return _missing_teams(_team_recovery(con, work_date)[0])
 
 
+def _peer_view(con, work_date: str) -> dict | None:
+    """공유 범위와 중복 접수 수, 마감 내역을 같은 DB 시점에서 확인한다."""
+    with _peer.reading(con):
+        me = _peer.local(con)
+        if not me:
+            return None
+        peers = [p["node_id"] for p in rows(con, """SELECT node_id FROM peer_partner WHERE state!='REVOKED'
+            AND julianday(last_ok)>=julianday('now','-30 days')""")]
+        duplicates = peer_records.duplicate_count_for_date(con, work_date, allowed_peers=peers,
+            allowed_dongs=None if me["scope"] == "*" else [me["scope"]])
+        return _peer.overview(con, work_date, duplicates=duplicates)
+
+
 def day_summary(con, work_date: str, crew_id: str | None = None) -> dict:
     """crew_id: None = 전체(사무실), 문자열 = 그 팀 범위. 빈 문자열(팀이 연결되지 않은 수거팀 계정)은 아무 접수도 보이지 않는다."""
     scoped = crew_id is not None
-    reqs = rows(con, "SELECT * FROM request WHERE planned_date=?", (work_date,))
+    office = _peer.local(con)
+    dong = office["scope"] if office and office["scope"] != "*" else None
+    reqs = rows(con, "SELECT * FROM request WHERE planned_date=? AND (? IS NULL OR dong=?)", (work_date, dong, dong))
     if scoped:
         mine = crew_request_ids(con, crew_id)
         reqs = [r for r in reqs if r["id"] in mine]
     by_status: dict[str, int] = {}
     pending_fee, revisit = [], []
-    result_recovery, no_result = _team_recovery(con, work_date, crew_id)
+    result_recovery, no_result = _team_recovery(con, work_date, crew_id, dong)
     pre = prefetch(con, [r["id"] for r in reqs], ("items", "events", "links", "payments", "partial"))
     derived = {}
     for r in reqs:
@@ -222,7 +242,7 @@ def day_summary(con, work_date: str, crew_id: str | None = None) -> dict:
         d0 = dt.datetime.fromisoformat(work_date).replace(tzinfo=KST).astimezone(dt.timezone.utc)
         rng = (d0.strftime("%Y-%m-%dT%H:%M:%SZ"), (d0 + dt.timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ"))
         for r in rows(con, """SELECT * FROM request WHERE status='CANCELLED' AND cancelled_at>=? AND cancelled_at<? AND COALESCE(planned_date,'')!=?
-                AND pay_status='REFUND_NEEDED'""", (*rng, work_date)):
+                AND pay_status='REFUND_NEEDED' AND (? IS NULL OR dong=?)""", (*rng, work_date, dong, dong)):
             ps = payment_status(con, r["id"])
             if ps["status"] == "REFUND_NEEDED":
                 unpaid.append({"id": r["id"], "receipt_no": r["receipt_no"], "name": r["name"], "status": ps["status"], "calculated": ps["calculated"],
@@ -234,6 +254,8 @@ def day_summary(con, work_date: str, crew_id: str | None = None) -> dict:
     for r in reqs:
         by_dong.setdefault(r["dong"] or "", []).append(r)
     for d in area.list_dongs(con):
+        if dong and d["name"] != dong:
+            continue
         lst = by_dong.pop(d["name"], [])
         if not lst and not d["active"]:
             continue
@@ -257,13 +279,14 @@ def day_summary(con, work_date: str, crew_id: str | None = None) -> dict:
             "crews_no_result": crews_nr, "result_recovery": result_recovery,
             "revisit": revisit, "photos_missing": len(photos), "conflicts": len(conflicts),
             "unconfirmed_bundles": sum(b["receipt_status"] == "UNCONFIRMED" for b in result_recovery),
-            "field_intakes": len(field_intakes(con)),
+            "field_intakes": sum(1 for r in field_intakes(con) if not dong or r["dong"] == dong),
             "payments": unpaid, "unloads": unloads, "sticker_issues": sticker_issues, "fee_refused": fee_refused, "no_evidence": no_evidence,
             "unload_total": {"volume_m3": round(sum(u["volume_m3"] or 0 for u in unloads), 2), "weight_kg": round(sum(u["weight_kg"] or 0 for u in unloads), 1)},
-            "carry": [] if scoped else carry_candidates(con, work_date), "dongs": dongs,
+            "carry": [] if scoped else carry_candidates(con, work_date, dong), "dongs": dongs,
             "capacity": {"limit": cap["daily_count"], "booked": sum(1 for r in reqs if r["status"] != "CANCELLED")},
             "working": area.working_reason(con, work_date),
-            "post_close_edits": [] if scoped else _post_close_edits(con, work_date),
+            "post_close_edits": [] if scoped else _post_close_edits(con, work_date, dong),
+            "peer": None if scoped else _peer_view(con, work_date),  # 기관망 공유 마감(단독 PC는 None)
             "closes": closes, "closed": closes[-1] if closes else None, "close_approval_required": get_setting(con, "close_approval_required")}
 
 
@@ -297,6 +320,8 @@ def _record_day(con, work_date, note, close_secs):
     if work_date > today_kst():  # 미래 날짜를 마감하면 배정이 풀리고 예정일이 옮겨진다
         raise UserError("아직 오지 않은 날은 마감할 수 없습니다.")
     s = day_summary(con, work_date)
+    peer = s.pop("peer")
+    _peer.require_ready(peer)
     carry = s["carry"]
     for k in ("closed", "closes", "post_close_edits", "dongs"):
         s.pop(k, None)
@@ -311,6 +336,8 @@ def _record_day(con, work_date, note, close_secs):
                 s["close_approval_required"], json.dumps([{"id": c["id"], "receipt_no": c["receipt_no"], "to": c["to"], "kind": c["kind"]} for c in carry], ensure_ascii=False)))
         audit(con, "day", work_date, "CLOSE", {"seq": seq, "open_items": len(s["no_result"]) + len(s["revisit"]) + s["conflicts"] + s["photos_missing"],
                                                "carried": len(carry), "approval_required": s["close_approval_required"], **_secs("close_secs", close_secs)})
+        if peer:
+            _peer.freeze(con, work_date, seq, carry, refs=peer["refs"])
     warns = [f"{c['crew']}: 갱신본 {c['assign_ver']}에 반영되지 않은 결과가 {c['missing']}건 있습니다." for c in s["crews_no_result"]]
     return {**s, "seq": seq, "carried": carry, "warnings": warns, "approval_required": s["close_approval_required"]}
 
@@ -329,6 +356,7 @@ def approve_close(con, work_date: str, note: str = "") -> dict:
             raise UserError("현재 일일 마감에서 팀장 확인을 사용하지 않습니다.")
         if c["closed_by"] and c["closed_by"] == ACTOR.get():
             raise UserError("마감을 기록한 사람은 확인할 수 없습니다. 팀장(검토자)이 확인해 주세요.")
+        _peer.require_ready(_peer_view(con, work_date), approving=True)
         con.execute("UPDATE day_close_log SET status='APPROVED', approved_by=?, approved_at=?, approve_note=? WHERE id=?",
                     (ACTOR.get(), now(), (note or "")[:300], c["id"]))
         audit(con, "day", work_date, "APPROVE", {"seq": c["seq"]})

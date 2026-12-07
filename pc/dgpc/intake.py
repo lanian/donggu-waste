@@ -9,7 +9,7 @@ import json
 import re
 import uuid
 
-from dgpc import store as _store, area, finance, geo
+from dgpc import store as _store, area, finance, geo, peer_numbers
 from dgpc.addresses import address_warnings
 from dgpc.core import (
     ACTOR, KST, StaleError, UserError, _after_close, _date_ok, _secs, audit, check_req_ver, close_info, get_setting, is_chosung, norm_addr, norm_phone, now, one,
@@ -120,14 +120,13 @@ def find_duplicates(con, phone: str, address: str, exclude_id: str | None = None
 
 def _insert_request(con, d: dict, items: list[dict], data: dict, dong: str | None, rid: str | None = None) -> tuple[str, str]:
     """접수 한 건 넣기(트랜잭션은 호출하는 쪽). 접수번호는 오늘 날짜의 다음 번호. rid: 휴대폰 현장 접수처럼 ID가 정해진 경우."""
+    if rid and _store.restored_purge(con, rid):
+        raise UserError("이미 개인정보를 파기한 접수입니다.")
     rid, ts = rid or str(uuid.uuid4()), now()
-    day = today_kst().replace("-", "")
-    # 그날 가장 큰 번호 + 1 (건수 + 1은 단독 휴대폰에서 옮겨 온 번호와 겹칠 수 있음)
-    prefix = f"DG-{day}-"
-    n = (con.execute("SELECT MAX(CAST(substr(receipt_no, ?) AS INTEGER)) FROM request WHERE receipt_no LIKE ?", (len(prefix) + 1, prefix + "%")).fetchone()[0] or 0) + 1
-    receipt = f"DG-{day}-{n:04d}"
+    day = today_kst()
+    receipt = peer_numbers.next_receipt_no(con, day.replace("-", ""))
     dcode = (one(con, "SELECT code FROM dong WHERE name=?", (dong,)) or {}).get("code") if dong else None
-    levy = _store.next_levy_no(con, today_kst()[:4], dcode)
+    levy = _store.next_levy_no(con, day[:4], dcode)
     red = finance.apply_reduction_fields(con, data) or {}
     con.execute("""INSERT INTO request (id, receipt_no, req_ver, name, phone, address, spot_note, memo, lat, lon, geo_source,
         planned_date, appt_start, appt_end, must_today, urgent, priority, status, received_at, updated_at, dong, channel, levy_no,
@@ -451,8 +450,8 @@ def _request_sql(f: dict, scope_ids=None) -> tuple[str, list]:
     if q:
         qp = norm_phone(q)
         esc = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-        sql += " AND (name LIKE ? ESCAPE '\\' OR address LIKE ? ESCAPE '\\' OR receipt_no LIKE ? ESCAPE '\\'" + (" OR phone LIKE ?" if qp else "") + ")"
-        args += [f"%{esc}%"] * 3 + ([f"%{qp}%"] if qp else [])
+        sql += " AND (name LIKE ? ESCAPE '\\' OR address LIKE ? ESCAPE '\\' OR receipt_no LIKE ? ESCAPE '\\' OR levy_no LIKE ? ESCAPE '\\'" + (" OR phone LIKE ?" if qp else "") + ")"
+        args += [f"%{esc}%"] * 4 + ([f"%{qp}%"] if qp else [])
     for t in toks:  # 초성 검색: 이름·주소의 초성 (예: ㄱㅅㅎ → 가상하나) — 저장한 초성 열(chosung)
         if is_chosung(t):
             sql += " AND instr(COALESCE(chosung,''), ?) > 0"; args.append(t)

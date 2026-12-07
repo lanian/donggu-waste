@@ -3,6 +3,7 @@ import { won } from '/web/fees.js';
 import { CONTACT, PAY, STATUS, api, boot, btn, canWork, chip, confirmDlg, dongOpts, download, fmtPhone, go, grid, gridbar, h, modal, pagehead, post, reasonDlg, routeEpoch, searchbox, sortable, toast, wrap } from '../core.js';
 import { presetRange } from '../date_filters.js';
 import { progressCell } from './request_progress.js';
+import { canReadPeer } from './peer_sync.js';
 async function screenRequests() {
   const myRoute = routeEpoch, myHash = location.hash;
   let view, loadSeq = 0, ready = false;
@@ -222,6 +223,7 @@ async function screenRequests() {
         btn('전체 기간', () => period('all'), 'small'), btn('날짜·상태 제한 해제', () => period('all', true), 'primary small')),
       filterSummary),
     h('div', { class: 'gridbar' }, h('span', { class: 'cnt' }, '총 ', count, '건'), selBar, h('span', { class: 'grow' }),
+      canReadPeer() ? btn('다른 PC 접수', () => go('#/peer'), '', { title: '연결한 다른 PC에서 받은 접수 (조회 전용)' }) : null,
       work ? btn('일괄 등록(CSV)', () => importDlg().then((n) => { if (n) load(); }), '') : null),
     h('div', { class: 'card tablecard' }, h('table', { class: 'grid' }, thead, tbody)), pager);
   markLoading(); drawHead();

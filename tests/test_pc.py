@@ -2711,6 +2711,11 @@ def v13_refactor():
         ("POST", ("road-rules/preview", "road-rules/apply", "road-rules/rollback"), ("ADMIN",)),
         ("POST", ("guest-lists", "guest-work-lists", "guest-work-preview", "guest-work-apply"), ("ADMIN", "INTAKE")),  # 미등록폰 조회용 배차 발급
         ("POST", ("import/field-intakes",), ("ADMIN", "INTAKE")),
+        ("GET", ("peer/status",), ("ADMIN",)),
+        ("POST", ("peer/config", "peer/approve", "peer/remove", "peer/sync", "peer/retire"), ("ADMIN",)),
+        ("GET", ("peer/records", "peer/record", "peer/actions"), ("ADMIN", "INTAKE", "LEAD", "DONG")),
+        ("POST", ("peer/action",), ("ADMIN", "INTAKE", "DONG")),
+        ("POST", ("peer/decision",), ("ADMIN", "INTAKE", "LEAD", "DONG")),
     ):
         snap.extend({"method": method, "path": path, "roles": roles, "must_change_ok": False} for path in paths)
     self_routes = {("GET", "bootstrap"), ("GET", "me"), ("POST", "prefs"), ("POST", "password")}
@@ -2729,13 +2734,15 @@ def v13_refactor():
        "견본 주소가 모두 자기 경로로 맞춰짐(앞 경로에 가려지는 것 없음)")
     scoped_reads = {"bootstrap", "me", "dong-work", "dong-work/requests", "dong-work/requests/{id}", "dong-work/duplicates",
                     "dong-work/performance", "dong-work/requests/{id}/nearby", "requests/{id}/nearby",
-                    "dong-work/dong-detect", "dong-work/geocode", "dong-work/assignments", "dong-work/summary.csv", "dong-work/followups", "dong-work/followups/{id}"}
+                    "dong-work/dong-detect", "dong-work/geocode", "dong-work/assignments", "dong-work/summary.csv", "dong-work/followups", "dong-work/followups/{id}",
+                    "peer/records", "peer/record", "peer/actions"}
     ok(all(r.lock == ("write" if r.pattern in scoped_reads else "read") for r in SV.ROUTES if r.method == "GET") and
        {r.pattern for r in SV.ROUTES if r.lock == "none"} == {"import/result", "import/photos", "import/solo", "import/field-intakes", "requests/import", "recon", "addr-import",
                                                              "external/test", "route", "route-path", "backup", "backup/auto", "backup/retention", "privacy/purge",
                                                              "photo-purge", "refunds/sync", "integrity/full", "dong-work/route", "vworld/locate",
                                                              "road-rules/preview", "road-rules/apply", "road-rules/rollback",
-                                                             "devices/pair/start", "devices/pair/{id}/confirm", "devices/pair/{id}/cancel"},
+                                                             "devices/pair/start", "devices/pair/{id}/confirm", "devices/pair/{id}/cancel",
+                                                             "peer/config", "peer/sync"},
        "잠금 정책: 범위 조회는 짧은 잠금, 나머지 GET은 조회 연결, 계산·검증 작업은 잠금 밖")
     ok(not SV.allowed("FIELD", "GET", "nothing-here") and SV.allowed("ADMIN", "GET", "nothing-here") and SV.allowed("INTAKE", "GET", "requests/a/b/c"),
        "경로 표에 없는 주소: 관리자·같은 첫 마디를 쓸 수 있는 역할은 404, 그 밖은 403")

@@ -139,7 +139,10 @@ def write_release_info(directory: Path) -> None:
         "Donggu-PC.exe를 실행하세요. Python이나 터미널 명령은 필요하지 않습니다.\n"
         "_internal과 동봉된 osrm-pack 폴더를 포함해 압축 해제 폴더 전체를 함께 보관하세요.\n"
         "업무 자료 위치는 실행 앱에 표시됩니다. 기존 자료는 자료 폴더 선택으로 연결하세요.\n"
-        "새 버전을 받을 때 프로그램 폴더만 교체하고 업무 자료 폴더는 삭제하지 마세요.\n",
+        "새 버전을 받을 때 프로그램 폴더만 교체하고 업무 자료 폴더는 삭제하지 마세요.\n\n"
+        "본청과 동에서 각각 업무 PC를 실행할 때는 PC마다 별도의 업무 자료 폴더를 사용하세요.\n"
+        "기관망에서 자료를 주고받으려면 양쪽 PC의 운영 관리자가 설정 → PC 간 동기화에서 연결카드와 공유할 동을 확인하세요. "
+        "두 PC가 함께 켜지면 그동안 접수한 내용이 교환됩니다.\n",
         encoding="utf-8-sig")
     (directory / "PC 접속 점검.cmd").write_bytes(
         b'@echo off\r\nstart "" "%~dp0Donggu-PC.exe" --check-connection\r\n')

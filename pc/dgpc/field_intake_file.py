@@ -6,7 +6,7 @@ import re
 import time
 import zlib
 
-from dgpc import core, guest_work, privacy, results
+from dgpc import core, guest_work, privacy, results, store
 
 
 FORMAT = "dg.field-intake/1"
@@ -73,6 +73,8 @@ def review(con, data, user, *, apply=False, token=None):
             except (ValueError, RecursionError) as exc:
                 raise core.UserError("현장 접수의 값을 확인해 주세요.") from exc
             rid = entry["id"]
+            if store.restored_purge(con, rid):
+                raise core.UserError("이미 개인정보를 파기한 접수입니다.")
             prior = core.one(con, "SELECT detail FROM audit_log WHERE entity='field_intake_file' AND entity_id=? AND action='APPLY'", (rid,))
             if prior:
                 receipt = json.loads(prior["detail"])

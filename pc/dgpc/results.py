@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+from contextlib import nullcontext
 import hashlib
 import json
 import os
@@ -12,7 +13,7 @@ import zlib
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 import dgproto as P
-from dgpc import store as _store, area, label_auto
+from dgpc import store as _store, area, label_auto, peer_numbers
 from dgpc.core import ACTOR, UserError, _after_close, _date_ok, _int_clamp, _num, _sane_ts, audit, norm_phone, now, one, require_current_crew, rows, today_kst, tx
 from dgpc.derive import FINAL, derive
 from dgpc.devices import _open_from_device, _require_active_device
@@ -142,7 +143,7 @@ def import_result(con, data: bytes, channel: str = "MAIL", prepared: dict | None
             if not isinstance(ev.get("body"), dict):
                 ev["body"] = {}
             req = one(con, "SELECT status, req_ver, origin_device, pii_purged_at FROM request WHERE id=?", (ev["request_id"],))
-            if req and req["pii_purged_at"]:
+            if (req and req["pii_purged_at"]) or (not req and _store.restored_purge(con, ev["request_id"])):
                 # 이미 파기한 접수는 늦은 기록으로 되살리지 않는다. 순번·이벤트 ID는 받아 두어 재전송과 수신 확인을 유지한다.
                 insert_event(ev, ev["request_id"], ev.get("assign_ver") or 0, ev.get("base_req_ver"), ev["kind"],
                              {"pii_purged": True}, "REJECTED", "개인정보가 파기된 접수의 기록")
@@ -238,7 +239,7 @@ def import_result(con, data: bytes, channel: str = "MAIL", prepared: dict | None
                 try:
                     seen(ev)
                     rid = str(ev.get("request_id") or "")
-                    purged = one(con, "SELECT 1 AS x FROM request WHERE id=? AND pii_purged_at IS NOT NULL", (rid,))
+                    purged = one(con, "SELECT 1 AS x FROM request WHERE id=? AND pii_purged_at IS NOT NULL", (rid,)) or _store.restored_purge(con, rid)
                     con.execute("""INSERT INTO result_event (event_id, import_id, device_id, device_seq, request_id, assign_ver, base_req_ver, kind,
                         body_json, apply_status, conflict_reason, device_ts, gen) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                                 (str(ev.get("event_id") or uuid.uuid4()), imp, dev_id,
@@ -426,7 +427,8 @@ def resolve_conflict(con, event_id: str, action: str, reason: str):
     if not isinstance(body, dict):
         body = {}
     with tx(con):
-        if action == "APPLY" and one(con, "SELECT 1 AS x FROM request WHERE id=? AND pii_purged_at IS NOT NULL", (e["request_id"],)):
+        if action == "APPLY" and (one(con, "SELECT 1 AS x FROM request WHERE id=? AND pii_purged_at IS NOT NULL", (e["request_id"],))
+                                  or _store.restored_purge(con, e["request_id"])):
             raise UserError("개인정보가 파기된 접수는 현장 기록을 반영할 수 없습니다. [거부]로 정리하세요.")
         if action == "APPLY" and e['kind'] in ('FIELD_ITEM_ADD', 'ITEM_RESULT', 'ATTEMPT'):
             blocked = _pc_collection_conflict(con, e, body, review=True)
@@ -634,9 +636,14 @@ def open_solo_backup(raw: bytes, password: str) -> dict:
     return obj
 
 
-def _solo_receipt(con, rec: str) -> str:
-    """단독 휴대폰 접수번호가 PC에 이미 있으면 S 표시(…-S0001), 그것도 있으면 …-S0001-2, -3 … 빈 번호까지."""
+def _solo_receipt(con, rec: str, request_id: str, participating: bool) -> str:
+    """참여 PC는 휴대폰 원번호·원본 ID를 함께 보존한다. 단독 PC는 종전 S 순번을 쓴다."""
     exists = lambda x: one(con, "SELECT 1 AS x FROM request WHERE receipt_no=?", (x,))
+    if participating:
+        candidate = peer_numbers.mobile_receipt(rec, request_id)
+        if exists(candidate):
+            raise UserError("휴대폰 접수번호가 PC의 다른 접수에 사용되었습니다. 기존 접수를 확인하세요.")
+        return candidate
     if not exists(rec):
         return rec
     base = re.sub(r"-(\d+)$", r"-S\1", rec) if re.search(r"-\d+$", rec) else rec + "-S"
@@ -675,6 +682,8 @@ def _solo_check(con, r) -> tuple[dict | None, str | None]:
         return None, "접수 형식이 올바르지 않습니다."
     if not isinstance(r.get("request_id"), str) or not re.fullmatch(r"[0-9A-Za-z-]{8,64}", r["request_id"]):
         return None, "접수 ID가 없거나 형식이 틀립니다."
+    if _store.restored_purge(con, r["request_id"]):
+        return None, "이미 개인정보를 파기한 접수입니다."
     if not isinstance(r.get("receipt_no"), str) or not r["receipt_no"].strip():
         return None, "접수번호가 없습니다."
     purged = bool(r.get("pii_purged")) or not (str(r.get("name") or "").strip() and norm_phone(str(r.get("phone") or "")) and str(r.get("address") or "").strip())
@@ -708,6 +717,9 @@ def import_solo(con, raw: bytes, password: str, crew_id: str | None = None, prev
     photos = obj.get("photos") or {}
     if not isinstance(reqs, list) or not isinstance(photos, dict):
         raise UserError("단독 백업 형식이 올바르지 않습니다.")
+    source_ids = [r["request_id"] for r in reqs if isinstance(r, dict) and isinstance(r.get("request_id"), str) and r["request_id"]]
+    if len(set(source_ids)) != len(source_ids):
+        raise UserError("한 단독 백업에 같은 접수 ID가 여러 번 들어 있습니다. 원본 접수를 확인하세요.")
     checked, errors = [], []
     for r in reqs:
         c, err = _solo_check(con, r)
@@ -716,35 +728,44 @@ def import_solo(con, raw: bytes, password: str, crew_id: str | None = None, prev
                            "error": err})
         else:
             checked.append(c)
-    new = [c for c in checked if not one(con, "SELECT 1 AS x FROM request WHERE id=?", (c["r"]["request_id"],))]
     # 단독 휴대폰마다 기기 표시를 따로(순번이 1부터라 여러 대를 가져오면 겹친다): 가장 이른 기록 ID로 만든 고정 값
     first = min(events, key=lambda e: e.get("seq") if isinstance(e.get("seq"), int) else 0)["event_id"] if events else \
         ",".join(sorted(str(r.get("request_id")) for r in reqs if isinstance(r, dict)))
     solo_dev = "SOLO:" + hashlib.sha256(str(first).encode()).hexdigest()[:12]
-    info = {"requests": len(reqs), "new": len(new), "already": len(checked) - len(new), "invalid": len(errors), "errors": errors, "events": len(events),
+    info = {"requests": len(reqs), "invalid": len(errors), "errors": errors, "events": len(events),
             "photos": len(photos), "unloads": sum(1 for e in events if e.get("kind") == "UNLOAD"), "created_at": obj.get("created_at")}
-    if preview:
-        return info
-    sha = hashlib.sha256(raw).hexdigest()
-    imp = str(uuid.uuid4())
-    newids = {c["r"]["request_id"] for c in new}
-    purgedids = {c["r"]["request_id"] for c in new if c["purged"]}
-    located = set()
-    line_map: dict[tuple[str, str], str] = {}
-    counts = {"requests": 0, "events": 0, "photos_recovered": 0, "unloads_applied": 0, "skipped": 0, "renamed": 0}
-    with tx(con):
+    with (nullcontext() if preview else tx(con)):
+        # 다른 가져오기가 같은 휴대폰 ID를 먼저 등록했을 수 있다. 저장할 때는 쓰기 잠금 안에서 판정한다.
+        new = [c for c in checked if not one(con, "SELECT 1 AS x FROM request WHERE id=?", (c["r"]["request_id"],))]
+        info.update(new=len(new), already=len(checked) - len(new))
+        if preview:
+            return info
+        sha = hashlib.sha256(raw).hexdigest()
+        imp = str(uuid.uuid4())
+        newids = {c["r"]["request_id"] for c in new}
+        purgedids = {c["r"]["request_id"] for c in new if c["purged"]}
+        located = set()
+        line_map: dict[tuple[str, str], str] = {}
+        counts = {"requests": 0, "events": 0, "photos_recovered": 0, "unloads_applied": 0, "skipped": 0, "renamed": 0}
         if crew_id:
             require_current_crew(con, crew_id)
         if one(con, "SELECT 1 AS x FROM result_import WHERE package_sha256=?", (sha,)):
             return {**info, "duplicate_file": True}
         con.execute("INSERT INTO result_import (id, channel, device_id, package_sha256, imported_at, summary_json, release_code) VALUES (?,?,?,?,?,NULL,NULL)",
                     (imp, "USB", "SOLO", sha, now()))
+        participating = peer_numbers.current_issuer(con) is not None
         for c in new:
             r, d, purged = c["r"], c["d"], c["purged"]
             dong_s = str(r.get("dong") or "").strip()[:20] or None
-            rec = _solo_receipt(con, r["receipt_no"].strip()[:40])
-            counts["renamed"] += rec != r["receipt_no"].strip()[:40]
-            dcode = (one(con, "SELECT code FROM dong WHERE name=?", (dong_s,)) or {}).get("code") if dong_s else None
+            original_receipt = peer_numbers.bounded_source(r["receipt_no"].strip(), r["request_id"])
+            rec = _solo_receipt(con, original_receipt, r["request_id"], participating)
+            counts["renamed"] += rec != original_receipt
+            received = r.get("received_at") if isinstance(r.get("received_at"), str) else None
+            if participating:
+                levy = peer_numbers.mobile_levy_no(original_receipt, received, r["request_id"])
+            else:
+                dcode = (one(con, "SELECT code FROM dong WHERE name=?", (dong_s,)) or {}).get("code") if dong_s else None
+                levy = _store.next_levy_no(con, _store.levy_year(received), dcode)
             rv = r.get("req_ver")
             con.execute("""INSERT INTO request (id, receipt_no, req_ver, name, phone, address, spot_note, memo, lat, lon, geo_source,
                 planned_date, appt_start, appt_end, extra_work_min, must_today, urgent, priority, status, cancel_reason, received_at, updated_at, dong, levy_no, pii_purged_at)
@@ -754,7 +775,7 @@ def import_solo(con, raw: bytes, password: str, crew_id: str | None = None, prev
                          d["planned_date"] or None, None, None, d["extra_work_min"],
                          "CANCELLED" if r.get("status") == "CANCELLED" else "RECEIVED", None if purged else (str(r.get("cancel_reason"))[:200] if r.get("cancel_reason") else None),
                          _sane_ts(r.get("received_at")) or now(), _sane_ts(r.get("updated_at")) or now(), dong_s,
-                         _store.next_levy_no(con, _store.levy_year(r.get("received_at") if isinstance(r.get("received_at"), str) else None), dcode),
+                         levy,
                          (r.get("pii_purged") if isinstance(r.get("pii_purged"), str) else now()) if purged else None))
             for it in c["items"]:
                 # 품목 행 ID는 PC 전체에서 하나여야 한다. 이미 쓰인 ID는 새 ID로 바꾸고, 그 접수의 현장 기록·사진이 가리키는 행 ID도 함께 바꾼다.

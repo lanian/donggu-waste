@@ -43,6 +43,7 @@ from . import area as A, assign as AS, backup as BK, dong_work as DW, external a
 from .paths import resource_root
 from . import dong_performance
 from . import device_approval, field_intake_file, guest_list, guest_work
+from . import peer_sync, peer_actions, peer_records
 from . import numbered_labels as NL, label_auto as LA, official_forms as OF, operation_print as OP, pc_collection as PC, reports as RP, route_depots as DP, vworld as VW
 
 ROOT = resource_root()
@@ -73,6 +74,7 @@ SLOW_MS = 1000  # 이보다 오래 걸린 요청은 WARNING 으로 남긴다(경
 
 LOCK = threading.Lock()
 CON = None
+PEER_RUNTIME = None
 SESSIONS: dict[str, dict] = {}
 PAIRINGS = PAIR.Sessions()
 FAILS: dict[str, dict] = {}  # 아이디별 로그인 실패 {"n": 횟수, "until": 잠금 끝 시각, "at": 마지막 실패}
@@ -2253,6 +2255,150 @@ class Handler(BaseHTTPRequestHandler):
         self.user["must_change"] = False
         return {"ok": True}
 
+    def _peer_admin_here(self):
+        if not same_machine(self.client_address[0], self.connection.getsockname()[0]):
+            raise DW.ScopeError("이 업무 PC에서 로그인한 운영 관리자만 연결 설정을 바꿀 수 있습니다.")
+
+    def _peer_status(self):
+        result = peer_sync.status(self.c)
+        if PEER_RUNTIME:
+            result["listener_error"] = PEER_RUNTIME.listener_error
+        return result
+
+    def _peer_user_dongs(self):
+        if self.user["role"] != "DONG":
+            return None
+        return [d["name"] for d in DW.safe_dongs(self.c, DW.actor(self.c, self.user))]
+
+    @endpoint("GET", "peer/status", ADMIN)
+    def ep_peer_status(self, qs):
+        """기관망 연결 상태와 이 PC의 공개 연결 카드."""
+        self._peer_admin_here()
+        return self._peer_status()
+
+    @endpoint("POST", "peer/config", ADMIN, lock="none")
+    def ep_peer_config(self, qs):
+        """이 PC의 동기화 수신 주소와 담당 범위를 설정하거나 사용을 중지한다."""
+        self._peer_admin_here()
+        data = self.json_body()
+        with LOCK:
+            denied = self._write_session_error()
+            if denied:
+                return denied
+            peer_sync.configure(CON, data)
+        if PEER_RUNTIME:
+            PEER_RUNTIME.listen()
+            PEER_RUNTIME.wake()
+        with LOCK:
+            denied = self._write_session_error()
+            if denied:
+                return denied
+            self.c = CON
+            return self._peer_status()
+
+    @endpoint("POST", "peer/approve", ADMIN)
+    def ep_peer_approve(self, qs):
+        """상대 인증서를 확인하고 공유할 행정동 범위를 지정한다."""
+        self._peer_admin_here()
+        peer_sync.approve(self.c, self.json_body())
+        if PEER_RUNTIME:
+            PEER_RUNTIME.wake()
+        return self._peer_status()
+
+    @endpoint("POST", "peer/remove", ADMIN)
+    def ep_peer_remove(self, qs):
+        """상대 PC의 권한을 회수하고 보관하던 상대 사본을 정리한다."""
+        self._peer_admin_here()
+        peer_sync.remove(self.c, self.json_body().get("node_id"))
+        if PEER_RUNTIME:
+            PEER_RUNTIME.wake()
+        return self._peer_status()
+
+    @endpoint("POST", "peer/sync", ADMIN, lock="none")
+    def ep_peer_sync(self, qs):
+        """선택한 상대에게서 변경분을 지금 가져온다."""
+        self._peer_admin_here()
+        body = self.json_body()
+        with LOCK:
+            denied = self._write_session_error()
+            if denied:
+                return denied
+        if not PEER_RUNTIME:
+            raise S.UserError("동기화 서비스가 실행 중인지 확인하세요.")
+        PEER_RUNTIME.listen()
+        try:
+            PEER_RUNTIME.sync_one(body.get("node_id"), reciprocal=True)
+        except S.UserError:
+            # 상대 PC가 꺼져 있으면 대기 사유를 같은 화면에 표시한다.
+            pass
+        with LOCK:
+            denied = self._write_session_error()
+            if denied:
+                return denied
+            self.c = CON
+            return self._peer_status()
+
+    @endpoint("GET", "peer/records", DW.READ_ROLES, lock="write",
+              access=("LIST", lambda self, out, qs: ("", len(out["records"]), "동기화 접수 목록")))
+    def ep_peer_records(self, qs):
+        """계정과 이 PC의 권한 안에서 상대가 보낸 접수를 조회한다."""
+        offset = qs.get("offset", "0")
+        if not re.fullmatch(r"[0-9]{1,10}", offset):
+            raise S.UserError("조회할 목록 위치를 확인하세요.")
+        offset = int(offset)
+        records = peer_sync.shared_records(self.c, self._peer_user_dongs(), qs.get("q", "")[:100],
+                                           qs.get("dong"), limit=201, offset=offset)
+        return {"records": records[:200], "offset": offset, "next_offset": offset + 200 if len(records) > 200 else None}
+
+    @endpoint("GET", "peer/record", DW.READ_ROLES, lock="write",
+              access=("VIEW", lambda self, out, qs: (out["id"], 1, "동기화 접수 상세")))
+    def ep_peer_record(self, qs):
+        """원본 PC·수신 버전이 표시된 접수 상세."""
+        result = peer_sync.shared_detail(self.c, qs.get("peer_id"), qs.get("id"), self._peer_user_dongs())
+        if self.user["role"] == "ADMIN" and result.get("origin_conflict"):
+            result["retirement"] = peer_records.retirement_status(self.c, result["id"])
+        return result
+
+    @endpoint("POST", "peer/retire", ADMIN)
+    def ep_peer_retire(self, qs):
+        """취소·정산된 중복 접수의 원본을 확인하고 이 PC의 동기화 집계에서 제외한다."""
+        self._peer_admin_here()
+        data = self.json_body()
+        result = peer_records.retire_duplicate(self.c, data.get("id"), data.get("keep_peer"), data.get("reason"))
+        if PEER_RUNTIME:
+            PEER_RUNTIME.wake()
+        return result
+
+    @endpoint("GET", "peer/actions", DW.READ_ROLES, lock="write",
+              access=("LIST", lambda self, out, qs: ("", len(out["actions"]), "동 간 업무 요청")))
+    def ep_peer_actions(self, qs):
+        """담당 범위에 들어오는 업무 요청과 원본 PC의 처리 결과."""
+        scopes = self._peer_user_dongs()
+        if scopes is None:
+            items = peer_actions.list_actions(self.c)
+        else:
+            items = [item for dong in scopes for item in peer_actions.list_actions(self.c, dong=dong)]
+        return {"actions": items}
+
+    @endpoint("POST", "peer/action", DW.WRITE_ROLES)
+    def ep_peer_action(self, qs):
+        """다른 PC의 접수에 대해 원본 담당자가 검토할 업무 요청을 남긴다."""
+        d = self.json_body()
+        detail = peer_sync.shared_detail(self.c, d.get("peer_id"), d.get("id"), self._peer_user_dongs())
+        if detail.get("origin_conflict"):
+            raise S.UserError("둘 이상의 PC에 같은 원본이 있습니다. 원본을 확인한 뒤 업무를 요청하세요.")
+        result = peer_actions.queue_action(self.c, d.get("peer_id"), d.get("id"), d.get("action"),
+                                           d.get("data"), actor=self.user)
+        if PEER_RUNTIME:
+            PEER_RUNTIME.wake()
+        return result
+
+    @endpoint("POST", "peer/decision", DW.READ_ROLES)
+    def ep_peer_decision(self, qs):
+        """원본 PC의 담당 권한과 업무 버전을 다시 확인한 뒤 요청을 결정한다."""
+        d = self.json_body()
+        return peer_actions.decide(self.c, d.get("action_id"), self.user, d.get("approve"), d.get("reason"))
+
     @endpoint("POST", "settings", ADMIN)
     def ep_settings(self, qs):
         """설정 저장 → 새 설정 묶음."""
@@ -3053,7 +3199,7 @@ def scheduler(stop: threading.Event, every_s: int = 30):
 
 def serve(port: int = 8765, lan: dict | None = None, host: str | None = None,
           on_ready: Callable[[Server], None] | None = None):
-    global CON, PORT, LAN
+    global CON, PORT, LAN, PEER_RUNTIME
     PORT = port
     LAN = lan
     CON = store.connect()
@@ -3080,6 +3226,8 @@ def serve(port: int = 8765, lan: dict | None = None, host: str | None = None,
     S.local_osrm(CON)  # EXE에서는 동봉 자료 준비를 업무 화면 시작과 동시에 진행한다.
     LOG.info("서버 시작 port=%s lan=%s log=%s", port, bool(lan), logf.name)
     stop = threading.Event()
+    PEER_RUNTIME = peer_sync.Runtime(CON, LOCK)
+    PEER_RUNTIME.start()
     scheduled = None
     if os.environ.get("DG_NO_SCHEDULER") != "1":
         scheduled = threading.Thread(target=scheduler, args=(stop,), daemon=True)
@@ -3092,6 +3240,8 @@ def serve(port: int = 8765, lan: dict | None = None, host: str | None = None,
         pass
     finally:
         stop.set()
+        PEER_RUNTIME.close()
+        PEER_RUNTIME = None
         srv.server_close()
         with LOCK:
             PAIRINGS.clear()

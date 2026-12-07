@@ -1,0 +1,280 @@
+"""두 임시 SQLCipher 업무 DB로 날짜별 공유 마감의 수신·재시도·확정 경계를 검사한다."""
+import datetime as dt
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import test_peer_sync as fixture
+from dgpc import area, close, core, peer_close, peer_records, peer_sync, service, store
+
+
+A, B = "가상A동", "가상B동"
+DAY = core.today_kst()
+OLD = (dt.date.fromisoformat(DAY) - dt.timedelta(days=90)).isoformat()
+
+
+class PeerCloseTests(unittest.TestCase):
+    pair = fixture.PeerSyncTest.pair
+
+    def setUp(self):
+        fixture.PeerSyncTest.setUp(self)
+        self.pair()
+        self.hq, self.dong = self.a[0], self.b[0]
+        self.node = self.b[2]["node_id"]
+        self.assertTrue(self.hq.execute("PRAGMA cipher_version").fetchone()[0])
+
+    def request(self, con, dong=A, day=DAY):
+        return service.create_request(con, {
+            "name": "가상 마감 신청", "phone": "01000000000", "address": "가상 시험로 12", "dong": dong,
+            "planned_date": day, "items": [{"name": "가상 시험품", "qty": 1}],
+        })["id"]
+
+    def view(self, day=DAY):
+        return close.day_summary(self.hq, day)["peer"]
+
+    def receive(self, manifest=None, complete=True, scope="*"):
+        if manifest is None:
+            manifest = peer_close.outbound(self.dong, scope, want=peer_close.wanted(self.hq, self.node))
+        result = peer_close.ingest(self.hq, self.node, manifest, complete=complete, scope=scope)
+        self.hq.execute("UPDATE peer_partner SET state=?,last_ok=? WHERE node_id=?",
+                        ("OK" if complete else "SYNCING", core.now(), self.node))
+        return result
+
+    def test_disconnect_keeps_numbers_but_blocks_until_reconnected(self):
+        self.request(self.dong)
+        close.close_day(self.dong, DAY)
+        self.b[1].listen()
+        self.a[1].sync_one(self.node)
+        self.assertEqual(self.view()["combined"]["carried"], 1)
+        self.b[1].close()
+        with self.assertRaises(core.UserError):
+            self.a[1].sync_one(self.node)
+        self.assertEqual(self.view()["sources"][0]["figures"]["carried"], 1)
+        with self.assertRaisesRegex(core.UserError, "연결"):
+            close.close_day(self.hq, DAY)
+        self.receive()
+        self.assertEqual(close.close_day(self.hq, DAY)["seq"], 1)
+
+    def test_elapsed_day_alone_does_not_block_confirmed_reception(self):
+        self.receive()
+        two_days = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.hq.execute("UPDATE peer_close_source SET checked_at=?", (two_days,))
+        self.assertEqual(self.view()["blockers"], [])
+        self.assertEqual(self.view()["sources"][0]["checked_at"], two_days)
+
+    def test_update_required_after_success_retains_figures_and_holds_both_actions(self):
+        self.request(self.dong)
+        close.close_day(self.dong, DAY)
+        self.receive()
+        close.close_day(self.hq, DAY)
+        before = self.view()["sources"][0]
+        self.hq.execute("UPDATE peer_partner SET state='UPDATE_REQUIRED' WHERE node_id=?", (self.node,))
+        after = self.view()["sources"][0]
+        self.assertEqual(after["status"], "UPDATE_REQUIRED")
+        self.assertEqual((after["checked_at"], after["figures"]), (before["checked_at"], before["figures"]))
+        actor = core.ACTOR.set("가상검토자")
+        self.addCleanup(core.ACTOR.reset, actor)
+        for action in (close.close_day, close.approve_close):
+            with self.assertRaisesRegex(core.UserError, "버전"):
+                action(self.hq, DAY)
+
+    def test_partial_transfer_cannot_confirm_or_refresh_last_complete_day(self):
+        self.receive()
+        self.request(self.dong)
+        close.close_day(self.dong, DAY)
+        current = peer_close.outbound(self.dong, "*")
+        self.receive(current, complete=False)
+        with self.assertRaisesRegex(core.UserError, "수신"):
+            close.close_day(self.hq, DAY)
+        self.receive(current)
+        self.receive(current)
+        self.assertEqual((self.view()["combined"]["carried"], self.view()["blockers"]), (1, []))
+
+    def test_scope_shrink_removes_all_prior_dates_including_same_second(self):
+        peer_sync.configure(self.dong, dict(enabled=True, scope="*", label="가상 다른 본청",
+                            host="127.0.0.1", port=self.b[2]["port"]))
+        self.request(self.dong, A)
+        self.request(self.dong, B)
+        self.request(self.dong, B, OLD)
+        with patch.object(peer_close, "now", return_value=core.now()):
+            wide = peer_close.outbound(self.dong, "*", want=[OLD])
+            self.receive(wide)
+            narrow = peer_close.outbound(self.dong, A)
+            self.receive(narrow, scope=A)
+        source = self.view()["sources"][0]
+        self.assertEqual((source["group"], source["figures"]["total"]), (A, 1))
+        self.assertIsNone(self.view(OLD)["sources"][0]["figures"])
+        with self.assertRaises(peer_close.PeerDataError):
+            self.receive(wide, scope=A)
+        peer_sync.remove(self.hq, self.node)
+        self.assertEqual(self.view()["sources"], [])
+
+    def test_selected_historical_day_is_fetched_and_rechecked_separately(self):
+        self.request(self.dong, day=OLD)
+        stamp = core.now()
+        with patch.object(peer_close, "now", return_value=stamp):
+            self.receive()
+            self.assertEqual(self.view(OLD)["sources"][0]["status"], "MISSING")
+            self.assertIn(OLD, peer_close.wanted(self.hq, self.node))
+            self.receive()
+        old = self.view(OLD)["sources"][0]
+        self.assertEqual((old["status"], old["figures"]["total"], old["checked_at"]), ("OPEN", 1, stamp))
+        # 이전에 업무 없음으로 받았던 과거 날짜에도 뒤늦게 접수할 수 있다.
+        empty = (dt.date.fromisoformat(OLD) - dt.timedelta(days=1)).isoformat()
+        self.view(empty)
+        self.receive()
+        self.assertEqual(self.view(empty)["sources"][0]["status"], "NONE")
+        self.request(self.dong, day=empty)
+        self.receive(peer_close.outbound(self.dong, "*"))
+        self.assertTrue(self.view(empty)["blockers"])
+        self.assertIn(empty, peer_close.wanted(self.hq, self.node))
+        self.receive()
+        self.assertEqual(self.view(empty)["sources"][0]["status"], "OPEN")
+
+    def test_late_snapshot_cannot_replace_a_post_close_edit_or_approve_old_round(self):
+        close.close_day(self.dong, DAY)
+        before = peer_close.outbound(self.dong, "*")
+        self.receive(before)
+        close.close_day(self.hq, DAY)
+        self.request(self.dong)
+        self.receive()
+        self.assertEqual(self.view()["sources"][0]["status"], "STALE")
+        self.receive(before)
+        self.assertEqual(self.view()["sources"][0]["status"], "STALE")
+        close.close_day(self.dong, DAY)
+        self.receive()
+        actor = core.ACTOR.set("가상검토자")
+        self.addCleanup(core.ACTOR.reset, actor)
+        with self.assertRaisesRegex(core.UserError, "다시 기록"):
+            close.approve_close(self.hq, DAY)
+        self.assertEqual(close.close_day(self.hq, DAY)["seq"], 2)
+
+    def test_source_rechecks_prepared_close_before_transport_release(self):
+        manifest = peer_close.outbound(self.dong, "*")
+        self.assertTrue(peer_close.can_release(self.dong, manifest))
+        self.request(self.dong)
+        self.assertFalse(peer_close.can_release(self.dong, manifest))
+
+    def test_same_lineage_on_two_approved_nodes_holds_without_summing(self):
+        self.request(self.dong)
+        close.close_day(self.dong, DAY)
+        manifest = peer_close.outbound(self.dong, "*")
+        self.receive(manifest)
+        self.hq.execute("""INSERT INTO peer_partner(node_id,cert_pem,issuer,label,host,port,scope,grant_epoch,last_ok,state)
+            SELECT ?,cert_pem,'fixture-copy','가상 복구 PC',host,port,scope,grant_epoch,last_ok,state FROM peer_partner""", ("e"*64,))
+        peer_close.ingest(self.hq, "e"*64, manifest, complete=True, scope="*")
+        self.assertIsNone(self.view()["combined"])
+        with self.assertRaisesRegex(core.UserError, "같은 원본"):
+            close.close_day(self.hq, DAY)
+
+    def test_shared_copy_of_local_lineage_is_not_added_to_this_pc(self):
+        self.request(self.hq)
+        self.receive(peer_close.outbound(self.hq, "*"))
+        self.assertIsNone(self.view()["combined"])
+        with self.assertRaisesRegex(core.UserError, "같은 원본"):
+            close.close_day(self.hq, DAY)
+
+    def test_duplicate_request_in_two_origins_withholds_unresolvable_sum(self):
+        self.request(self.hq)
+        batch = peer_records.export_changes(self.hq, self.node, "*", 0)
+        peer_records.apply_changes(self.hq, self.node, "*", batch)
+        self.receive()
+        view = self.view()
+        self.assertEqual(view["duplicates"], 1)
+        self.assertIsNone(view["combined"])
+        with self.assertRaisesRegex(core.UserError, "중복"):
+            close.close_day(self.hq, DAY)
+
+    def test_cancelled_only_work_is_not_reported_as_empty(self):
+        rid = self.request(self.dong)
+        service.cancel_request(self.dong, rid, "가상 취소")
+        self.receive()
+        src = self.view()["sources"][0]
+        self.assertEqual((src["status"], src["figures"]["cancelled"]), ("OPEN", 1))
+        self.assertNotIn(rid, json.dumps(peer_close.outbound(self.dong, "*")))
+
+    def transfer(self):
+        rate = next(f for f in service.FEE_ROWS.values() if f["price"] == 15000 and f["status"] == "CONFIRMED")
+        rid = service.create_request(self.dong, {"name": "가상 이관", "phone": "01000000000", "address": "가상로",
+            "dong": A, "planned_date": DAY, "items": [{"fee_rate_id": rate["id"], "qty": 1}]})["id"]
+        crew = service.save_crew(self.dong, {"name": "가상 이관팀"})
+        service.confirm_plan(self.dong, DAY, {crew: [{"request_id": rid}]})
+        service.set_requests_dong(self.dong, [rid], B, "가상 담당 이관")
+        return rid
+
+    def test_origin_close_does_not_carry_or_release_another_dongs_assignment(self):
+        rid = self.transfer()
+        original = core.one(self.dong, "SELECT batch_id FROM active_assignment WHERE request_id=?", (rid,))
+        self.assertIsNotNone(original)
+        summary = close.day_summary(self.dong, DAY)
+        self.assertEqual((summary["total"], summary["carry"], summary["no_result"]), (0, [], []))
+        self.assertEqual(close.close_day(self.dong, DAY)["carried"], [])
+        self.assertEqual(core.one(self.dong, "SELECT planned_date FROM request WHERE id=?", (rid,))["planned_date"], DAY)
+        self.assertEqual(core.one(self.dong, "SELECT batch_id FROM active_assignment WHERE request_id=?", (rid,)), original)
+
+    def test_transferred_origin_requires_responsible_dongs_matching_close_and_not_origin_close(self):
+        rid = self.transfer()
+        tmp = self.enterContext(tempfile.TemporaryDirectory(prefix="dg-close-b-"))
+        with patch.dict(os.environ, DG_STATE=str(Path(tmp) / "state"), DG_DB_KEY="synthetic-peer-close-b"):
+            b = store.connect(create=True)
+        self.addCleanup(b.close)
+        for name in (A, B):
+            area.save_dong(b, {"name": name})
+        card = peer_sync.configure(b, {"enabled": True, "scope": B, "label": B, "host": "127.0.0.1", "port": fixture.free_port()})["card"]
+        peer_sync.approve(b, {"card": self.b[2], "scope": A})
+        peer_sync.approve(self.hq, {"card": card, "scope": B})
+        def pull_b():
+            peer_close.ingest(self.hq, card["node_id"], peer_close.outbound(b, "*"), scope="*", complete=True)
+            self.hq.execute("UPDATE peer_partner SET state='OK',last_ok=? WHERE node_id=?", (core.now(), card["node_id"]))
+        def accept_at_b():
+            peer_close.ingest(b, self.node, peer_close.outbound(self.dong, B), scope=B, complete=True)
+            b.execute("UPDATE peer_partner SET state='OK',last_ok=?", (core.now(),))
+        self.receive()
+        pull_b()
+        view = self.view()
+        self.assertEqual((view["combined"]["total"], view["combined"]["levied"]), (1, 15000))
+        self.assertEqual(view["by_dong"][B]["levied"], 15000)
+        responsible = next(p for p in view["sources"] if p["home"] == B)
+        self.assertEqual(responsible["status"], "TRANSFER_PENDING")
+        with self.assertRaisesRegex(core.UserError, B):
+            close.close_day(self.hq, DAY)
+        accept_at_b()
+        self.assertEqual(close.day_summary(b, DAY)["peer"]["combined"]["levied"], 15000)
+        self.assertEqual(peer_close.outbound(self.dong, A)["days"], [])
+        close.close_day(b, DAY)
+        pull_b()
+        self.assertEqual(self.view()["blockers"], [])
+        close.close_day(self.hq, DAY)
+        service.add_payment(self.dong, rid, {"amount": 7000, "method": "현장 현금", "paid_on": DAY})
+        self.receive()
+        pull_b()  # B는 아직 정정 전 숫자만 확인했다.
+        self.assertEqual(self.view()["by_dong"][B]["paid"], 7000)
+        with self.assertRaisesRegex(core.UserError, B):
+            close.close_day(self.hq, DAY)
+        accept_at_b()
+        close.close_day(b, DAY)
+        pull_b()
+        self.assertEqual((self.view()["combined"]["total"], self.view()["blockers"]), (1, []))
+
+    def test_previous_close_protocol_is_explicitly_a_version_mismatch(self):
+        manifest = peer_close.outbound(self.dong, "*")
+        manifest["v"] = 1
+        with self.assertRaisesRegex(peer_close.PeerDataError, "버전"):
+            self.receive(manifest)
+
+    def test_without_sharing_existing_solo_round_is_idempotent_and_field_scope_is_private(self):
+        self.receive()
+        self.assertIsNone(close.day_summary(self.hq, DAY, crew_id="")["peer"])
+        peer_sync.configure(self.hq, {"enabled": False})
+        service.save_settings(self.hq, {"close_approval_required": False})
+        self.assertIsNone(self.view())
+        first = close.close_day(self.hq, DAY, client_req_id="fixture-close")
+        self.assertFalse(first["approval_required"])
+        self.assertEqual(close.close_day(self.hq, DAY, client_req_id="fixture-close"), first)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

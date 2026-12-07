@@ -343,7 +343,7 @@ function unloadCard(d) {
 }
 
 // ------------------------------------------------------------ QR 실측 (가상 자료)
-const SETTING_TABS = [['basic', '기본'], ['crews', '수거팀'], ['devices', '기기'], ['dongs', '행정동'], ['capacity', '한도'], ['holidays', '휴무일'], ['fees', '수수료·감면'], ['addr', '주소·외부 서비스'], ['road-rules', '도로 통행 정보'], ['backup', '백업'], ['privacy', '개인정보']];
+const SETTING_TABS = [['basic', '기본'], ['crews', '수거팀'], ['devices', '기기'], ['dongs', '행정동'], ['capacity', '한도'], ['holidays', '휴무일'], ['fees', '수수료·감면'], ['addr', '주소·외부 서비스'], ['road-rules', '도로 통행 정보'], ['peer', 'PC 간 동기화'], ['backup', '백업'], ['privacy', '개인정보']];
 async function screenSettings(tab) {
   if (tab === 'start' || tab === 'start-dispatch') {
     const teams = boot.crews.filter(c => c.active);
@@ -368,6 +368,7 @@ async function screenSettings(tab) {
   const tabs = h('nav', { class: 'tabs', 'aria-label': '설정 묶음' }, ...SETTING_TABS.map(([k, t]) => h('a', { href: '#/settings/' + k, class: k === tab ? 'on' : '', 'aria-current': k === tab ? 'page' : null }, t)));
   const body = await ({ basic: settingsBasic, crews: settingsCrews, devices: settingsDevices, dongs: () => [dongCard()], capacity: () => [capacityCard(), volumeCard()], holidays: () => [holidayCard()],
     fees: settingsFees, addr: () => [addrCard(), externalCard()], 'road-rules': async () => (await import('./road_rules.js')).roadRulesCard(),
+    peer: async () => (await import('./peer_sync.js')).peerSyncCard(),
     backup: () => [autoBackupCard(), backupCard()], privacy: privacyCard }[tab])();
   return h('div', {}, pagehead('설정'), tabs,
     tab === 'basic' ? h('p', {}, h('a', { href: '#/settings/start' }, '시작 설정 마법사 열기')) : null, ...[].concat(body));

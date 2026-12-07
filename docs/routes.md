@@ -104,6 +104,10 @@
 | `qrtests` | ✓ | ✓ | ✓ | ✓ |  | read |  |  | QR 실측 목록. |
 | `photo/{id}` | ✓ | ✓ | ✓ | ✓ |  | read |  | PHOTO | 현장 사진(수거팀은 자기 팀 접수만). |
 | `devices/approval/status` | ✓ |  |  |  |  | read |  |  | 현재 관리자의 새 기기 승인용 인증 앱 설정 여부. |
+| `peer/status` | ✓ |  |  |  |  | read |  |  | 기관망 연결 상태와 이 PC의 공개 연결 카드. |
+| `peer/records` | ✓ | ✓ |  | ✓ | ✓ | write |  | LIST | 계정과 이 PC의 권한 안에서 상대가 보낸 접수를 조회한다. |
+| `peer/record` | ✓ | ✓ |  | ✓ | ✓ | write |  | VIEW | 원본 PC·수신 버전이 표시된 접수 상세. |
+| `peer/actions` | ✓ | ✓ |  | ✓ | ✓ | write |  | LIST | 담당 범위에 들어오는 업무 요청과 원본 PC의 처리 결과. |
 | `road-rules` | ✓ |  |  |  |  | read |  |  | 동봉 도로 정보의 사용 가능 여부, 적용·이전 버전과 미리보기. |
 | `road-rules/roads` | ✓ |  |  |  |  | read |  |  | 지도 선택 위치 주변의 등록 가능 도로 구간. |
 
@@ -219,9 +223,16 @@
 | `backups/verify` | ✓ |  |  |  |  | write |  |  | 수동 백업 파일 열어 확인. |
 | `prefs` | ✓ | ✓ | ✓ | ✓ | ✓ | write | ✓ |  | 본인 화면 설정(테마·글자 크기). |
 | `password` | ✓ | ✓ | ✓ | ✓ | ✓ | write | ✓ |  | 본인 비밀번호 변경. |
+| `peer/config` | ✓ |  |  |  |  | none |  |  | 이 PC의 동기화 수신 주소와 담당 범위를 설정하거나 사용을 중지한다. |
+| `peer/approve` | ✓ |  |  |  |  | write |  |  | 상대 인증서를 확인하고 공유할 행정동 범위를 지정한다. |
+| `peer/remove` | ✓ |  |  |  |  | write |  |  | 상대 PC의 권한을 회수하고 보관하던 상대 사본을 정리한다. |
+| `peer/sync` | ✓ |  |  |  |  | none |  |  | 선택한 상대에게서 변경분을 지금 가져온다. |
+| `peer/retire` | ✓ |  |  |  |  | write |  |  | 취소·정산된 중복 접수의 원본을 확인하고 이 PC의 동기화 집계에서 제외한다. |
+| `peer/action` | ✓ | ✓ |  |  | ✓ | write |  |  | 다른 PC의 접수에 대해 원본 담당자가 검토할 업무 요청을 남긴다. |
+| `peer/decision` | ✓ | ✓ |  | ✓ | ✓ | write |  |  | 원본 PC의 담당 권한과 업무 버전을 다시 확인한 뒤 요청을 결정한다. |
 | `settings` | ✓ |  |  |  |  | write |  |  | 설정 저장 → 새 설정 묶음. |
 | `road-rules/preview` | ✓ |  |  |  |  | none |  |  | 시험 도로망에서 통행 방향의 적용 전후를 비교하는 작업. |
 | `road-rules/apply` | ✓ |  |  |  |  | none |  |  | 검증한 도로망으로 전환하는 작업. |
 | `road-rules/rollback` | ✓ |  |  |  |  | none |  |  | 이전에 사용한 도로망으로 복원하는 작업. |
 
-경로 195개 (로그인 전 4개 제외).
+경로 206개 (로그인 전 4개 제외).

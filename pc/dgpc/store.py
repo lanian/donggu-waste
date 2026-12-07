@@ -565,6 +565,13 @@ def _m18_admin_device_factor(con):
     )""")
 
 
+def _m19_peer_records(con):
+    from dgpc import peer_records, peer_sync
+    con.execute("CREATE TABLE IF NOT EXISTS restore_pii_tombstone (request_id TEXT PRIMARY KEY, purged_at TEXT NOT NULL)")
+    peer_records.setup_schema(con)
+    peer_sync.setup_schema(con)
+
+
 MIGRATIONS = [(1, "v0.12 이하 구조", _m1_legacy), (2, "v0.13 요약 열·색인·재전송 방지", _m2_v13), (3, "감면액 끝수 단위 접수별 저장", _m3_round_unit),
               (4, "휴대폰 기록 세대(복원 구분)", _m4_device_gen), (5, "주소 위치 자료 행안부 식별 번호(도로명코드·법정동코드·지하여부)", _m5_addr_codes),
               (6, "카카오 이동시간 보관 중단(travel_cache 삭제)", _m6_drop_travel_cache),
@@ -576,7 +583,8 @@ MIGRATIONS = [(1, "v0.12 이하 구조", _m1_legacy), (2, "v0.13 요약 열·색
               (13, "접수별 후속조치", _m13_request_followups), (14, "수납 대사 불일치 후속처리", _m14_recon_exceptions),
               (15, "접수별 추가 현장시간", _m15_extra_work_min), (16, "삭제된 수거팀 이력 보존", _m16_crew_archive),
               (17, "일일 마감 회차별 팀장 확인 여부", _m17_close_approval),
-              (18, "새 수거폰 승인을 위한 관리자 2단계 인증", _m18_admin_device_factor)]
+              (18, "새 수거폰 승인을 위한 관리자 2단계 인증", _m18_admin_device_factor),
+              (19, "연결 PC와 동별 접수 조회 사본", _m19_peer_records)]
 LATEST = MIGRATIONS[-1][0]
 
 
@@ -878,11 +886,9 @@ def levy_year(received_at: str | None) -> str:
 
 
 def next_levy_no(con, year: str, dong_code: str | None) -> str:
-    """부과번호: 연도-동코드-일련번호(5자리). 동코드가 없으면 00. 연도·동코드마다 1부터."""
-    code = (dong_code or "00").strip() or "00"
-    prefix = f"{year}-{code}-"
-    row = con.execute("SELECT MAX(CAST(substr(levy_no, ?) AS INTEGER)) FROM request WHERE levy_no LIKE ?", (len(prefix) + 1, prefix + "%")).fetchone()
-    return f"{prefix}{(row[0] or 0) + 1:05d}"
+    """연도·행정동을 보존하고 동기화 참여 PC는 발행처별로 번호를 매긴다."""
+    from dgpc import peer_numbers
+    return peer_numbers.next_levy_no(con, year, dong_code)
 
 
 def _quote(s: str) -> str:
@@ -989,17 +995,95 @@ def open_backup(src: Path, passphrase: str):
     return bcon, n
 
 
-def _key_opens(path: Path, key: str) -> bool:
-    """이 키로 그 DB 파일을 열 수 있는지(표 목록만 읽어 봄, 쓰지 않음)."""
+def restored_purge(con, request_id: str) -> bool:
+    """선택한 백업에 접수는 없지만 이 PC에서 이미 파기한 원본 ID인가."""
+    return con.execute("SELECT 1 FROM restore_pii_tombstone WHERE request_id=?", (request_id,)).fetchone() is not None
+
+
+_RESTORE_PEER_PROOFS = (("peer_record_suppressed", "lineage"), ("peer_record_seen", "witness"))
+
+
+def _restore_target_state(path: Path, key: str | None):
+    """현재 DB의 참여 이력과 이미 파기된 ID·시각, 상대 PC가 보낸 파기 지문만 가져온다."""
+    from dgpc import peer_numbers
+    if not path.exists():
+        return False, [], {}
     c = dbapi.connect(str(path), check_same_thread=False)
     try:
-        c.execute("PRAGMA key = " + _quote(key))
-        c.execute("SELECT count(*) FROM sqlite_master").fetchone()
-        return True
-    except Exception:  # noqa: BLE001 — 틀린 키: 'file is not a database'
-        return False
+        if key is not None:
+            c.execute("PRAGMA key = " + _quote(key))
+        c.execute("BEGIN")
+        participated = peer_numbers.participated(c)
+        purged = []
+        if "pii_purged_at" in _cols(c, "request"):
+            purged = c.execute("SELECT id,pii_purged_at FROM request WHERE pii_purged_at IS NOT NULL").fetchall()
+        if _cols(c, "restore_pii_tombstone"):
+            purged.extend(c.execute("SELECT request_id,purged_at FROM restore_pii_tombstone"))
+        peer_proofs = {}
+        for table, column in _RESTORE_PEER_PROOFS:
+            if _cols(c, table):
+                values = c.execute(f"SELECT {column} FROM {table}").fetchall()
+                if values:
+                    peer_proofs[table] = values
+        return participated, purged, peer_proofs
+    except dbapi.DatabaseError as error:
+        raise ValueError("DB 키(비밀번호)가 지금 업무 DB와 맞지 않습니다. 복원하지 않았습니다. 키를 확인한 뒤 다시 하세요.") from error
     finally:
         c.close()
+
+
+def _restore_purges(con, prior):
+    """현재 DB가 알고 있는 파기 상태를 복원본의 원본·이력·요약에도 적용한다."""
+    from dgpc import core, privacy
+    con.executemany("""INSERT INTO restore_pii_tombstone(request_id,purged_at) VALUES(?,?)
+        ON CONFLICT(request_id) DO UPDATE SET purged_at=min(purged_at,excluded.purged_at)""", prior)
+    matched = con.execute("""SELECT r.id,t.purged_at,r.pii_purged_at FROM restore_pii_tombstone t
+        JOIN request r ON r.id=t.request_id""").fetchall()
+    if not matched:
+        return  # 이 백업보다 나중에 생긴 접수도 다음 복원에서는 파기 시각을 기억한다.
+    done = 0
+    for pos in range(0, len(matched), 500):
+        batch = matched[pos:pos + 500]
+        marked = [rid for rid, _, at in batch if at is not None]
+        repair = {row["id"] for row in privacy._pii_repair_candidates(con, marked)} if marked else set()
+        for rid, stamp, already in batch:
+            if already is None or rid in repair:
+                privacy.pseudonymize(con, rid, stamp)
+                done += 1
+    fixed_close = privacy.scrub_close_summaries(con)  # 접수 ID 없이 기존 인쇄번호만 남은 옛 마감 요약도 포함
+    con.execute("DELETE FROM restore_pii_tombstone WHERE request_id IN (SELECT id FROM request WHERE pii_purged_at IS NOT NULL)")
+    if done or fixed_close:
+        core.audit(con, "privacy", "restore", "PURGE_PII", {"trigger": "RESTORE", "count": done, "close_logs": fixed_close})
+
+
+def _prepare_restored_db(path: Path, key: str | None, target_state):
+    from dgpc import core, peer_numbers
+    target_participated, purged, peer_proofs = target_state
+    con = dbapi.connect(str(path), isolation_level=None, factory=_Connection)
+    try:
+        if key is not None:
+            con.execute("PRAGMA key = " + _quote(key))
+        con.execute("PRAGMA foreign_keys=ON")
+        con.execute("PRAGMA secure_delete=ON")
+        if purged or peer_proofs:
+            run_migrations(con)  # 아직 설치하지 않은 사본. 구버전에도 현재 파기 경계를 적용한다.
+        has_markers = bool(_cols(con, "restore_pii_tombstone") and con.execute("SELECT 1 FROM restore_pii_tombstone LIMIT 1").fetchone())
+        if purged or has_markers:
+            install_dirty_tracking(con)
+        with core.tx(con):
+            rotate = target_participated or peer_numbers.participated(con)
+            if _cols(con, "peer_local"):
+                from dgpc import peer_sync
+                peer_sync.reset_after_restore(con)
+            if rotate:
+                peer_numbers.rotate_after_restore(con)
+            if purged or has_markers:
+                _restore_purges(con, purged)
+            for table, column in _RESTORE_PEER_PROOFS:
+                if table in peer_proofs:
+                    con.executemany(f"INSERT OR IGNORE INTO {table}({column}) VALUES(?)", peer_proofs[table])
+    finally:
+        con.close()  # 설치 전 실패하면 준비 중인 DB의 트랜잭션을 함께 버린다.
 
 
 def _install_restore(state: Path, database: Path, roads: Path | None):
@@ -1075,8 +1159,7 @@ def restore_from(src: Path, passphrase: str, *, osrm_pack: Path | None = None) -
             if road_state is None and (d / ROAD_RESTORE_PENDING).exists():
                 raise ValueError("도로망과 DB 복원이 중단되었습니다. 도로망이 포함된 같은 백업으로 복원을 다시 실행하세요.")
             key = db_key(create=not cur.exists()) if ENCRYPTED else None
-            if ENCRYPTED and cur.exists() and not _key_opens(cur, key):
-                raise ValueError("DB 키(비밀번호)가 지금 업무 DB와 맞지 않습니다. 복원하지 않았습니다. 키를 확인한 뒤 다시 하세요.")
+            target_state = _restore_target_state(cur, key)
             if ENCRYPTED:
                 bcon.execute(f"ATTACH DATABASE {_quote(str(temp_db))} AS cur KEY {_quote(key)}")
                 try:
@@ -1096,6 +1179,7 @@ def restore_from(src: Path, passphrase: str, *, osrm_pack: Path | None = None) -
                     out.close()
         finally:
             bcon.close()
+        _prepare_restored_db(temp_db, key, target_state)
         try:
             kept, kept_roads = _install_restore(d, temp_db, temp_roads if road_state is not None else None)
         except OSError as error:

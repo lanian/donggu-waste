@@ -15,7 +15,7 @@ import json
 import re
 import uuid
 
-from dgpc import core as C, derive as D, geo, payments as PAY, settings as SR
+from dgpc import core as C, derive as D, geo, payments as PAY, peer_numbers, settings as SR
 from dgpc.derive import fee_summary  # noqa: F401 — 감면 계산(순수)은 derive 로 옮김. FN.fee_summary 이름은 그대로
 
 DEFAULT_REDUCTIONS = [
@@ -220,6 +220,28 @@ def _recon_method(method: str) -> str:
     return method if method in PAY.PAY_METHODS else "기타"
 
 
+def _recon_request(con, levy: str, receipt: str):
+    select = "SELECT id, receipt_no, levy_no, dong, status FROM request WHERE "
+
+    def matches(row):
+        printed = row["receipt_no"]
+        return printed == receipt or (printed.startswith(receipt + "-M") and
+                                      printed == peer_numbers.mobile_receipt(receipt, row["id"]))
+
+    if levy:
+        row = C.one(con, select + "levy_no=?", (levy,))
+        if receipt:
+            return row if row and matches(row) else None, "부과번호와 PC 접수번호가 같은 접수에 연결되지 않음"
+        return row, "PC에 없는 부과번호"
+    # 구형 휴대폰 출력물에 발행처가 없다. 같은 짧은 번호를 쓰는 원본이 여럿이면 어느 쪽에도 납부하지 않는다.
+    candidates = C.rows(con, select + "receipt_no=? OR (receipt_no>=? AND receipt_no<?)",
+                        (receipt, receipt + "-M", receipt + "-N"))
+    found = [r for r in candidates if matches(r)]
+    if len(found) > 1:
+        return None, "같은 접수번호가 여러 건입니다. 부과번호 또는 PC 접수번호 전체를 확인하세요."
+    return (found[0] if found else None), "PC에 없는 접수번호"
+
+
 def parse_recon(con, raw: bytes) -> dict:
     text = geo.decode(raw)
     reader = csv.reader(io.StringIO(text))
@@ -261,16 +283,7 @@ def parse_recon(con, raw: bytes) -> dict:
         if not (levy or receipt) or amount is None or not 0 < amount < 2**63 or not C._date_ok(date):
             row.update(status="BAD", note="접수 식별 번호·금액·납부일 형식 확인")
             out.append(row); continue
-        select = "SELECT id, receipt_no, levy_no, dong, status FROM request WHERE "
-        if levy and receipt:
-            q = C.one(con, select + "levy_no=? AND receipt_no=?", (levy, receipt))
-            missing = "부과번호와 PC 접수번호가 같은 접수에 연결되지 않음"
-        elif levy:
-            q = C.one(con, select + "levy_no=?", (levy,))
-            missing = "PC에 없는 부과번호"
-        else:
-            q = C.one(con, select + "receipt_no=?", (receipt,))
-            missing = "PC에 없는 접수번호"
+        q, missing = _recon_request(con, levy, receipt)
         if not q:
             row.update(status="UNMATCHED", note=missing)
             out.append(row); continue
@@ -311,7 +324,7 @@ def _record_recon_exception(con, iid, row):
     con.execute("""INSERT INTO recon_exception (id, import_id, file_line, kind, levy_no, amount, paid_on, request_id, levied, paid)
                    VALUES (?,?,?,?,?,?,?,?,?,?)""",
                 (str(uuid.uuid4()), iid, row['line'], row['status'],
-                 levy if re.fullmatch(r'[0-9]{4}-[0-9A-Za-z]{1,4}-[0-9]{5,19}', levy) else None,
+                 levy if peer_numbers.valid_levy_no(levy) else None,
                  amount if amount is not None and 0 < amount < 2**63 else None,
                  date if C._date_ok(date) else None, row.get('request_id'), row.get('levied'), row.get('paid')))
 

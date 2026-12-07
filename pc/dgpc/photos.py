@@ -9,6 +9,7 @@ import json
 import uuid
 from contextlib import nullcontext
 
+from dgpc import store
 from dgpc.core import KST, UserError, audit, get_setting, incremental_vacuum, now, one, rows, set_setting, today_kst, tx
 from dgpc.devices import _open_from_device, _require_active_device
 
@@ -55,7 +56,7 @@ def import_photos(con, data: bytes, prepared: dict | None = None) -> dict:
             cur = one(con, "SELECT sha256, recovery_status, request_id, purged_at FROM photo WHERE photo_id=?", (p["photo_id"],))
             rid = cur["request_id"] if cur else p.get("request_id")
             req = one(con, "SELECT pii_purged_at FROM request WHERE id=?", (rid,))
-            if (cur and cur["purged_at"]) or (req and req["pii_purged_at"]):
+            if (cur and cur["purged_at"]) or (req and req["pii_purged_at"]) or (not req and store.restored_purge(con, rid)):
                 # 파기된 사진은 늦게 도착해도 되살리지 않는다. 받은 것으로 확인하되 바이트·좌표는 계속 비워 둔다.
                 if cur:
                     con.execute("""UPDATE photo SET data=NULL, lat=NULL, lon=NULL, purged_at=COALESCE(purged_at, ?),

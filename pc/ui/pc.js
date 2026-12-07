@@ -79,12 +79,12 @@ async function startPc() {
     login: () => import('./screens/login.js'), pilot: () => import('./screens/pilot.js'), qrtest: () => import('./screens/qrtest.js'),
     refunds: () => import('./screens/refunds.js'), request: () => import('./screens/request.js'), requests: () => import('./screens/requests.js'),
     results: () => import('./screens/results.js'), revenue: () => import('./screens/revenue.js'), send: () => import('./screens/send.js'),
-    reports: () => import('./screens/reports.js'), labels: () => import('./screens/numbered_labels.js'),
+    reports: () => import('./screens/reports.js'), labels: () => import('./screens/numbered_labels.js'), peer: () => import('./screens/peer_sync.js'),
     settings: () => import('./screens/settings.js'), stats: () => import('./screens/stats.js'), users: () => import('./screens/users.js'),
   };
   const screenExports = { calculator: 'screenCalculator', dongs: 'screenDongs', reports: 'screenReports', labels: 'screenNumberedLabels', access: 'screenAccess', close: 'screenClose', dispatch: 'screenDispatch', fees: 'screenFees', help: 'screenHelp',
     home: 'screenHome', pilot: 'screenPilot', qrtest: 'screenQrTest', refunds: 'screenRefunds', request: 'screenRequest', requests: 'screenRequests',
-    results: 'screenResults', revenue: 'screenRevenue', send: 'screenSend', settings: 'screenSettings', stats: 'screenStats', users: 'screenUsers', me: 'screenMe' };
+    results: 'screenResults', revenue: 'screenRevenue', send: 'screenSend', settings: 'screenSettings', stats: 'screenStats', users: 'screenUsers', me: 'screenMe', peer: 'screenPeerRecords' };
   const screenModules = new Map(), screenLoads = new Map();
   async function loadScreen(route) {
     const key = route === 'me' ? 'users' : route;
@@ -168,8 +168,9 @@ async function startPc() {
         const defaultRoute = role === 'DONG' ? 'dongs' : 'home';
         let cur = route || defaultRoute;
         if (core.boot.me.must_change) cur = 'me';
-        if (role === 'DONG' && !['dongs', 'me', 'calculator'].includes(cur)) cur = defaultRoute;
-        if (!['request', 'me', 'help'].includes(cur) && !nav.some(([k]) => k === cur)) cur = defaultRoute;
+        // 다른 PC 접수(peer)는 메뉴에 없이 접수 목록·동별 관리에서 들어간다. 볼 수 있는 역할은 화면(peer_sync.js)과 서버가 다시 확인한다.
+        if (role === 'DONG' && !['dongs', 'me', 'calculator', 'peer'].includes(cur)) cur = defaultRoute;
+        if (!['request', 'me', 'help', 'peer'].includes(cur) && !nav.some(([k]) => k === cur)) cur = defaultRoute;
         startupPhase('screen');
         const module = await loadScreen(cur);
         if (my !== renderSeq || !core.boot) return;
@@ -193,8 +194,8 @@ async function startPc() {
           // 첫 비밀번호 변경으로 다른 화면을 보여 줄 때는 원래 날짜·조건을 그 화면 진입까지 남긴다.
           if (r0 === cur || !core.boot.me.must_change) history.replaceState(null, '', pathPart);
         }
-        const content = await screen(...(cur === route && ['request', 'settings', 'dongs', 'send'].includes(cur) ? [arg] : []));
-        const active = cur === 'request' ? 'requests' : cur;
+        const content = await screen(...(cur === route && ['request', 'settings', 'dongs', 'send', 'peer'].includes(cur) ? [arg] : []));
+        const active = cur === 'request' ? 'requests' : cur === 'peer' ? (role === 'DONG' ? 'dongs' : 'requests') : cur;
         // 메뉴 묶음 (행정 업무 시스템처럼 업무 단위로 묶는다). 묶음 이름은 제목(heading)이 아니라 글자로만 둔다.
         const GROUPS = [['업무 현황', ['home', 'dongs']], ['접수 업무', ['requests', 'calculator', 'labels']], ['배차·수거', ['dispatch', 'send', 'results']], ['정산·마감', ['close', 'revenue', 'refunds', 'stats', 'reports', 'pilot']], ['관리', ['fees', 'qrtest', 'settings', 'users', 'access']]];
         const ICON = {
@@ -230,9 +231,9 @@ async function startPc() {
         };
         const navLabel = Object.fromEntries(NAV.map(([k, t]) => [k, t]));
         const group = GROUPS.find(([, ks]) => ks.includes(active));
-        const pageName = cur === 'request' ? (arg === 'new' ? '전화 접수 등록' : '접수 상세') : cur === 'me' ? '내 계정' : cur === 'help' ? '도움말' : navLabel[active];
+        const pageName = cur === 'request' ? (arg === 'new' ? '전화 접수 등록' : '접수 상세') : cur === 'me' ? '내 계정' : cur === 'help' ? '도움말' : cur === 'peer' ? (arg ? '다른 PC 접수 상세' : '다른 PC 접수') : navLabel[active];
         const subName = cur === 'settings' ? (['start', 'start-dispatch'].includes(arg) ? '시작 설정 마법사' : (module.SETTING_TABS.find(([k]) => k === arg) || module.SETTING_TABS[0])[1]) : null;
-        const crumbs = [group ? group[0] : '개인', ...(cur === 'request' ? [navLabel.requests] : []), pageName, ...(subName ? [subName] : [])];
+        const crumbs = [group ? group[0] : '개인', ...(cur === 'request' ? [navLabel.requests] : cur === 'peer' && navLabel[active] ? [navLabel[active]] : []), pageName, ...(subName ? [subName] : [])];
         const d = new Date(core.boot.today + 'T00:00:00');
         const dayTxt = isNaN(d) ? core.boot.today : `${core.boot.today.replace(/-/g, '.')} (${'일월화수목금토'[d.getDay()]})`;
         const logout = async (e) => { e.preventDefault(); await post('logout').catch(() => {}); screenModules.get('dongs')?.resetDongs(); setBoot(null, { sessionChanged: true }); screenModules.get('request')?.resetIntake(); stopSessionTimer(); document.querySelectorAll('.sess-warn').forEach((x) => x.remove()); render(); };
