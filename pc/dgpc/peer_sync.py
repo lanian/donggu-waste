@@ -9,7 +9,7 @@ import secrets
 import threading
 from datetime import datetime, timedelta, timezone
 
-from dgpc import peer_actions, peer_close, peer_numbers, peer_records, peer_transport, privacy
+from dgpc import peer_actions, peer_close, peer_introductions, peer_numbers, peer_records, peer_transport, privacy
 from dgpc.core import UserError, audit, now, one, rows, tx
 
 
@@ -79,6 +79,8 @@ def status(con):
         "port": 8876,
         "card": None,
         "peers": [],
+        "introduction_pairs": [],
+        "introductions": [],
         "listener_error": "",
     }
     if not local:
@@ -91,9 +93,13 @@ def status(con):
     out["peers"] = rows(
         con,
         """SELECT node_id,label,host,port,scope,last_ok,state,message,
+          node_id IN (SELECT node_id FROM peer_intro_ready) AS can_introduce,
+          (SELECT supported FROM peer_intro_capability WHERE node_id=p.node_id) AS intro_supported,
           (SELECT count(*) FROM peer_record_head h WHERE h.scope=COALESCE(p.sent_scope,p.scope)
            AND h.seq>p.sent_ack) AS pending_out FROM peer_partner p ORDER BY label,node_id""",
     )
+    if out["enabled"]:
+        out.update(peer_introductions.settings(con))
     return out
 
 
@@ -133,6 +139,9 @@ def configure(con, data):
         local = _local(con)
         if not data["enabled"]:
             if local and local["enabled"]:
+                con.execute("DELETE FROM peer_intro_pair")
+                con.execute("DELETE FROM peer_intro_inbox")
+                con.execute("DELETE FROM peer_intro_capability")
                 for p in rows(con, "SELECT node_id FROM peer_partner"):
                     _clear(con, p["node_id"])
                 con.execute("UPDATE peer_local SET enabled=0 WHERE id=1")
@@ -191,8 +200,14 @@ def approve(con, data):
                 "같은 번호 발급 자격을 쓰는 PC가 있습니다. 복원한 PC에서 연결 카드를 다시 발급하세요."
             )
         old = one(con, "SELECT * FROM peer_partner WHERE node_id=?", (node,))
+        if "via" in data:
+            peer_introductions.require_pending(con, data["via"], card)
+            if old:
+                raise UserError("이미 직접 연결된 지점입니다. 상태를 새로 고쳐 주세요.")
         if old and old["issuer"] != issuer:
             raise UserError("이전에 확인한 번호 발급 정보와 다릅니다. 상대 PC에서 연결 정보를 다시 확인하세요.")
+        if old and (old["host"], old["port"]) != (pub["host"], pub["port"]):
+            con.execute("DELETE FROM peer_intro_capability WHERE node_id=?", (node,))
         if old and scope != old["scope"]:
             _clear(con, node)
         if not old or scope != old["scope"]:
@@ -210,6 +225,7 @@ def approve(con, data):
             (node, pub["cert_pem"], issuer, label, pub["host"], pub["port"], scope, epoch),
         )
         con.execute("DELETE FROM peer_withdrawal WHERE node_id=?", (node,))
+        con.execute("UPDATE peer_intro_inbox SET dismissed=1 WHERE node_id=?", (node,))
         audit(con, "peer", node, "APPROVE", {"scope": scope})
     return status(con)
 
@@ -223,6 +239,7 @@ def remove(con, node):
             expiry = (datetime.now(timezone.utc) + timedelta(days=35)).isoformat(timespec="seconds")
             con.execute("INSERT OR REPLACE INTO peer_withdrawal VALUES(?,?,?)", (node, old["cert_pem"], expiry))
             _clear(con, node)
+            peer_introductions.forget(con, node)
             con.execute("DELETE FROM peer_partner WHERE node_id=?", (node,))
             audit(con, "peer", node, "REMOVE")
     return status(con)
@@ -333,6 +350,8 @@ class Runtime:
                 return True
             epoch = hashlib.sha256((p["grant_epoch"] + "|" + request["scope"]).encode()).hexdigest()
             if not secrets.compare_digest(epoch, response.get("epoch", "")):
+                return False
+            if response.get("introductions") and response["introductions"] != peer_introductions.outbound(self.con, node):
                 return False
             if response["closing"] and not peer_close.can_release(self.con, response["closing"]):
                 return False
@@ -453,6 +472,7 @@ class Runtime:
                 "batch": batch,
                 "receipts": receipts,
                 "closing": close,
+                **({"introductions": peer_introductions.outbound(self.con, node)} if request.get("want_introductions") is True else {}),
             }
 
     def _same_connection(self, local, partner):
@@ -489,6 +509,7 @@ class Runtime:
                         "actions": peer_actions.outbound(self.con, node),
                         "want": peer_close.wanted(self.con, node),
                         "request_return": reciprocal and page == 0,
+                        "want_introductions": page == 0,
                     }
 
                 def may_send():
@@ -519,6 +540,7 @@ class Runtime:
                             raise _VersionMismatch()
                         if reply.get("revoked") is True:
                             _clear(self.con, node)
+                            peer_introductions.forget(self.con, node)
                             self.con.execute(
                                 "UPDATE peer_partner SET received_epoch='',last_ok=NULL,state='REVOKED',message='상대 PC에서 연결을 해제했습니다.' WHERE node_id=?",
                                 (node,),
@@ -552,6 +574,8 @@ class Runtime:
                             raise ValueError("미승인 자료")
                         else:
                             _clear(self.con, node)
+                        if page == 0:
+                            peer_introductions.receive(self.con, node, reply.get("introductions"), local)
                         new_connection = epoch != p["received_epoch"]
                         self.con.execute(
                             "UPDATE peer_partner SET received_epoch=?,last_ok=?,state=?,message='' WHERE node_id=?",

@@ -73,7 +73,8 @@ const scopeOptions = (cur, none, hqText) => {
 // 서버 상태 응답을 화면이 쓰는 모양으로 맞춘다(빠진 칸은 기본값).
 const isStatus = (x) => !!x && typeof x === 'object' && 'enabled' in x && Array.isArray(x.peers);
 const normStatus = (x) => ({ enabled: !!x.enabled, label: x.label || '', scope: x.scope || '', host: x.host || '', port: x.port || DEFAULT_PORT,
-  card: x.card || null, peers: Array.isArray(x.peers) ? x.peers : [], listener_error: x.listener_error || '' });
+  card: x.card || null, peers: Array.isArray(x.peers) ? x.peers : [], listener_error: x.listener_error || '',
+  introductions: x.introductions || [], pairs: x.introduction_pairs || [] });
 
 // ------------------------------------------------------------ 설정 탭: PC 간 동기화 (관리자)
 function peerSyncCard() {
@@ -173,6 +174,10 @@ function peerSyncCard() {
   const peerLabel = h('input', { id: 'peer-new-label', maxlength: LABEL_MAX, class: 'w-l', autocomplete: 'off' });
   const share = h('select', { id: 'peer-new-scope', 'aria-describedby': 'peer-share-hint' });
   const previewBox = h('p', { id: 'peer-card-preview', class: 'muted small', role: 'status' }, '연결카드를 넣으면 상대 PC 정보를 보여 줍니다.');
+  const manualCardRow = h('div', { class: 'ft-row' }, h('label', { class: 'ft-l', for: paste.id }, '상대 연결카드'),
+    h('div', { class: 'ft-v' }, paste, file));
+  const reviewingHint = h('div', { class: 'notice', hidden: true });
+  let reviewing = null, manualDraft = null;
   const readPreview = () => {
     addMsg.textContent = '';
     if (!paste.value.trim()) { preview = null; paste.removeAttribute('aria-invalid'); previewBox.textContent = '연결카드를 넣으면 상대 PC 정보를 보여 줍니다.'; return; }
@@ -196,26 +201,45 @@ function peerSyncCard() {
     paste.value = text; readPreview();
   }, addMsg));
   const resetAdd = () => { paste.value = ''; file.value = ''; peerLabel.value = ''; share.replaceChildren(...scopeOptions('', '(공유 범위 선택)', '전체 동')); preview = null; readPreview(); };
+  const peerName = (id) => status.peers.find((p) => p.node_id === id)?.label || shortId(id);
+  function finishReview() {
+    const saved = manualDraft;
+    reviewing = manualDraft = null;
+    manualCardRow.hidden = false; reviewingHint.hidden = true;
+    if (!saved) { resetAdd(); return; }
+    paste.value = saved.text; readPreview(); peerLabel.value = saved.label; share.value = saved.scope;
+  }
+  function reviewIntro(intro) {
+    if (!reviewing) manualDraft = { text: paste.value, label: peerLabel.value, scope: share.value };
+    reviewing = intro;
+    paste.value = JSON.stringify(intro.card); readPreview();
+    peerLabel.value = intro.card.label; share.value = '';
+    manualCardRow.hidden = true; reviewingHint.hidden = false;
+    fill(reviewingHint, peerName(intro.via) + '에서 ' + intro.card.label + '의 연결을 소개했습니다. ',
+      btn('검토 닫기', () => { finishReview(); refreshBtn.focus(); }, 'small'));
+    share.focus();
+  }
   const approve = guard(async () => {
     if (!status) throw new Error('현재 설정을 불러온 뒤 승인하세요.');
     if (!status.enabled) throw new Error('먼저 위에서 이 PC의 동기화를 사용으로 저장하세요.');
     readPreview();
     if (!preview) { paste.focus(); throw new Error(paste.value.trim() ? '연결카드를 확인하세요.' : '상대 PC의 연결카드를 붙여 넣거나 파일을 고르세요.'); }
     const card = preview, name = peerLabel.value.trim(), range = share.value;
+    const via = reviewing?.via;
     if (!name) { peerLabel.focus(); throw new Error('상대 PC의 표시 이름을 입력하세요.'); }
     if (!range) { share.focus(); throw new Error('이 상대와 공유할 범위를 직접 고르세요.'); }
     const known = status.peers.find((p) => p.node_id === card.node_id);
     const result = await confirmChange({ title: known ? '상대 PC 공유 범위 변경' : '상대 PC 승인', ok: known ? '변경 승인' : '승인하고 연결', owner,
-      body: [kv([['상대 PC', name], ['기관망 주소', `${card.host}:${card.port}`], ['식별값', idText(card.node_id)],
+      body: [kv([['상대 PC', name], via && ['소개한 지점', peerName(via)], ['기관망 주소', `${card.host}:${card.port}`], ['식별값', idText(card.node_id)],
         ['공유 범위', known && known.scope !== range ? `${scopeName(known.scope)} → ${scopeName(range)}` : scopeName(range)]]),
         h('p', {}, '상대 담당자와 전화 등으로 식별값이 같은지 확인한 뒤 승인하세요. 상대는 자기 담당 범위와 여기서 승인한 범위가 겹치는 동의 접수(이름·연락처·주소 포함)를 받습니다. 반대 방향은 상대 PC에서 따로 승인합니다.'),
         known && known.scope !== range ? h('p', {}, '공유 범위를 바꾸면 이 상대에게서 받아 둔 접수 사본을 지우고 다시 동기화합니다. 이 PC가 다시 받을 동은 이 PC의 담당 범위와 상대가 승인한 범위로 정합니다.') : null],
       ack: range === HQ && known?.scope !== HQ ? '이 PC에서 전체 동 공유를 허용합니다. 상대 PC는 담당 범위에 속하는 접수만 받습니다.' : null,
-      onOk: () => call('approve', { card, scope: range, label: name }) });
+      onOk: () => call('approve', { card, scope: range, label: name, ...(via ? { via } : {}) }) });
     if (!result || !alive()) return;
     const next = await taken(result);
     if (!alive()) return;
-    status = next; resetAdd(); draw(); toast(known ? `${name}의 공유 범위를 바꿨습니다` : `${name}을(를) 승인했습니다`);
+    status = next; finishReview(); draw(); toast(known ? `${name}의 공유 범위를 바꿨습니다` : `${name}을(를) 승인했습니다`);
   }, addMsg);
 
   const rowOf = (id) => [...peersBox.querySelectorAll('tr[data-peer-id]')].find((tr) => tr.dataset.peerId === id);
@@ -264,6 +288,58 @@ function peerSyncCard() {
       { num: [5], empty: '승인한 상대 PC가 없습니다. 아래에서 상대 PC의 연결카드를 넣어 승인하세요.' }),
       rows.length ? h('p', { class: 'small muted' }, '보낼 변경: 이 PC에서 바뀐 접수 가운데 상대 PC가 아직 받았다고 확인하지 않은 건수입니다.') : null);
   }
+  const introBox = h('div', { class: 'card', hidden: true });
+  const introMsg = h('p', { role: 'status', class: 'msg' });
+  const changeIntro = (path, body, message) => guard(async () => {
+    const next = await taken(await call(path, body));
+    if (!alive()) return;
+    status = next; draw(); introMsg.textContent = message;
+  }, introMsg);
+  function drawIntroductions() {
+    introBox.hidden = !status.enabled;
+    if (introBox.hidden) { if (reviewing) finishReview(); return; }
+    if (reviewing && !status.introductions.some((i) => i.via === reviewing.via &&
+        i.card.node_id === reviewing.card.node_id && i.card.host === reviewing.card.host && i.card.port === reviewing.card.port &&
+        i.card.issuer === reviewing.card.issuer && i.card.label === reviewing.card.label)) {
+      finishReview(); introMsg.textContent = '소개 내용이 바뀌었습니다. 받은 소개를 다시 확인하세요.';
+    }
+    const ready = status.peers.filter((p) => p.can_introduce);
+    const older = status.peers.filter((p) => p.intro_supported === 0);
+    const first = h('select', { 'aria-label': '첫 번째 지점' }), second = h('select', { 'aria-label': '두 번째 지점' });
+    const setOptions = (el, peers, saved) => {
+      fill(el, h('option', { value: '' }, '지점 선택'), peers.map((p) => h('option', { value: p.node_id }, p.label)));
+      if (peers.some((p) => p.node_id === saved)) el.value = saved;
+    };
+    const send = btn('두 지점 소개', (event) => changeIntro('introduce', { first: first.value, second: second.value },
+      '소개를 등록했습니다. 두 지점은 이 PC와 동기화할 때 상대의 연결카드를 받습니다.')(event), 'small');
+    const selectPair = () => {
+      send.disabled = !first.value || !second.value || status.pairs.some((pair) =>
+        [pair.first, pair.second].includes(first.value) && [pair.first, pair.second].includes(second.value));
+    };
+    const prev = [...introBox.querySelectorAll('select')].map((el) => el.value);
+    setOptions(first, ready, prev[0]);
+    const setSecond = (saved) => { setOptions(second, ready.filter((p) => p.node_id !== first.value), saved); selectPair(); };
+    setSecond(prev[1]);
+    first.addEventListener('change', () => setSecond(second.value));
+    second.addEventListener('change', selectPair);
+    const sent = status.pairs.map((pair) => {
+      const names = peerName(pair.first) + ' · ' + peerName(pair.second);
+      return h('li', { class: 'row' }, h('span', {}, names), btn('소개 철회',
+        changeIntro('introduce', { ...pair, withdraw: true }, '소개를 철회했습니다.'), 'small', { 'aria-label': names + ' 소개 철회' }));
+    });
+    const incoming = status.introductions.map((intro) => h('li', { class: 'row' },
+      h('span', {}, h('b', {}, intro.card.label), ' · ' + peerName(intro.via) + '에서 소개 · ' + intro.card.host + ':' + intro.card.port),
+      btn('연결 검토', () => reviewIntro(intro), 'small', { 'aria-label': intro.card.label + ' 연결 검토' }),
+      btn('거절', changeIntro('intro-dismiss', { via: intro.via, node_id: intro.card.node_id }, '소개를 거절했습니다.'),
+        'small', { 'aria-label': intro.card.label + ' 소개 거절' })));
+    fill(introBox, h('h2', {}, '지점 연결 소개'), h('p', { class: 'small muted' },
+      '두 지점에 서로의 공개 연결카드를 보냅니다. 양쪽에서 공유할 행정동을 승인하면 직접 동기화합니다.'),
+      incoming.length ? [h('h3', {}, '받은 소개'), h('ul', {}, ...incoming)] : null,
+      ready.length >= 2 ? h('div', { class: 'row' }, h('label', {}, '첫 번째 지점 ', first), h('label', {}, '두 번째 지점 ', second), send)
+        : h('p', { class: 'muted small' }, '직접 동기화된 상대가 두 곳이면 서로 소개할 수 있습니다.'),
+      older.length ? h('p', { class: 'muted small' }, '지점 소개를 사용하려면 업데이트 후 동기화하세요 · ' + older.map((p) => p.label).join(', ')) : null,
+      sent.length ? [h('h3', {}, '보낸 소개'), h('ul', {}, ...sent)] : null, introMsg);
+  }
   function draw() {
     if (!status) return;
     if (!saveBtn.dataset.busy) saveBtn.disabled = false;
@@ -275,7 +351,7 @@ function peerSyncCard() {
       h('div', { class: 'row' }, btn('연결카드 복사', copyCard, 'small'), btn('파일로 내보내기', exportCard, 'small')),
       h('p', { class: 'small muted' }, '연결카드에는 인증서(공개 정보)와 기관망 주소·표시 이름·번호 발급 정보만 있습니다. 내용을 고치지 말고 그대로 상대 PC 관리자에게 업무 메일 등으로 전달하고, 상대가 승인할 때 위 식별값을 전화로 대조하세요.')]
       : [h('p', { class: 'muted' }, '아직 연결카드가 없습니다. 위 설정을 채우고 [PC 간 동기화 사용]을 켜서 저장하면 만들어집니다.')]));
-    drawPeers();
+    drawPeers(); drawIntroductions();
   }
   // 상태 읽기. 읽은 상태를 화면에 반영했으면 true.
   async function load() {
@@ -303,11 +379,11 @@ function peerSyncCard() {
     h('div', { class: 'card' }, h('h2', {}, 'PC 간 동기화'),
       h('p', { class: 'muted' }, '같은 기관망의 다른 업무 PC와 접수를 직접 주고받습니다. 인터넷이나 외부 서버를 거치지 않고, 서로 연결카드를 승인한 PC끼리만 암호화해 연결합니다. 받은 접수는 조회만 하며 수정·수납은 원본 PC에서 합니다.'),
       stateLine, alertBox, form, h('div', { class: 'row' }, saveBtn), msg),
-    h('div', { class: 'card' }, h('h2', {}, '이 PC 연결카드'), cardBox),
+    h('div', { class: 'card' }, h('h2', {}, '이 PC 연결카드'), cardBox), introBox,
     h('div', { class: 'card' }, h('div', { class: 'row' }, h('h2', {}, '상대 PC'), h('span', { class: 'grow' }), refreshBtn), peersBox,
-      h('h3', {}, '상대 PC 승인'),
+      h('h3', {}, '상대 PC 승인'), reviewingHint,
       h('div', { class: 'ftable' },
-        h('div', { class: 'ft-row' }, h('label', { class: 'ft-l', for: paste.id }, '상대 연결카드'), h('div', { class: 'ft-v' }, paste, file)),
+        manualCardRow,
         h('div', { class: 'ft-row' }, h('label', { class: 'ft-l', for: peerLabel.id }, '상대 PC 표시 이름'), h('div', { class: 'ft-v' }, peerLabel)),
         h('div', { class: 'ft-row' }, h('label', { class: 'ft-l', for: share.id }, '공유 범위'), h('div', { class: 'ft-v' }, share,
           h('span', { class: 'muted small', id: 'peer-share-hint' }, '상대 PC에 줄 범위입니다. 상대 PC의 담당 범위와 여기서 승인한 범위가 겹치는 동의 접수만 보냅니다. 양쪽 PC에서 각각 승인합니다.')))),

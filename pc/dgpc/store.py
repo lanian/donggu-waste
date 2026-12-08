@@ -572,6 +572,11 @@ def _m19_peer_records(con):
     peer_sync.setup_schema(con)
 
 
+def _m20_peer_introductions(con):
+    from dgpc import peer_introductions
+    peer_introductions.setup_schema(con)
+
+
 MIGRATIONS = [(1, "v0.12 이하 구조", _m1_legacy), (2, "v0.13 요약 열·색인·재전송 방지", _m2_v13), (3, "감면액 끝수 단위 접수별 저장", _m3_round_unit),
               (4, "휴대폰 기록 세대(복원 구분)", _m4_device_gen), (5, "주소 위치 자료 행안부 식별 번호(도로명코드·법정동코드·지하여부)", _m5_addr_codes),
               (6, "카카오 이동시간 보관 중단(travel_cache 삭제)", _m6_drop_travel_cache),
@@ -584,7 +589,8 @@ MIGRATIONS = [(1, "v0.12 이하 구조", _m1_legacy), (2, "v0.13 요약 열·색
               (15, "접수별 추가 현장시간", _m15_extra_work_min), (16, "삭제된 수거팀 이력 보존", _m16_crew_archive),
               (17, "일일 마감 회차별 팀장 확인 여부", _m17_close_approval),
               (18, "새 수거폰 승인을 위한 관리자 2단계 인증", _m18_admin_device_factor),
-              (19, "연결 PC와 동별 접수 조회 사본", _m19_peer_records)]
+              (19, "연결 PC와 동별 접수 조회 사본", _m19_peer_records),
+              (20, "직접 연결할 지점 소개", _m20_peer_introductions)]
 LATEST = MIGRATIONS[-1][0]
 
 

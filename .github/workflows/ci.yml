@@ -173,6 +173,7 @@ jobs:
           python tests/test_peer_api.py
           python tests/test_peer_sync.py
           python tests/test_peer_offices.py
+          python tests/test_peer_introductions.py
           python tests/test_peer_transferred_close.py
 
   e2e:
@@ -387,6 +388,7 @@ jobs:
           python tests/test_desktop_checker_bundle.py --exe dist/desktop/Donggu-PC/Donggu-PC.exe
           python tests/test_desktop_lan_bundle.py --exe dist/desktop/Donggu-PC/Donggu-PC.exe
           DG_PEER_TEST_EXE=dist/desktop/Donggu-PC/Donggu-PC.exe python tests/test_peer_offices.py
+          DG_PEER_TEST_EXE=dist/desktop/Donggu-PC/Donggu-PC.exe python tests/test_peer_introductions.py
           DG_PEER_TEST_EXE=dist/desktop/Donggu-PC/Donggu-PC.exe python tests/test_peer_transferred_close.py
       - name: Windows 실행 앱 보관
         if: success() && runner.os == 'Windows'

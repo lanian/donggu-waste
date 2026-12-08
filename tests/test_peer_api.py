@@ -29,6 +29,8 @@ class PeerAPITest(SessionHTTPTestCase):
         staff = self.login("scope_office", "Synthetic-Scope-66")
         field = self.login("team_peer", "Synthetic-Field-66")
         self.assertEqual(self.get("peer/status", staff)[0], 403)
+        for endpoint in ("peer/introduce", "peer/intro-dismiss"):
+            self.assertEqual(self.post(endpoint, {}, staff)[0], 403)
         self.assertEqual(self.get("peer/records", field)[0], 403)
         self.assertEqual(self.post("peer/config", {"enabled": False}, self.worker_cookie)[0], 403)
         cfg = self.post(

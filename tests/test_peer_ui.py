@@ -137,6 +137,11 @@ class FakeApi:
                     return 400, {'error': '연결 카드의 인증서와 기관망 IPv4 주소·포트를 확인하세요.'}
                 st.update(enabled=True, **{k: body[k] for k in ('label', 'scope', 'host', 'port')})
                 st['card'] = {'node_id': NODE_SELF, 'cert_pem': CERT, 'host': body['host'], 'port': body['port'], 'label': body['label'], 'issuer': 'SELFSELFSELFSELFSELFSELF22'}
+        elif endpoint == 'peer/introduce':
+            pair = {k: body[k] for k in ('first', 'second')}
+            st['introduction_pairs'] = [] if body.get('withdraw') else [pair]
+        elif endpoint == 'peer/intro-dismiss':
+            st['introductions'] = [i for i in st['introductions'] if (i['via'], i['card']['node_id']) != (body['via'], body['node_id'])]
         elif endpoint == 'peer/approve':
             card = body.get('card') or {}
             if not st['enabled']:
@@ -146,6 +151,8 @@ class FakeApi:
             st['peers'] = [p for p in st['peers'] if p['node_id'] != card['node_id']] + [
                 {'node_id': card['node_id'], 'label': body.get('label') or card.get('label'), 'host': card['host'], 'port': card['port'], 'scope': body['scope'],
                  'last_ok': None, 'state': 'WAITING', 'message': '', 'pending_out': 3}]
+            if body.get('via'):
+                st['introductions'] = [i for i in st['introductions'] if i['card']['node_id'] != card['node_id']]
         elif endpoint == 'peer/remove':
             st['peers'] = [p for p in st['peers'] if p['node_id'] != body.get('node_id')]
         elif endpoint == 'peer/sync':
@@ -634,6 +641,69 @@ def role_checks(browser, url, fake):
             context.close()
 
 
+def introduction_settings(browser):
+    fake = FakeApi()
+    second = 'c3' * 32
+    candidate = {**PEER_CARD, 'node_id': 'd4' * 32, 'label': '가상 새 지점'}
+    peers = [{'node_id': node, 'label': label, 'host': '127.0.0.1', 'port': 12000 + index,
+              'scope': '가상1동', 'state': 'OK', 'can_introduce': True, 'last_ok': TODAY, 'pending_out': 0}
+             for index, (node, label) in enumerate(((NODE_A, '가상 동쪽'), (second, '가상 서쪽')))]
+    peers.append({**peers[0], 'node_id': 'e5' * 32, 'label': '가상 구버전', 'can_introduce': False, 'intro_supported': 0})
+    fake.status.update(enabled=True, card={**PEER_CARD, 'node_id': NODE_SELF}, label='가상 본청', scope='*',
+                       host='127.0.0.1', peers=peers, introduction_pairs=[], introductions=[{'via': NODE_A, 'card': candidate}])
+    with fixture_server(fake) as url:
+        context, page, errors = open_page(browser, url, fake, 'ADMIN', '#/settings/peer')
+        try:
+            first = page.get_by_label('첫 번째 지점', exact=True)
+            other = page.get_by_label('두 번째 지점', exact=True)
+            send = page.get_by_role('button', name='두 지점 소개', exact=True)
+            expect(first).to_be_visible()
+            expect(send).to_be_disabled()
+            expect(page.get_by_text('지점 소개를 사용하려면 업데이트 후 동기화하세요 · 가상 구버전')).to_be_visible()
+            expect(first.locator('option', has_text='가상 구버전')).to_have_count(0)
+            first.select_option(NODE_A)
+            expect(send).to_be_disabled()
+            other.select_option(second)
+            send.click()
+            undo = page.get_by_role('button', name='가상 동쪽 · 가상 서쪽 소개 철회')
+            expect(undo).to_be_visible()
+            assert fake.posts('peer/introduce')[-1]['body'] == {'first': NODE_A, 'second': second}
+            undo.click()
+            expect(undo).to_have_count(0)
+            paste = page.get_by_label('상대 연결카드', exact=True)
+            label = page.get_by_label('상대 PC 표시 이름', exact=True)
+            scope = page.get_by_label('공유 범위', exact=True)
+            manual_card = json.dumps(PEER_CARD, ensure_ascii=False)
+            paste.fill(manual_card)
+            label.fill('입력 중인 상대 이름')
+            scope.select_option('가상1동')
+            review = page.get_by_role('button', name='가상 새 지점 연결 검토')
+            review.click()
+            expect(scope).to_be_focused()
+            expect(scope).to_have_value('')
+            page.get_by_role('button', name='검토 닫기').click()
+            expect(paste).to_have_value(manual_card)
+            expect(label).to_have_value('입력 중인 상대 이름')
+            expect(scope).to_have_value('가상1동')
+            review.click()
+            assert not fake.posts('peer/approve')
+            scope.select_option('가상1동')
+            page.get_by_role('button', name='승인하고 연결', exact=True).click()
+            dialog = page.get_by_role('dialog')
+            expect(dialog).to_contain_text('가상 동쪽')
+            dialog.get_by_role('button', name='승인하고 연결', exact=True).click()
+            expect(review).to_have_count(0)
+            expect(paste).to_have_value(manual_card)
+            expect(label).to_have_value('입력 중인 상대 이름')
+            expect(scope).to_have_value('가상1동')
+            assert fake.posts('peer/approve')[-1]['body']['via'] == NODE_A
+            assert fake.posts('peer/approve')[-1]['body']['scope'] == '가상1동'
+            assert not errors, errors
+            ok(True, '두 지점 소개·철회 · 받은 소개와 공유 범위를 확인하고 직접 승인')
+        finally:
+            context.close()
+
+
 def main():
     contract_checks()
     output = Path(os.environ.get('DG_TEST_DIR') or tempfile.mkdtemp(prefix='dg-peer-ui-'))
@@ -644,6 +714,7 @@ def main():
         browser = pw.chromium.launch(executable_path=os.environ.get('CHROME') or pw.chromium.executable_path, headless=True)
         try:
             admin_settings(browser, url, fake, shots)
+            introduction_settings(browser)
             # 조회 화면용 상태: 동기화 사용 중
             fake.status.update(enabled=True, label='가상 본청 PC', scope='*', host='10.20.30.40')
             records_screen(browser, url, fake, shots)

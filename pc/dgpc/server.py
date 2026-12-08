@@ -43,7 +43,7 @@ from . import area as A, assign as AS, backup as BK, dong_work as DW, external a
 from .paths import resource_root
 from . import dong_performance
 from . import device_approval, field_intake_file, guest_list, guest_work
-from . import peer_sync, peer_actions, peer_records
+from . import peer_sync, peer_actions, peer_introductions, peer_records
 from . import numbered_labels as NL, label_auto as LA, official_forms as OF, operation_print as OP, pc_collection as PC, reports as RP, route_depots as DP, vworld as VW
 
 ROOT = resource_root()
@@ -2295,6 +2295,22 @@ class Handler(BaseHTTPRequestHandler):
                 return denied
             self.c = CON
             return self._peer_status()
+
+    @endpoint("POST", "peer/introduce", ADMIN)
+    def ep_peer_introduce(self, qs):
+        """선택한 두 지점에 서로의 공개 연결카드를 소개하거나 소개를 철회한다."""
+        self._peer_admin_here()
+        peer_introductions.introduce(self.c, self.json_body())
+        if PEER_RUNTIME:
+            PEER_RUNTIME.wake()
+        return self._peer_status()
+
+    @endpoint("POST", "peer/intro-dismiss", ADMIN)
+    def ep_peer_intro_dismiss(self, qs):
+        """이 PC에 도착한 지점 소개를 거절한다."""
+        self._peer_admin_here()
+        peer_introductions.dismiss(self.c, self.json_body())
+        return self._peer_status()
 
     @endpoint("POST", "peer/approve", ADMIN)
     def ep_peer_approve(self, qs):
