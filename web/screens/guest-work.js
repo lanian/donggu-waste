@@ -3,10 +3,11 @@ import { markAcknowledged, removableWorkIds, removeAcknowledged, verifyWorkAck }
 import { collectEntry, collectionNeedsReason, createWorkFile, draftForKind, intakeEntry, outcome, unloadEntry, updateWorkDraft, workDrafts, workFileRanges } from '../guest-work.js';
 import { fieldIntakeRoute, frozenDraft, recordGroupDate, recordGroupName, recordStage, savedCollection } from './guest-records.js';
 import { localIntakeFileActions } from './local-intake-file.js';
+import { feeCatalogue, pickSeveralFees } from './guest-fee-picker.js';
 
 import { isGuestWork as workList } from '../guest-list.js';
 import { BUILTIN_FEES } from '../fees-data.js';
-import { qtyText, quoteFees, searchFees, won } from '../fees.js';
+import { matchText, qtyText, quoteFees, won } from '../fees.js';
 const newItem = (addition) => addition ? {name:'', qty:'1', collected:'1'} : {name:'', qty:'1'};
 const pickupCount = (value, min = 0) => {
   const count = Number(value);
@@ -34,10 +35,11 @@ function editWork({body, group, draft, address, update, active, finish, confirm,
   };
   // 연속 입력을 합치고, 완료·취소는 이미 시작한 초안 쓰기 뒤에 처리한다.
   let pending = Promise.resolve(), generation = 0, closing = false;
-  let refreshLabels, processingPhoto = false;
+  let refreshLabels, refreshItems, focusInvalidItem, processingPhoto = false;
   const flushKey = Symbol('guest-work-draft');
   const saveDraft = () => {
     if (closing || readOnly) return;
+    refreshItems?.();
     refreshLabels?.();
     const generationAtInput = ++generation, snapshot = structuredClone(values);
     pending = pending.catch(() => {}).then(async () => {
@@ -108,12 +110,39 @@ function editWork({body, group, draft, address, update, active, finish, confirm,
     };
   }
   function itemList(rows, addition) {
-    const cards = h('div'), summary = h('p', {role:'status'}), quantities = [];
-    const table = BUILTIN_FEES;
-    const official = new Map(table.rows.map(rate => [rate.id, rate]));
+    const cards = h('div', {class:'guest-item-cards', role:'group', 'aria-label':'담은 품목'});
+    const listTitle = h('h3', {class:'guest-item-list-title'}, addition ? '현장 추가 품목' : '담은 품목');
+    const summary = h('p', {class:'guest-item-total', role:'status'}), quantities = [], views = new Map();
+    const table = BUILTIN_FEES, official = new Map(table.rows.map(rate => [rate.id, rate]));
     const selectedRate = row => row.fee_version_id === table.version_id && official.get(row.fee_rate_id);
+    const applyRate = (row, rate) => Object.assign(row, {name:rate.name, fee_rate_id:rate.id, fee_version_id:table.version_id});
+    const blank = row => !row.name.trim() && !row.fee_rate_id && !row.fee_version_id &&
+      String(row.qty) === '1' && (!addition || String(row.collected) === '1');
+    let editing = rows.find(row => !row.name.trim()) || (rows.length === 1 ? rows[0] : null);
+    const filter = h('input', {type:'search', 'aria-label':'담은 품목 찾기', placeholder:'담은 품목명·규격 찾기', autocomplete:'off'});
+    const countLabel = h('span', {role:'status'});
+    const filterBar = h('label', {class:'guest-item-filter'}, countLabel, filter);
+    function filterCards() {
+      filterBar.hidden = rows.length < 8;
+      if (filterBar.hidden) filter.value = '';
+      const query = filter.value.trim();
+      let shown = 0;
+      for (const [row, view] of views) {
+        const matches = !query || matchText(row.name + ' ' + (selectedRate(row)?.spec || ''), query);
+        view.card.hidden = !matches;
+        if (matches) shown++;
+      }
+      countLabel.textContent = query ? '전체 ' + rows.length + '개 중 ' + shown + '개 표시' : '전체 ' + rows.length + '개';
+    }
+    filter.addEventListener('input', filterCards);
+    function open(row) {
+      editing = row;
+      for (const view of views.values()) view.expand();
+    }
     function calculate() {
+      for (const view of views.values()) view.update();
       const entered = rows.filter(row => row.name.trim());
+      listTitle.hidden = !entered.length;
       summary.hidden = !entered.length;
       if (!entered.length) return;
       if (entered.some(row => pickupCount(row.qty, 1) === null)) {
@@ -121,84 +150,146 @@ function editWork({body, group, draft, address, update, active, finish, confirm,
         return;
       }
       try {
-        const chosen = entered.filter(selectedRate);
-        const quote = quoteFees(table, chosen);
+        const chosen = entered.filter(selectedRate), quote = quoteFees(table, chosen);
         const pending = entered.length - chosen.length + quote.pendingCount;
         const amount = pending ? '단가 확인 대기 ' + pending + '종 · 확정 소계 ' + won(quote.confirmedSubtotal) : won(quote.total);
         summary.textContent = (addition ? '추가 품목 예상액' : '예상 수수료') + ' (감면 전) · ' + amount;
       } catch (error) { summary.textContent = error.message; }
     }
     function itemCard(row, index) {
-      const field = h('input', {type:'text',value:row.name,maxlength:60,autocomplete:'off',placeholder:'예: 의자, 매트리스, ㅈㄹ'});
-      const name = h('label', {}, '품목명', field), choices = h('div');
-      const qty = input('품목 수량',row,'qty',{inputmode:'numeric'});
-      let visible = 6;
-      const rateLabel = rate => [rate.spec, rate.unit_label, rate.status === 'CONFIRMED' ? won(rate.price) : '단가 확인 대기'].filter(Boolean).join(' · ');
-      function clearSelection() {
-        delete row.fee_rate_id; delete row.fee_version_id;
-        visible = 6; saveDraft(); showChoices(); calculate();
-      }
+      const field = h('input', {type:'text', value:row.name, maxlength:60, autocomplete:'off', placeholder:'예: 의자, 매트리스, ㅈㄹ'});
+      const qty = input('품목 수량',row,'qty',{inputmode:'numeric'}), qtyField = qty.querySelector('input');
+      const choices = h('div'), panelId = 'guest-item-editor-' + index;
+      const title = h('strong'), detail = h('span', {class:'guest-item-detail'}), amount = h('b');
+      const heading = btn([h('span', {class:'guest-item-copy'},title,detail), amount], () => {
+        open(editing === row ? null : row);
+      }, 'ghost guest-item-summary', {'aria-controls':panelId});
+      const nameLabel = h('label', {}, '품목명', field);
+      const panel = h('div', {id:panelId, class:'guest-item-editor'}, nameLabel, choices);
+      let catalogue, previousOpen;
       function showChoices() {
+        if (readOnly) return;
         const rate = selectedRate(row);
-        choices.replaceChildren();
         if (rate) {
-          choices.append(h('strong', {}, rateLabel(rate)), btn('규격 다시 선택', () => {
-            clearSelection(); choices.querySelector('button')?.focus();
-          }, 'ghost'));
-          return;
+          choices.replaceChildren(btn('규격 다시 선택', () => {
+            delete row.fee_rate_id; delete row.fee_version_id;
+            saveDraft(); showChoices();
+            (choices.querySelector('.guest-fee-option') || field).focus();
+          }, 'ghost guest-fee-change'));
+        } else {
+          catalogue ??= feeCatalogue(match => {
+            applyRate(row, match); field.value = row.name;
+            saveDraft(); showChoices(); qtyField.focus();
+          });
+          choices.replaceChildren(catalogue.element);
+          catalogue.search(row.name);
         }
-        if (!row.name.trim()) return;
-        const matches = searchFees(table, row.name);
-        choices.append(h('p', {class:'small'}, matches.length ?
-          '공식 규격을 선택하세요. 직접 입력한 품목은 PC에서 단가를 확인합니다.' : '직접 입력 품목 · PC에서 단가 확인'));
-        for (const match of matches.slice(0, visible)) {
-          const label = match.name + ' · ' + rateLabel(match);
-          choices.append(btn(label, () => {
-            Object.assign(row, {name:match.name, fee_rate_id:match.id, fee_version_id:table.version_id});
-            field.value = row.name;
-            saveDraft(); showChoices(); calculate(); qty.querySelector('input').focus();
-          }, 'big'));
-        }
-        if (matches.length > visible) choices.append(btn('규격 더 보기', () => {
-          const next = visible;
-          visible += 12; showChoices(); choices.querySelectorAll('button')[next]?.focus();
-        }, 'ghost'));
       }
       field.addEventListener('input', () => {
-        row.name = field.value; clearSelection();
+        row.name = field.value;
+        delete row.fee_rate_id; delete row.fee_version_id;
+        saveDraft(); showChoices();
       });
-      qty.addEventListener('input', calculate);
-      showChoices();
-      const remove = rows.length > 1 || addition ? btn('품목 삭제', () => {
-        if (closing) return;
-        rows.splice(index,1); paint(); saveDraft();
-        if (addition) {
-          const next = cards.children[index] || cards.lastElementChild;
-          (next?.querySelector('input') || add).focus();
-        }
-      }, 'ghost') : null;
-      const legend = h('legend', {}, (addition ? '추가 품목 ' : '품목 ') + (index+1));
-      if (!addition) return h('fieldset', {}, legend, name, choices, qty, remove);
-      const quantity = pickupQuantity(qty, row, 'collected', {
-        name:'추가 품목 수거 수량', id:'pickup-added-remaining-'+index, min:1,
-        getUnit:() => selectedRate(row)?.unit_label || '개',
-      });
-      quantities.push(quantity);
-      return h('fieldset', {class:'pickup-added-item'}, legend, name, choices,
-        h('div',{class:'pickup-pair'},qty,quantity.controls), quantity.status, remove);
+      if (addition) {
+        const quantity = pickupQuantity(qty, row, 'collected', {
+          name:'추가 품목 수거 수량', id:'pickup-added-remaining-'+index, min:1,
+          getUnit:() => selectedRate(row)?.unit_label || '개',
+        });
+        quantities.push(quantity);
+        panel.append(h('div', {class:'pickup-pair'},qty,quantity.controls), quantity.status);
+      } else panel.append(qty);
+      if (rows.length > 1 || addition) panel.append(btn('품목 삭제', () => {
+        if (closing || readOnly) return;
+        rows.splice(index, 1);
+        editing = rows[index] || rows[index-1] || null;
+        paint(); saveDraft();
+        const nextView = views.get(editing);
+        if (filter.value && (!nextView || nextView.card.hidden)) {
+          open(null); filter.focus();
+        } else (nextView?.field || add).focus();
+      }, 'ghost guest-item-remove'));
+      function update() {
+        const rate = selectedRate(row), count = pickupCount(row.qty, 1), unit = rate?.unit_label || '개';
+        const qtyTextValue = count === null ? '수량 확인' : qtyText(count, unit);
+        title.textContent = row.name.trim() || '새 품목';
+        const detailText = [rate?.spec, row.name.trim() ? qtyTextValue : '이름 또는 규격 선택'];
+        if (addition && row.name.trim()) detailText.push('수거 ' + (pickupCount(row.collected) === null ? '수량 확인' : qtyText(Number(row.collected), unit)));
+        detail.textContent = detailText.filter(Boolean).join(' · ');
+        amount.textContent = !row.name.trim() ? '' : count === null ? '수량 확인' :
+          rate?.status === 'CONFIRMED' ? won(rate.price * count) : '단가 확인 대기';
+        qtyField.setAttribute('aria-invalid', String(count === null));
+        if (row.name.trim()) field.removeAttribute('aria-invalid');
+      }
+      function expand() {
+        const expanded = editing === row;
+        heading.setAttribute('aria-expanded', String(expanded)); panel.hidden = !expanded;
+        if (expanded && !previousOpen) showChoices();
+        previousOpen = expanded;
+      }
+      const label = (addition ? '추가 품목 ' : '품목 ') + (index + 1);
+      const card = h('fieldset', {class:'guest-item-card' + (addition ? ' pickup-added-item' : '')},
+        h('legend', {}, label), heading, panel);
+      views.set(row, {card, field, qtyField, panel, heading, update, expand});
+      expand();
+      return card;
     }
     function paint() {
-      quantities.length = 0;
+      quantities.length = 0; views.clear();
       cards.replaceChildren(...rows.map(itemCard));
+      next.hidden = addition && !rows.length;
+      filterCards();
       calculate();
     }
-    const add = btn(addition ? '현장 품목 추가' : '품목 추가', () => {
-      if (closing) return;
+    function addOne() {
+      if (closing || readOnly) return;
+      const empty = rows.find(row => !row.name.trim());
+      if (empty) {
+        filter.value = ''; filterCards(); open(empty); views.get(empty).field.focus(); return;
+      }
       if (rows.length >= 100) { say(message,'품목은 100개까지 추가할 수 있습니다.',true); return; }
-      rows.push(newItem(addition)); paint(); saveDraft(); cards.lastElementChild.querySelector('input').focus();
-    }, 'big');
+      filter.value = ''; editing = newItem(addition); rows.push(editing);
+      paint(); saveDraft(); views.get(editing).field.focus();
+    }
+    const add = btn(addition ? '현장 품목 추가' : '품목 추가', addOne, 'big');
+    const next = addition ? btn('다음 품목 추가', addOne, 'ghost big') : add;
+    const bulk = btn('여러 품목 담기', async () => {
+      if (closing || readOnly) return;
+      const empty = rows.filter(blank);
+      const capacity = 100 - rows.length + empty.length;
+      if (capacity <= 0) { say(message,'품목은 100개까지 추가할 수 있습니다.',true); return; }
+      const existing = new Set(rows.map(selectedRate).filter(Boolean).map(rate => rate.id));
+      const rates = await pickSeveralFees(existing, capacity);
+      if (!rates.length || closing || readOnly || !connected()) return;
+      let first;
+      for (const rate of rates) {
+        const row = empty.shift() || newItem(addition);
+        if (!rows.includes(row)) rows.push(row);
+        applyRate(row, rate); first ??= row;
+      }
+      filter.value = ''; editing = null; paint(); saveDraft(); views.get(first).heading.focus();
+      toast(rates.length + '개 품목을 담았습니다.');
+    }, 'ghost big');
+    focusInvalidItem = () => {
+      for (const [row, view] of views) {
+        const quantity = pickupCount(row.qty, 1), collected = pickupCount(row.collected);
+        let target, text;
+        if (!row.name.trim()) { target = view.field; text = '품목명을 입력하거나 규격을 선택하세요.'; }
+        else if (quantity === null) { target = view.qtyField; text = '품목 수량을 1~9999 사이의 정수로 입력하세요.'; }
+        else if (addition && (collected === null || collected > quantity)) {
+          target = view.panel.querySelector('.pickup-quantity-controls input');
+          text = '수거 수량을 0~' + quantity + ' 사이의 정수로 입력하세요.';
+        }
+        if (target) {
+          if (view.card.hidden) { filter.value = ''; filterCards(); }
+          open(row); say(message, text, true); target.setAttribute('aria-invalid', 'true');
+          target.focus({preventScroll:true}); target.scrollIntoView({block:'center'}); return true;
+        }
+      }
+      return false;
+    };
+    refreshItems = calculate;
     paint();
-    return {element:h('div', {}, cards, summary, addition ? null : add), add, quantities};
+    return {element:h('div', {class:'guest-item-list'}, addition ? null : bulk, listTitle, summary, filterBar, cards, next), add, bulk, quantities};
   }
   if (kind === 'collection') {
     form.classList.add('pickup-form');
@@ -278,7 +369,7 @@ function editWork({body, group, draft, address, update, active, finish, confirm,
         saveDraft();
       }, 'ghost')));
     const slots = h('div', {class:'pickup-photo-pair'});
-    const shortcuts = h('div',{class:'pickup-shortcuts'},additions.add,
+    const shortcuts = h('div',{class:'pickup-shortcuts'},additions.add, additions.bulk,
       btn('전·후 사진 보기', () => { if (!processingPhoto) slots.querySelector('button')?.focus(); }, 'ghost big'));
     content.append(shortcuts, h('section',{class:'pickup-section'}, h('h3',{},'수거 품목'),
       h('div', {class:'pickup-bulk'}, btn('모두 수거', () => collectAll(true)),
@@ -366,12 +457,13 @@ function editWork({body, group, draft, address, update, active, finish, confirm,
     if (closing || processingPhoto || readOnly) return;
     closing = true; submit.disabled = true;
     try {
-      const invalidQuantity = form.querySelector('.pickup-pair input[aria-invalid="true"]');
+      const invalidQuantity = form.querySelector('.pickup-item .pickup-pair input[aria-invalid="true"]');
       if (invalidQuantity) {
         invalidQuantity.focus({preventScroll:true});
         invalidQuantity.scrollIntoView({block:'center'});
         return;
       }
+      if (focusInvalidItem?.()) return;
       const entry = kind === 'collection' ? collectEntry(draft.id,draft.stop,values) :
         kind === 'intake' ? intakeEntry(draft.id,values) : unloadEntry(draft.id,values);
       if (kind === 'collection' && collectedCount(entry) > 0)
@@ -419,7 +511,8 @@ function editWork({body, group, draft, address, update, active, finish, confirm,
   }
   if (readOnly) {
     for (const control of form.querySelectorAll('input, textarea, select, button')) {
-      if (control !== back && control !== discard && control.id !== 'pickup-screen-size') control.disabled = true;
+      if (control !== back && control !== discard && control.id !== 'pickup-screen-size' &&
+          !control.matches('.guest-item-summary, .guest-item-filter input')) control.disabled = true;
     }
     say(message,'원본을 이미 결과 파일에 담았습니다. 초안 내용을 확인한 뒤 보관하거나 버릴 수 있습니다.');
   }

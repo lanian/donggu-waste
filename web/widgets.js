@@ -2,7 +2,7 @@
 import * as NAV from './nav.js';
 import * as P from './proto.js';
 import * as S from './store.js';
-import { qtyText, searchFees, won } from './fees.js';
+import { qtyText, quickFeeChoices, searchFees, won } from './fees.js';
 import { addEvent, btn, camera, commit, go, h, isIOS, launchApp, lineFromRow, quantityValue, render, sheet, st, toast, ui } from './core.js';
 
 let photoViewerController = null;
@@ -191,21 +191,7 @@ function pickScreen({ items, state: P, table, locked = new Set(), onChange = () 
     }));
   };
   const quickChoices = () => {
-    const options = [], seen = new Set();
-    const addChoice = (label, matches) => {
-      const first = matches[0];
-      if (!first) return;
-      const key = JSON.stringify([first.category, first.name]);
-      if (seen.has(key)) return;
-      seen.add(key);
-      options.push({ label, first, rows: matches.filter((r) => r.category === first.category && r.name === first.name) });
-    };
-    for (const label of ['소파', '장롱', '매트리스', '의자', '책상', '냉장고', '세탁기', '식탁']) addChoice(label, searchFees(table, label));
-    for (const r of table.rows) {
-      if (options.length >= 8) break;
-      addChoice(r.name, table.rows.filter((x) => x.category === r.category && x.name === r.name));
-    }
-    return h('div', { class: 'name-chips pick-quick', role: 'group', 'aria-label': '빠른 품목 선택' }, ...options.map(({ label, first, rows }) =>
+    return h('div', { class: 'name-chips pick-quick', role: 'group', 'aria-label': '빠른 품목 선택' }, ...quickFeeChoices(table).map(({ label, first, rows }) =>
       btn(h('span', { class: 'pick-quick-copy' }, h('strong', {}, label), h('span', { class: 'pick-quick-meta' },
         `${label !== first.name ? first.name + ' · ' : ''}규격 ${rows.length}개`)),
       () => openSpecs(first.category, first.name, rows), 'name-chip', { 'aria-label': `${label} · ${first.name} · 규격 ${rows.length}개 고르기` })));

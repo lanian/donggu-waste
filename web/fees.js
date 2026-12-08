@@ -45,6 +45,25 @@ export function searchFees(table, query) {
 export const won = (n) => (n == null ? '미확정' : n.toLocaleString('ko-KR') + '원');
 export const qtyText = (count, unit = '개') => unit.endsWith('당') ? `${unit} ${count}` : `${count}${unit}`;
 
+// 익숙한 이름을 누르면 검색과 같은 공식 규격만 보여 준다(예: 소파 → 응접세트의 소파 규격).
+export function quickFeeChoices(table) {
+  const options = [], seen = new Set();
+  function add(label, matches) {
+    const first = matches[0];
+    if (!first) return;
+    const key = JSON.stringify([first.category, first.name]);
+    if (seen.has(key)) return;
+    seen.add(key);
+    options.push({label, first, rows:matches.filter(r => r.category === first.category && r.name === first.name)});
+  }
+  for (const label of ['소파', '장롱', '매트리스', '의자', '책상', '냉장고', '세탁기', '식탁']) add(label, searchFees(table, label));
+  for (const row of table.rows) {
+    if (options.length >= 8) break;
+    add(row.name, table.rows.filter(r => r.category === row.category && r.name === row.name));
+  }
+  return options;
+}
+
 // 접수 저장 없이 현재 요금표로 계산한다. 확인 대기 행과 서로 다른 부과 단위를 보존한다.
 export function quoteFees(table, items) {
   const rows = new Map((table?.rows || []).map((r) => [r.id, r]));
