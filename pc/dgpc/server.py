@@ -43,7 +43,7 @@ from . import area as A, assign as AS, backup as BK, dong_work as DW, external a
 from .paths import resource_root
 from . import dong_performance
 from . import device_approval, field_intake_file, guest_list, guest_work
-from . import peer_sync, peer_actions, peer_introductions, peer_records
+from . import peer_sync, peer_actions, peer_introductions, peer_network, peer_records
 from . import numbered_labels as NL, label_auto as LA, official_forms as OF, operation_print as OP, pc_collection as PC, reports as RP, route_depots as DP, vworld as VW
 
 ROOT = resource_root()
@@ -2276,6 +2276,12 @@ class Handler(BaseHTTPRequestHandler):
         self._peer_admin_here()
         return self._peer_status()
 
+    @endpoint("GET", "peer/local-addresses", ADMIN)
+    def ep_peer_local_addresses(self, qs):
+        """이 PC의 동기화에 사용할 수 있는 기관망 인터페이스 이름과 IPv4 주소."""
+        self._peer_admin_here()
+        return {"addresses": peer_network.local_addresses()}
+
     @endpoint("POST", "peer/config", ADMIN, lock="none")
     def ep_peer_config(self, qs):
         """이 PC의 동기화 수신 주소와 담당 범위를 설정하거나 사용을 중지한다."""
@@ -2295,6 +2301,15 @@ class Handler(BaseHTTPRequestHandler):
                 return denied
             self.c = CON
             return self._peer_status()
+
+    @endpoint("POST", "peer/auto-introduce", ADMIN)
+    def ep_peer_auto_introduce(self, qs):
+        """이 PC가 직접 동기화한 지점들의 공개 연결카드 자동 소개를 켜거나 끈다."""
+        self._peer_admin_here()
+        peer_introductions.set_automatic(self.c, self.json_body())
+        if PEER_RUNTIME:
+            PEER_RUNTIME.wake()
+        return self._peer_status()
 
     @endpoint("POST", "peer/introduce", ADMIN)
     def ep_peer_introduce(self, qs):

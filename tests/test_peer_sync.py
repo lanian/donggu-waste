@@ -131,6 +131,36 @@ class PeerSyncTest(unittest.TestCase):
         service.set_requests_dong(db, [item["id"]], "가상B동", "가상 이관")
         self.assertFalse(runtime.may_release(card["node_id"], query, reply))
 
+    def test_automatic_introduction_capacity_and_withdrawal_before_send(self):
+        from dgpc import peer_introductions as intro
+
+        self.pair()
+        db, runtime, _ = self.a
+        recipient = self.b[2]
+        ids = [f"{number:064x}" for number in range(1, intro.MAX_CARDS + 2)]
+        db.executemany("""INSERT INTO peer_partner(node_id,cert_pem,issuer,label,host,port,scope,grant_epoch)
+            VALUES(?,'synthetic',?,?,'127.0.0.1',8876,'*','test')""", [(key, key, "시험 지점") for key in ids])
+        db.execute("UPDATE peer_partner SET state='OK',last_ok=datetime('now')")
+        db.execute("INSERT INTO peer_intro_capability SELECT node_id,1 FROM peer_partner")
+        db.execute("UPDATE peer_partner SET last_ok=NULL WHERE node_id=?", (ids[-1],))
+        intro.set_automatic(db, {"enabled": True})
+        query = {"version": 1, "after": 0, "scope": "가상A동", "issuer": recipient["issuer"], "epoch": "", "actions": [],
+                 "want_introductions": True}
+        reply = runtime.exchange(recipient["node_id"], query)
+        self.assertEqual([card["node_id"] for card in reply["introductions"]], ids[:-1])
+        self.assertTrue(all(card.keys() == intro.WIRE_FIELDS for card in reply["introductions"]))
+        self.assertTrue(runtime.may_release(recipient["node_id"], query, reply))
+        intro.set_automatic(db, {"enabled": False})
+        self.assertFalse(runtime.may_release(recipient["node_id"], query, reply))
+        db.execute("UPDATE peer_partner SET last_ok=datetime('now') WHERE node_id=?", (ids[-1],))
+        intro.set_automatic(db, {"enabled": True})
+        self.assertEqual(intro.outbound(db, recipient["node_id"]), [])
+        intro.introduce(db, {"first": ids[0], "second": recipient["node_id"]})
+        self.assertEqual([card["node_id"] for card in intro.outbound(db, recipient["node_id"])], [ids[0]])
+        self.mod.configure(db, {"enabled": False})
+        self.assertFalse(self.mod.status(db)["auto_introductions"])
+        self.assertEqual(intro.outbound(db, recipient["node_id"]), [])
+
     def test_version_mismatch_calls_for_update_and_preserves_cursor(self):
         self.pair()
         db, runtime, card = self.a

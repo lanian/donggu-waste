@@ -1,9 +1,11 @@
 """기관망 접수 조회의 계정별 권한과 관리 경로를 실제 PC HTTP 서버에서 검증한다."""
 
 import http.client
+import importlib.util
 import json
 from urllib.parse import urlencode
 import unittest
+from unittest.mock import patch
 
 from test_pc_session_revocation import SessionHTTPTestCase
 from dgpc import area, peer_records, peer_sync, peer_transport, peer_numbers, service, users
@@ -19,6 +21,19 @@ class PeerAPITest(SessionHTTPTestCase):
         finally:
             connection.close()
 
+    def test_local_address_choices_are_scoped_to_this_pc_administrator(self):
+        with patch("dgpc.peer_network.local_addresses", return_value=[{"host": "10.12.1.22", "interface": "이더넷"}]) as lookup:
+            self.assertEqual(self.get("peer/local-addresses", self.worker_cookie)[0], 403)
+            with patch("dgpc.server.same_machine", return_value=False):
+                self.assertEqual(self.get("peer/local-addresses", self.admin_cookie)[0], 403)
+                self.assertEqual(self.post("peer/auto-introduce", {"enabled": True}, self.admin_cookie)[0], 403)
+            lookup.assert_not_called()
+            code, response = self.get("peer/local-addresses", self.admin_cookie)
+            self.assertEqual(code, 200, "로컬 운영 관리자에게 기관망 주소 후보를 제공합니다.")
+            self.assertEqual(response["addresses"], lookup.return_value)
+        self.assertFalse(self.get("peer/status", self.admin_cookie)[1]["enabled"])
+        self.assertEqual(self.post("peer/auto-introduce", {"enabled": True}, self.admin_cookie)[0], 400)
+
     def test_staff_sees_only_assigned_dong_remote_receipts(self):
         a = area.save_dong(self.con, {"name": "가상A동"})
         b = area.save_dong(self.con, {"name": "가상B동"})
@@ -29,7 +44,7 @@ class PeerAPITest(SessionHTTPTestCase):
         staff = self.login("scope_office", "Synthetic-Scope-66")
         field = self.login("team_peer", "Synthetic-Field-66")
         self.assertEqual(self.get("peer/status", staff)[0], 403)
-        for endpoint in ("peer/introduce", "peer/intro-dismiss"):
+        for endpoint in ("peer/introduce", "peer/intro-dismiss", "peer/auto-introduce"):
             self.assertEqual(self.post(endpoint, {}, staff)[0], 403)
         self.assertEqual(self.get("peer/records", field)[0], 403)
         self.assertEqual(self.post("peer/config", {"enabled": False}, self.worker_cookie)[0], 403)
@@ -73,6 +88,22 @@ class PeerAPITest(SessionHTTPTestCase):
             [b],
         )
         self.assertEqual([r["id"] for r in self.get("peer/records", staff)[1]["records"]], [ids[1]])
+
+
+class LocalNetworkChoicesTest(unittest.TestCase):
+    def test_private_addresses_of_usable_interfaces_only(self):
+        self.assertIsNotNone(importlib.util.find_spec("dgpc.peer_network"), "PC 자체의 업무망 주소를 판별해야 합니다.")
+        from dgpc import peer_network
+        ethernet = {"interface": "이더넷", "physical": True, "type": 6, "routed": False,
+                    "addresses": ["10.12.1.22", "127.0.0.1", "169.254.1.1", "203.0.113.5", "10.12.1.22"]}
+        records = [ethernet, {**ethernet, "interface": "WSL", "physical": False, "addresses": ["172.18.32.1"]},
+                   {**ethernet, "interface": "기관 VPN", "physical": False, "routed": True, "addresses": ["10.20.3.5"]},
+                   {**ethernet, "interface": "USB 휴대폰", "tether": True, "addresses": ["192.168.40.10"]},
+                   {**ethernet, "interface": "Wi-Fi", "type": 71, "addresses": ["192.168.5.8"]}]
+        self.assertCountEqual(peer_network.address_choices(records),
+                              [{"host": "10.12.1.22", "interface": "이더넷"},
+                               {"host": "10.20.3.5", "interface": "기관 VPN"},
+                               {"host": "192.168.5.8", "interface": "Wi-Fi"}])
 
 
 if __name__ == "__main__":

@@ -3,6 +3,7 @@ import os
 import tempfile
 import time
 import unittest
+from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import patch
 
@@ -10,6 +11,103 @@ from test_peer_offices import Office
 
 
 class PeerIntroductionTest(unittest.TestCase):
+    def test_optional_auto_intro_for_new_partners_keeps_local_approval(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="dg-auto-intro-")))
+        scope = "가상A동"
+        a, b, c = [Office(root / name, "시험 " + name, scope) for name in ("A", "B", "C")]
+        with a.running(), c.running():
+            with b.running():
+                def candidates(site):
+                    self.assertEqual(site.pull(b), "OK")
+                    return site.api("peer/status")["introductions"]
+
+                self.assertIs(b.api("peer/status").get("auto_introductions"), False, "자동 소개는 처음에 꺼져 있어야 합니다.")
+                for site in (a, c):
+                    site.approve(b, scope)
+                b.approve(a, scope)
+                self.assertEqual(a.pull(b), "OK")
+                self.assertEqual(b.pull(a), "OK")
+                b.api("peer/auto-introduce", {"enabled": "true"}, status=400)
+                self.assertTrue(b.api("peer/auto-introduce", {"enabled": True})["auto_introductions"])
+                # C가 나중에 가입해도 양쪽 후보가 주기 동기화로 도착해야 한다. 상태 조회만 한다.
+                b.approve(c, scope)
+                via = b.card["node_id"]
+                pair = {"first": a.card["node_id"], "second": c.card["node_id"]}
+                left, right = {"via": via, "card": c.card}, {"via": via, "card": a.card}
+                deadline = time.monotonic() + 110
+                while time.monotonic() < deadline:
+                    if a.api("peer/status")["introductions"] == [left] and c.api("peer/status")["introductions"] == [right]:
+                        break
+                    time.sleep(0.5)
+                else:
+                    self.fail("자동 소개를 켠 B의 두 상대에게 주기 동기화로 연결 후보가 도착하지 않았습니다.")
+                self.assertEqual(b.api("peer/status")["introduction_pairs"], [])
+                ticket = a.intake("가상 자동 소개 접수", scope)
+                self.assertEqual(c.shared(), [])
+                a.api("peer/intro-dismiss", {"via": via, "node_id": c.card["node_id"]})
+                self.assertEqual(candidates(a), [])
+                self.assertFalse(b.api("peer/auto-introduce", {"enabled": False})["auto_introductions"])
+                self.assertEqual(candidates(a), [])
+                self.assertEqual(candidates(c), [])
+                c.api("peer/approve", {**right, "scope": scope}, status=400)
+            with b.running():
+                self.assertFalse(b.api("peer/status")["auto_introductions"])
+                b.api("peer/auto-introduce", {"enabled": True})
+                self.assertEqual(candidates(a), [], "같은 자동 후보를 거절한 지점에 다시 표시하지 않습니다.")
+                self.assertEqual(candidates(c), [right])
+                b.api("peer/introduce", {**pair, "withdraw": True})
+                self.assertEqual(candidates(c), [])
+                b.api("peer/introduce", pair)  # 명시적으로 다시 소개한 쌍은 자동 소개 중지 후에도 유지한다.
+                b.api("peer/auto-introduce", {"enabled": False})
+                self.assertEqual(candidates(a), [left])
+                self.assertEqual(candidates(c), [right])
+                b.api("peer/introduce", {**pair, "withdraw": True})
+                self.assertEqual(candidates(a), [])
+                self.assertEqual(candidates(c), [])
+                b.api("peer/auto-introduce", {"enabled": True})
+            with b.running():
+                state = b.api("peer/status")
+                self.assertTrue(state["auto_introductions"])
+                self.assertEqual(state["introduction_pairs"], [])
+                self.assertEqual(candidates(a), [left])
+                self.assertEqual(candidates(c), [right])
+                a.api("peer/approve", {**left, "scope": scope})
+                self.assertEqual(a.pull(c), "WAITING")
+                self.assertEqual(c.shared(), [])
+            c.api("peer/approve", {**right, "scope": scope})
+            self.assertEqual(c.pull(a), "OK")
+            self.assertEqual([row["id"] for row in c.shared()], [ticket["id"]])
+
+    @unittest.skipUnless(os.environ.get("DG_PEER_V20_EXE"), "0.14.67 실행 파일 지정 시 검사")
+    def test_upgrade_preserves_manual_pairs_and_can_introduce_to_v20(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="dg-auto-intro-v20-")))
+        scope = "가상A동"
+        a, b, c = [Office(root / name, "시험 " + name, scope) for name in ("A", "B", "C")]
+        with c.running(), ExitStack() as clients:
+            with patch.dict(os.environ, {"DG_PEER_TEST_EXE": os.environ["DG_PEER_V20_EXE"]}):
+                clients.enter_context(a.running())
+                with b.running():
+                    for site in (a, c):
+                        b.approve(site, scope)
+                        site.approve(b, scope)
+                        self.assertEqual(site.pull(b), "OK")
+                        self.assertEqual(b.pull(site), "OK")
+                    pair = {"first": a.card["node_id"], "second": c.card["node_id"]}
+                    previous = b.api("peer/introduce", pair)
+                    self.assertNotIn("auto_introductions", previous)
+            with b.running():  # B만 갱신한다. A는 기존 실행 파일로 계속 동기화한다.
+                current = b.api("peer/status")
+                self.assertFalse(current["auto_introductions"])
+                self.assertEqual(current["introduction_pairs"], previous["introduction_pairs"])
+                self.assertEqual(current["card"], previous["card"])
+                b.api("peer/introduce", {**pair, "withdraw": True})
+                self.assertEqual(a.pull(b), "OK")
+                self.assertEqual(a.api("peer/status")["introductions"], [])
+                b.api("peer/auto-introduce", {"enabled": True})
+                self.assertEqual(a.pull(b), "OK")
+                self.assertEqual(a.api("peer/status")["introductions"], [{"via": b.card["node_id"], "card": c.card}])
+                self.assertEqual([row["node_id"] for row in a.api("peer/status")["peers"]], [b.card["node_id"]])
+
     @unittest.skipUnless(os.environ.get("DG_PEER_COMPAT_EXE"), "기존 운영 버전 실행 파일 지정 시 검사")
     def test_older_office_keeps_direct_sync_and_shows_it_needs_an_update_for_introductions(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="dg-peer-intro-compat-")))

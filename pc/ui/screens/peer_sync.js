@@ -74,7 +74,8 @@ const scopeOptions = (cur, none, hqText) => {
 const isStatus = (x) => !!x && typeof x === 'object' && 'enabled' in x && Array.isArray(x.peers);
 const normStatus = (x) => ({ enabled: !!x.enabled, label: x.label || '', scope: x.scope || '', host: x.host || '', port: x.port || DEFAULT_PORT,
   card: x.card || null, peers: Array.isArray(x.peers) ? x.peers : [], listener_error: x.listener_error || '',
-  introductions: x.introductions || [], pairs: x.introduction_pairs || [] });
+  introductions: x.introductions || [], pairs: x.introduction_pairs || [], excludedPairs: x.introduction_exclusions || [],
+  autoIntro: x.auto_introductions === true, autoLimit: x.auto_introduction_limit || 0 });
 
 // ------------------------------------------------------------ 설정 탭: PC 간 동기화 (관리자)
 function peerSyncCard() {
@@ -100,18 +101,74 @@ function peerSyncCard() {
   const stateLine = h('p', { role: 'status' }, '현재 설정을 불러오는 중…');
   const alertBox = h('div');
   const cardBox = h('div'), peersBox = h('div');
+  const network = h('select', { id: 'peer-network' });
+  const networkRow = h('div', { class: 'ft-row', hidden: true }, h('label', { class: 'ft-l', for: network.id }, '사용할 기관망'),
+    h('div', { class: 'ft-v' }, network));
+  const connectionPreview = h('p', { class: 'small muted', role: 'status' });
+  const retryAddresses = btn('주소 다시 찾기', () => findAddresses(), 'small');
+  const details = h('details', {}, h('summary', {}, '연결 정보 변경'),
+    h('div', { class: 'ft-row' }, h('label', { class: 'ft-l', for: label.id }, '이 PC의 표시 이름'), h('div', { class: 'ft-v' }, label)),
+    h('div', { class: 'ft-row' }, h('label', { class: 'ft-l', for: host.id }, '기관망 주소 (IPv4)'), h('div', { class: 'ft-v' }, host, ' ', retryAddresses,
+      h('span', { class: 'muted small', id: 'peer-host-hint' }, '다른 지점이 이 PC로 접속할 때 쓰는 주소입니다.'))),
+    h('div', { class: 'ft-row' }, h('label', { class: 'ft-l', for: port.id }, '포트'), h('div', { class: 'ft-v' }, port)));
+  let choices = [], lookup = 'idle', nameEdited = false, hostEdited = false;
+  function showConnection() {
+    const address = host.value.trim(), found = choices.find((c) => c.host === address);
+    network.value = found ? found.host : '';
+    networkRow.hidden = !choices.length || (choices.length === 1 && !!found);
+    const endpoint = address ? [found?.interface, address].filter(Boolean).join(' ') :
+      lookup === 'loading' ? '기관망 주소 확인 중…' : choices.length > 1 ? '사용할 기관망을 선택하세요.' :
+      lookup === 'done' ? '기관망 주소를 직접 입력하거나 다시 찾아 주세요.' : '';
+    connectionPreview.textContent = [label.value.trim(), endpoint, port.value && '포트 ' + port.value].filter(Boolean).join(' · ');
+  }
+  function fillSuggestedHost() {
+    if (!status?.host && !hostEdited) host.value = choices.length === 1 ? choices[0].host : '';
+    showConnection();
+  }
+  async function findAddresses() {
+    if (!alive() || !status || lookup === 'loading') return;
+    lookup = 'loading'; retryAddresses.disabled = true; showConnection();
+    try {
+      const result = await call('local-addresses');
+      if (!alive()) return;
+      choices = Array.isArray(result.addresses) ? result.addresses : [];
+    } catch {
+      if (!alive()) return;
+      choices = [];
+    }
+    lookup = 'done'; retryAddresses.disabled = false;
+    fill(network, h('option', { value: '' }, '기관망 선택'),
+      choices.map((c) => h('option', { value: c.host }, [c.interface, c.host].filter(Boolean).join(' · '))));
+    fillSuggestedHost();
+    if (!choices.length && !host.value) details.open = true;
+  }
+  network.addEventListener('change', () => { host.value = network.value; hostEdited = true; showConnection(); });
+  host.addEventListener('input', () => { hostEdited = true; showConnection(); });
+  label.addEventListener('input', () => { nameEdited = !!label.value.trim(); showConnection(); });
+  port.addEventListener('input', showConnection);
+  scope.addEventListener('change', () => {
+    if (!nameEdited) label.value = scope.value ? (scope.value === HQ ? '본청' : scope.value.slice(0, LABEL_MAX - 3)) + ' PC' : '';
+    showConnection();
+  });
   const fillForm = () => {
     label.value = status.label || ''; host.value = status.host || ''; port.value = status.port || DEFAULT_PORT; enabled.checked = !!status.enabled;
     scope.replaceChildren(...scopeOptions(status.scope || '', '(담당 범위 선택)', '전체 동 (본청)'));
+    nameEdited = !!status.label; hostEdited = false;
+    fillSuggestedHost();
     touched = false;
   };
-  const invalid = (el, text) => { el.setAttribute('aria-invalid', 'true'); el.focus(); return new Error(text); };
+  const invalid = (el, text) => {
+    if (details.contains(el)) details.open = true;
+    el.setAttribute('aria-invalid', 'true'); el.focus(); return new Error(text);
+  };
   const readForm = () => {
-    [label, scope, host, port].forEach((el) => el.removeAttribute('aria-invalid'));
+    [label, scope, network, host, port].forEach((el) => el.removeAttribute('aria-invalid'));
     const next = { enabled: enabled.checked, label: label.value.trim(), scope: scope.value, host: host.value.trim(), port: parsePort(port.value) };
     if (!next.enabled) return next;  // 중지는 사용 여부만 보낸 것과 같다(서버가 나머지 값을 바꾸지 않음)
-    if (!next.label) throw invalid(label, '이 PC의 표시 이름을 입력하세요.');
     if (!next.scope) throw invalid(scope, '담당 범위를 직접 고르세요.');
+    if (!next.label) throw invalid(label, '이 PC의 표시 이름을 입력하세요.');
+    if (!next.host && !networkRow.hidden) throw invalid(network, '사용할 기관망을 선택하세요.');
+    if (!next.host && lookup === 'loading') throw new Error('기관망 주소를 확인하고 있습니다. 확인 후 저장하세요.');
     if (!isPrivateIPv4(next.host)) throw invalid(host, '기관망 사설 IPv4 숫자 주소를 입력하세요 (10.x.x.x, 172.16~31.x.x, 192.168.x.x).');
     if (next.port == null) throw invalid(port, '포트는 1~65535 사이의 숫자로 입력하세요.');
     return next;
@@ -140,12 +197,9 @@ function peerSyncCard() {
   }, msg);
   saveBtn.addEventListener('click', save);
   const form = h('div', { class: 'ftable', oninput: () => { touched = true; }, onchange: () => { touched = true; } },
-    h('div', { class: 'ft-row' }, h('label', { class: 'ft-l', for: label.id }, '이 PC의 표시 이름'), h('div', { class: 'ft-v' }, label)),
     h('div', { class: 'ft-row' }, h('label', { class: 'ft-l', for: scope.id }, '담당 범위'), h('div', { class: 'ft-v' }, scope,
       h('span', { class: 'muted small', id: 'peer-scope-hint' }, '이 PC가 받을 접수의 행정동입니다. 상대 PC에서도 이 동의 공유를 승인해야 받을 수 있습니다. 본청은 [전체 동 (본청)]을 직접 고릅니다.'))),
-    h('div', { class: 'ft-row' }, h('label', { class: 'ft-l', for: host.id }, '기관망 주소 (IPv4)'), h('div', { class: 'ft-v' }, host,
-      h('span', { class: 'muted small', id: 'peer-host-hint' }, '이 PC의 기관망 사설 IPv4 숫자 주소. 인터넷 주소와 컴퓨터 이름은 쓸 수 없습니다.'))),
-    h('div', { class: 'ft-row' }, h('label', { class: 'ft-l', for: port.id }, '포트'), h('div', { class: 'ft-v' }, port, h('span', { class: 'muted small' }, `기본 ${DEFAULT_PORT}`))),
+    networkRow, connectionPreview, details,
     h('div', { class: 'ft-row' }, h('span', { class: 'ft-l' }, '사용'), h('div', { class: 'ft-v' }, h('label', { for: enabled.id }, enabled, ' PC 간 동기화 사용'),
       h('span', { class: 'muted small' }, '끄고 저장하면 동기화를 멈추고 받아 둔 다른 PC 접수 사본을 지웁니다.'))));
 
@@ -295,6 +349,19 @@ function peerSyncCard() {
     if (!alive()) return;
     status = next; draw(); introMsg.textContent = message;
   }, introMsg);
+  const toggleAutoIntro = guard(async () => {
+    const enabled = !status.autoIntro;
+    const result = await confirmChange({ title: '지점 자동 소개', ok: enabled ? '자동 소개 켜기' : '자동 소개 끄기', owner,
+      body: [h('p', {}, enabled
+        ? '이 PC와 직접 동기화한 지점들은 다음 동기화 때 서로의 공개 연결카드를 받습니다. 새로 연결되는 지점에도 적용합니다.'
+        : '다음 동기화 때 아직 승인하지 않은 자동 소개가 사라집니다. 직접 등록한 소개와 양쪽이 승인한 연결은 계속 사용할 수 있습니다.'),
+      enabled && h('p', {}, '카드에는 지점 이름, 기관망 주소와 공개 인증서가 들어갑니다. 접수를 주고받으려면 양쪽에서 공유할 동을 각각 승인해야 합니다.')],
+      onOk: () => call('auto-introduce', { enabled }) });
+    if (!result || !alive()) return;
+    const next = await taken(result);
+    if (!alive()) return;
+    status = next; draw(); introMsg.textContent = enabled ? '자동 소개를 켰습니다.' : '자동 소개를 껐습니다.';
+  }, introMsg);
   function drawIntroductions() {
     introBox.hidden = !status.enabled;
     if (introBox.hidden) { if (reviewing) finishReview(); return; }
@@ -312,9 +379,14 @@ function peerSyncCard() {
     };
     const send = btn('두 지점 소개', (event) => changeIntro('introduce', { first: first.value, second: second.value },
       '소개를 등록했습니다. 두 지점은 이 PC와 동기화할 때 상대의 연결카드를 받습니다.')(event), 'small');
+    const exclude = btn('두 지점 자동 소개 제외', (event) => changeIntro('introduce',
+      { first: first.value, second: second.value, withdraw: true }, '선택한 두 지점을 자동 소개에서 제외했습니다.')(event), 'small');
     const selectPair = () => {
-      send.disabled = !first.value || !second.value || status.pairs.some((pair) =>
-        [pair.first, pair.second].includes(first.value) && [pair.first, pair.second].includes(second.value));
+      const matches = (pair) => (pair.first === first.value && pair.second === second.value) ||
+        (pair.second === first.value && pair.first === second.value);
+      const unselected = !first.value || !second.value;
+      send.disabled = unselected || status.pairs.some(matches);
+      exclude.disabled = unselected || status.excludedPairs.some(matches);
     };
     const prev = [...introBox.querySelectorAll('select')].map((el) => el.value);
     setOptions(first, ready, prev[0]);
@@ -334,11 +406,18 @@ function peerSyncCard() {
         'small', { 'aria-label': intro.card.label + ' 소개 거절' })));
     fill(introBox, h('h2', {}, '지점 연결 소개'), h('p', { class: 'small muted' },
       '두 지점에 서로의 공개 연결카드를 보냅니다. 양쪽에서 공유할 행정동을 승인하면 직접 동기화합니다.'),
+      h('div', { class: 'row' }, chip(status.autoIntro ? '자동 소개 사용 중' : '자동 소개 꺼짐', status.autoIntro ? 'ok' : 'neutral'),
+        btn(status.autoIntro ? '자동 소개 끄기' : '자동 소개 켜기', toggleAutoIntro, 'small')),
+      status.autoIntro && ready.length > status.autoLimit ? h('p', { class: 'notice' },
+        `직접 연결된 지점이 ${status.autoLimit}곳을 넘어 자동 소개를 일시 중지했습니다. 두 지점을 골라 개별 소개하세요.`) : null,
       incoming.length ? [h('h3', {}, '받은 소개'), h('ul', {}, ...incoming)] : null,
-      ready.length >= 2 ? h('div', { class: 'row' }, h('label', {}, '첫 번째 지점 ', first), h('label', {}, '두 번째 지점 ', second), send)
+      ready.length >= 2 ? h('div', { class: 'row' }, h('label', {}, '첫 번째 지점 ', first), h('label', {}, '두 번째 지점 ', second), send,
+        status.autoIntro ? exclude : null)
         : h('p', { class: 'muted small' }, '직접 동기화된 상대가 두 곳이면 서로 소개할 수 있습니다.'),
       older.length ? h('p', { class: 'muted small' }, '지점 소개를 사용하려면 업데이트 후 동기화하세요 · ' + older.map((p) => p.label).join(', ')) : null,
-      sent.length ? [h('h3', {}, '보낸 소개'), h('ul', {}, ...sent)] : null, introMsg);
+      sent.length ? [h('h3', {}, '직접 보낸 소개'), h('ul', {}, ...sent)] : null,
+      status.autoIntro && status.excludedPairs.length ? h('p', { class: 'small muted' }, '자동 소개에서 제외한 지점 쌍 · ' +
+        status.excludedPairs.map((p) => peerName(p.first) + ' ↔ ' + peerName(p.second)).join(', ')) : null, introMsg);
   }
   function draw() {
     if (!status) return;
@@ -361,8 +440,9 @@ function peerSyncCard() {
       if (my !== loadSeq || !alive()) return false;
       const first = !status;
       status = next;
-      if (first || !touched) fillForm();
+      if (!touched) fillForm();
       draw();
+      if (first && !next.host) void findAddresses();
       return true;
     } catch (e) {
       if (my !== loadSeq || !alive()) return false;

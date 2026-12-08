@@ -577,6 +577,12 @@ def _m20_peer_introductions(con):
     peer_introductions.setup_schema(con)
 
 
+def _m21_peer_auto_introductions(con):
+    for table, column in (("peer_local", "auto_introductions"), ("peer_intro_pair", "blocked")):
+        if column not in _cols(con, table):
+            con.execute(f"ALTER TABLE {table} ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0 CHECK({column} IN (0,1))")
+
+
 MIGRATIONS = [(1, "v0.12 이하 구조", _m1_legacy), (2, "v0.13 요약 열·색인·재전송 방지", _m2_v13), (3, "감면액 끝수 단위 접수별 저장", _m3_round_unit),
               (4, "휴대폰 기록 세대(복원 구분)", _m4_device_gen), (5, "주소 위치 자료 행안부 식별 번호(도로명코드·법정동코드·지하여부)", _m5_addr_codes),
               (6, "카카오 이동시간 보관 중단(travel_cache 삭제)", _m6_drop_travel_cache),
@@ -590,7 +596,8 @@ MIGRATIONS = [(1, "v0.12 이하 구조", _m1_legacy), (2, "v0.13 요약 열·색
               (17, "일일 마감 회차별 팀장 확인 여부", _m17_close_approval),
               (18, "새 수거폰 승인을 위한 관리자 2단계 인증", _m18_admin_device_factor),
               (19, "연결 PC와 동별 접수 조회 사본", _m19_peer_records),
-              (20, "직접 연결할 지점 소개", _m20_peer_introductions)]
+              (20, "직접 연결할 지점 소개", _m20_peer_introductions),
+              (21, "지점별 자동 소개 선택과 제외", _m21_peer_auto_introductions)]
 LATEST = MIGRATIONS[-1][0]
 
 

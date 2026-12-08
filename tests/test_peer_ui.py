@@ -11,6 +11,7 @@ import os
 import re
 import tempfile
 import threading
+import time
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -49,7 +50,10 @@ class FakeApi:
         self.lock = threading.Lock()
         self.role, self.username = 'ADMIN', 'peer_admin'
         self.calls, self.holds, self.fails = [], {}, {}
-        self.status = {'enabled': False, 'label': '', 'scope': '', 'host': '', 'port': 8876, 'card': None, 'peers': [], 'listener_error': ''}
+        self.addresses = []
+        self.status = {'enabled': False, 'label': '', 'scope': '', 'host': '', 'port': 8876, 'card': None, 'peers': [],
+                       'listener_error': '', 'auto_introductions': False, 'auto_introduction_limit': 65,
+                       'introduction_exclusions': [], 'introduction_pairs': []}
         self.records = [record(1, '가상1동'), record(2, '가상2동', source='가상2동 PC', peer='c3' * 32, status='DONE', fee_final=None, paid_total=5000, origin_conflict=True)]
         self.sync_state = ('OK', '')
         self.retirement = {'eligible': False, 'keep_peer': 'c3' * 32, 'retired': False, 'reason': '이 PC의 접수가 아직 취소되지 않았습니다.'}
@@ -121,6 +125,8 @@ class FakeApi:
                          'next_offset': offset + 200 if len(rows) > offset + 200 else None}
         if self.role != 'ADMIN':
             return 403, {'error': '권한이 없습니다.'}
+        if endpoint == 'peer/local-addresses':
+            return 200, {'addresses': self.addresses.copy()}
         if endpoint == 'peer/retire':
             self.retirement = {**self.retirement, 'eligible': False, 'retired': True, 'reason': body.get('reason')}
             return 200, {'retired': True}
@@ -137,9 +143,12 @@ class FakeApi:
                     return 400, {'error': '연결 카드의 인증서와 기관망 IPv4 주소·포트를 확인하세요.'}
                 st.update(enabled=True, **{k: body[k] for k in ('label', 'scope', 'host', 'port')})
                 st['card'] = {'node_id': NODE_SELF, 'cert_pem': CERT, 'host': body['host'], 'port': body['port'], 'label': body['label'], 'issuer': 'SELFSELFSELFSELFSELFSELF22'}
+        elif endpoint == 'peer/auto-introduce':
+            st['auto_introductions'] = body['enabled']
         elif endpoint == 'peer/introduce':
             pair = {k: body[k] for k in ('first', 'second')}
             st['introduction_pairs'] = [] if body.get('withdraw') else [pair]
+            st['introduction_exclusions'] = [pair] if body.get('withdraw') and st['auto_introductions'] else []
         elif endpoint == 'peer/intro-dismiss':
             st['introductions'] = [i for i in st['introductions'] if (i['via'], i['card']['node_id']) != (body['via'], body['node_id'])]
         elif endpoint == 'peer/approve':
@@ -641,6 +650,86 @@ def role_checks(browser, url, fake):
             context.close()
 
 
+def local_setup(browser):
+    fake = FakeApi()
+    wired = {'host': '10.20.30.40', 'interface': '가상 유선'}
+    wifi = {'host': '192.168.1.44', 'interface': '가상 무선'}
+    fake.addresses = [wired]
+    with fixture_server(fake) as url:
+        context, page, errors = open_page(browser, url, fake, 'ADMIN', '#/settings/peer')
+        try:
+            scope = page.get_by_label('담당 범위', exact=True)
+            host = page.get_by_label('기관망 주소 (IPv4)', exact=True)
+            name = page.get_by_label('이 PC의 표시 이름', exact=True)
+            port = page.get_by_label('포트', exact=True)
+            options = page.get_by_label('사용할 기관망', exact=True)
+            details = page.locator('details').filter(has=page.get_by_text('연결 정보 변경', exact=True))
+            expect(host).to_have_value(wired['host'])
+            expect(scope).to_have_value('')
+            expect(name).to_have_value('')
+            expect(options).to_be_hidden()
+            scope.select_option('*')
+            expect(name).to_have_value('본청 PC')
+            scope.select_option('가상1동')
+            expect(name).to_have_value('가상1동 PC')
+            expect(port).to_have_value('8876')
+            assert not fake.posts('peer/config')
+            page.get_by_label('PC 간 동기화 사용', exact=True).check()
+            page.get_by_role('button', name='저장', exact=True).click()
+            dialog = page.get_by_role('dialog', name='PC 간 동기화 설정 변경')
+            dialog.get_by_role('button', name='변경 저장', exact=True).click()
+            expect(page.get_by_text('사용 중', exact=True)).to_be_visible()
+            assert fake.posts('peer/config')[-1]['body'] == {'enabled': True, 'host': wired['host'],
+                        'port': 8876, 'scope': '가상1동', 'label': '가상1동 PC'}
+            ok(True, '한 기관망이면 담당 동만 고른 뒤 사용으로 저장 · 본청/동 표시 이름 자동')
+
+            fake.status.update(enabled=False, host='10.6.3.8', port=18450, label='원래 접수 창구', scope='가상2동')
+            fake.addresses = [wifi]
+            page.reload()
+            expect(name).to_have_value('원래 접수 창구')
+            expect(host).to_have_value('10.6.3.8')
+            expect(port).to_have_value('18450')
+            scope.select_option('가상1동')
+            expect(name).to_have_value('원래 접수 창구')
+            ok(True, '이미 저장한 이름·포트·주소 보존')
+
+            fake.status.update(host='', port=8876, label='', scope='', card=None)
+            fake.addresses = [wired, wifi]
+            page.reload()
+            expect(options).to_be_visible()
+            expect(options).to_have_value('')
+            expect(host).to_have_value('')
+            scope.select_option('가상2동')
+            options.select_option(wifi['host'])
+            expect(host).to_have_value(wifi['host'])
+            expect(name).to_have_value('가상2동 PC')
+            ok(True, '두 기관망은 자동 선택하지 않고 직접 고른 주소 적용')
+
+            fake.addresses = [wired]
+            fake.hold('peer/local-addresses')
+            before = len(fake.gets('peer/local-addresses'))
+            page.reload()
+            expect(scope.locator('option', has_text='가상1동')).to_have_count(1)
+            deadline = time.monotonic() + 4
+            while len(fake.gets('peer/local-addresses')) == before and time.monotonic() < deadline:
+                page.wait_for_timeout(30)
+            assert len(fake.gets('peer/local-addresses')) > before
+            details.locator('summary').click()
+            name.fill('직접 지은 이름')
+            host.fill('10.88.1.20')
+            scope.select_option('가상1동')
+            with page.expect_response(lambda resp: '/api/peer/local-addresses' in resp.url):
+                fake.release('peer/local-addresses')
+            page.get_by_role('button', name='상태 새로 고침').click()
+            expect(page.get_by_text('상태를 새로 읽었습니다', exact=True)).to_be_visible()
+            expect(name).to_have_value('직접 지은 이름')
+            expect(host).to_have_value('10.88.1.20')
+            ok(True, '늦은 자동 조회와 상태 갱신이 직접 입력을 보존')
+            assert not errors, errors
+        finally:
+            context.close()
+
+
 def introduction_settings(browser):
     fake = FakeApi()
     second = 'c3' * 32
@@ -659,6 +748,36 @@ def introduction_settings(browser):
             send = page.get_by_role('button', name='두 지점 소개', exact=True)
             expect(first).to_be_visible()
             expect(send).to_be_disabled()
+            turn_on = page.get_by_role('button', name='자동 소개 켜기', exact=True)
+            turn_on.click()
+            auto_dialog = page.get_by_role('dialog', name='지점 자동 소개')
+            expect(auto_dialog).to_contain_text('공개 연결카드')
+            auto_dialog.get_by_role('button', name='취소', exact=True).click()
+            assert not fake.posts('peer/auto-introduce')
+            turn_on.click()
+            auto_dialog.get_by_role('button', name='자동 소개 켜기', exact=True).click()
+            off = page.get_by_role('button', name='자동 소개 끄기', exact=True)
+            expect(off).to_be_visible()
+            assert fake.posts('peer/auto-introduce')[-1]['body'] == {'enabled': True}
+            first.select_option(NODE_A)
+            other.select_option(second)
+            exclude = page.get_by_role('button', name='두 지점 자동 소개 제외', exact=True)
+            exclude.click()
+            expect(exclude).to_be_disabled()
+            expect(page.get_by_text('자동 소개에서 제외한 지점 쌍', exact=False)).to_contain_text('가상 동쪽')
+            assert not fake.posts('peer/approve')
+            send.click()
+            undo_manual = page.get_by_role('button', name='가상 동쪽 · 가상 서쪽 소개 철회')
+            expect(undo_manual).to_be_visible()
+            off.click()
+            auto_dialog.get_by_role('button', name='자동 소개 끄기', exact=True).click()
+            expect(turn_on).to_be_visible()
+            expect(undo_manual).to_be_visible()
+            undo_manual.click()
+            expect(undo_manual).to_have_count(0)
+            other.select_option('')
+            ok(True, '자동 소개는 관리자가 확인한 뒤 켜고 끌 수 있음')
+            ok(True, '두 지점만 자동 소개에서 제외하거나 다시 소개하며, 직접 등록한 소개는 자동 소개를 꺼도 유지')
             expect(page.get_by_text('지점 소개를 사용하려면 업데이트 후 동기화하세요 · 가상 구버전')).to_be_visible()
             expect(first.locator('option', has_text='가상 구버전')).to_have_count(0)
             first.select_option(NODE_A)
@@ -713,6 +832,7 @@ def main():
     with fixture_server(fake) as url, sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=os.environ.get('CHROME') or pw.chromium.executable_path, headless=True)
         try:
+            local_setup(browser)
             admin_settings(browser, url, fake, shots)
             introduction_settings(browser)
             # 조회 화면용 상태: 동기화 사용 중

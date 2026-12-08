@@ -2711,9 +2711,9 @@ def v13_refactor():
         ("POST", ("road-rules/preview", "road-rules/apply", "road-rules/rollback"), ("ADMIN",)),
         ("POST", ("guest-lists", "guest-work-lists", "guest-work-preview", "guest-work-apply"), ("ADMIN", "INTAKE")),  # 미등록폰 조회용 배차 발급
         ("POST", ("import/field-intakes",), ("ADMIN", "INTAKE")),
-        ("GET", ("peer/status",), ("ADMIN",)),
+        ("GET", ("peer/status", "peer/local-addresses"), ("ADMIN",)),
         ("POST", ("peer/config", "peer/approve", "peer/remove", "peer/sync", "peer/retire",
-                  "peer/introduce", "peer/intro-dismiss"), ("ADMIN",)),
+                  "peer/introduce", "peer/auto-introduce", "peer/intro-dismiss"), ("ADMIN",)),
         ("GET", ("peer/records", "peer/record", "peer/actions"), ("ADMIN", "INTAKE", "LEAD", "DONG")),
         ("POST", ("peer/action",), ("ADMIN", "INTAKE", "DONG")),
         ("POST", ("peer/decision",), ("ADMIN", "INTAKE", "LEAD", "DONG")),

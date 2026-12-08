@@ -1,6 +1,7 @@
 """승인된 두 업무 지점에만 공개 연결카드를 소개한다. 소개와 접수 열람 승인은 별도로 저장한다."""
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 
@@ -30,10 +31,24 @@ def setup_schema(con):
 
 
 def settings(con):
-    pairs = rows(con, "SELECT first,second FROM peer_intro_pair ORDER BY first,second")
+    pairs = rows(con, "SELECT first,second FROM peer_intro_pair WHERE blocked=0 ORDER BY first,second")
+    exclusions = rows(con, "SELECT first,second FROM peer_intro_pair WHERE blocked=1 ORDER BY first,second")
     pending = rows(con, """SELECT i.via,i.card FROM peer_intro_inbox i JOIN peer_intro_ready p ON p.node_id=i.via
                            WHERE i.dismissed=0 ORDER BY p.label,i.node_id""")
-    return {"introduction_pairs": pairs, "introductions": [{"via": i["via"], "card": json.loads(i["card"])} for i in pending]}
+    return {"introduction_pairs": pairs, "introduction_exclusions": exclusions,
+            "introductions": [{"via": i["via"], "card": json.loads(i["card"])} for i in pending]}
+
+
+def set_automatic(con, data):
+    if not isinstance(data, dict) or data.keys() != {"enabled"} or type(data["enabled"]) is not bool:
+        raise UserError("자동 소개를 켤지 선택하세요.")
+    enabled = int(data["enabled"])
+    with tx(con):
+        if not one(con, "SELECT 1 FROM peer_local WHERE enabled=1"):
+            raise UserError("먼저 이 PC의 동기화를 시작하세요.")
+        if con.execute("UPDATE peer_local SET auto_introductions=? WHERE enabled=1 AND auto_introductions<>?",
+                       (enabled, enabled)).rowcount:
+            audit(con, "peer", "local", "AUTO_INTRO_ON" if enabled else "AUTO_INTRO_OFF")
 
 
 def _node(value):
@@ -49,29 +64,61 @@ def introduce(con, data):
     if first == second:
         raise UserError("서로 다른 지점 두 곳을 선택하세요.")
     with tx(con):
-        if not one(con, "SELECT 1 FROM peer_local WHERE enabled=1"):
+        local = one(con, "SELECT auto_introductions FROM peer_local WHERE enabled=1")
+        if not local:
             raise UserError("먼저 이 PC의 동기화를 시작하세요.")
+        pair = one(con, "SELECT blocked FROM peer_intro_pair WHERE first=? AND second=?", (first, second))
+        ready = con.execute("SELECT COUNT(*) FROM peer_intro_ready WHERE node_id IN (?,?)", (first, second)).fetchone()[0] == 2
         if data.get("withdraw"):
-            changed = con.execute("DELETE FROM peer_intro_pair WHERE first=? AND second=?", (first, second)).rowcount
+            if local["auto_introductions"] and (pair or ready):
+                changed = con.execute("""INSERT INTO peer_intro_pair(first,second,blocked) VALUES(?,?,1)
+                    ON CONFLICT(first,second) DO UPDATE SET blocked=1 WHERE blocked=0""", (first, second)).rowcount
+            else:
+                changed = con.execute("DELETE FROM peer_intro_pair WHERE first=? AND second=? AND blocked=0", (first, second)).rowcount
         else:
-            if len(rows(con, "SELECT node_id FROM peer_intro_ready WHERE node_id IN (?,?)", (first, second))) != 2:
+            if not ready:
                 raise UserError("직접 동기화가 확인된 지점 두 곳을 선택하세요.")
-            if one(con, "SELECT 1 FROM peer_intro_pair WHERE first=? AND second=?", (first, second)):
+            if pair and not pair["blocked"]:
                 return
             for node in (first, second):
-                count = con.execute("SELECT COUNT(*) FROM peer_intro_pair WHERE first=? OR second=?", (node, node)).fetchone()[0]
+                count = con.execute("SELECT COUNT(*) FROM peer_intro_pair WHERE blocked=0 AND (first=? OR second=?)",
+                                    (node, node)).fetchone()[0]
                 if count >= MAX_CARDS:
                     raise UserError("기존 소개를 철회한 뒤 새 지점을 소개하세요.")
-            changed = con.execute("INSERT INTO peer_intro_pair(first,second) VALUES(?,?)", (first, second)).rowcount
+            changed = con.execute("""INSERT INTO peer_intro_pair(first,second) VALUES(?,?)
+                ON CONFLICT(first,second) DO UPDATE SET blocked=0,offer=excluded.offer WHERE blocked=1""", (first, second)).rowcount
         if changed:
             audit(con, "peer", first, "WITHDRAW_INTRO" if data.get("withdraw") else "INTRODUCE", {"other": second})
 
 
 def outbound(con, recipient):
+    local = one(con, "SELECT node_id,auto_introductions FROM peer_local WHERE enabled=1")
+    if not local or not one(con, "SELECT 1 FROM peer_intro_ready WHERE node_id=?", (recipient,)):
+        return []
+    if local["auto_introductions"]:
+        candidates = rows(con, "SELECT * FROM peer_intro_ready WHERE node_id<>? ORDER BY node_id LIMIT ?",
+                          (recipient, MAX_CARDS + 1))
+        if len(candidates) <= MAX_CARDS:
+            choices = {row["other"]: row for row in rows(con, """SELECT CASE WHEN first=? THEN second ELSE first END AS other,
+                offer,blocked FROM peer_intro_pair WHERE first=? OR second=?""", (recipient, recipient, recipient))}
+            cards = []
+            for card in candidates:
+                choice = choices.get(card["node_id"])
+                if choice and choice["blocked"]:
+                    continue
+                if choice:
+                    offer = choice["offer"]
+                else:
+                    # 거절한 같은 제안은 재시작·재연결 후에도 알아볼 수 있게 한다.
+                    first, second = sorted((recipient, card["node_id"]))
+                    pair_id = f"auto-intro-v1|{local['node_id']}|{first}|{second}"
+                    offer = hashlib.sha256(pair_id.encode("ascii")).hexdigest()[:32]
+                cards.append({**card, "offer": offer})
+            return cards
+    # 모든 상대에게 전체 후보를 실을 수 없을 때는 명시적으로 등록한 소개를 계속 보낸다.
     return rows(con, """SELECT p.*,i.offer FROM peer_intro_pair i
         JOIN peer_intro_ready p ON p.node_id=CASE WHEN i.first=? THEN i.second ELSE i.first END
-        WHERE (i.first=? OR i.second=?) AND EXISTS(SELECT 1 FROM peer_intro_ready WHERE node_id=?)
-        ORDER BY p.node_id""", (recipient, recipient, recipient, recipient))
+        WHERE i.blocked=0 AND (i.first=? OR i.second=?) ORDER BY p.node_id""", (recipient, recipient, recipient))
 
 
 def receive(con, via, cards, local):
@@ -99,8 +146,10 @@ def receive(con, via, cards, local):
         except (ValueError, TypeError):
             continue
         accepted[pub["node_id"]] = (offer, json.dumps({**pub, "label": label.strip(), "issuer": issuer}, ensure_ascii=False))
-    con.execute("DELETE FROM peer_intro_inbox WHERE via=? AND node_id NOT IN (SELECT value FROM json_each(?))",
-                (via, json.dumps(list(accepted))))
+    current = (via, json.dumps(list(accepted)))
+    con.execute("DELETE FROM peer_intro_inbox WHERE via=? AND dismissed=0 AND node_id NOT IN (SELECT value FROM json_each(?))", current)
+    con.execute("""UPDATE peer_intro_inbox SET card='' WHERE via=? AND dismissed=1 AND card<>''
+        AND node_id NOT IN (SELECT value FROM json_each(?))""", current)
     # 같은 제안의 거절을 재시도로 되돌리지 않는다. 철회 후 새로 등록한 소개는 오프라인이던 지점도 다시 검토한다.
     con.executemany("""INSERT INTO peer_intro_inbox(via,node_id,offer,card,dismissed) VALUES(?,?,?,?,?)
         ON CONFLICT(via,node_id) DO UPDATE SET offer=excluded.offer,card=excluded.card,

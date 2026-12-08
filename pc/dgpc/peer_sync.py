@@ -80,6 +80,9 @@ def status(con):
         "card": None,
         "peers": [],
         "introduction_pairs": [],
+        "introduction_exclusions": [],
+        "auto_introductions": False,
+        "auto_introduction_limit": peer_introductions.MAX_CARDS + 1,
         "introductions": [],
         "listener_error": "",
     }
@@ -88,6 +91,7 @@ def status(con):
     out.update({k: local[k] for k in ("label", "scope", "host", "port")})
     out["enabled"] = bool(local["enabled"])
     if out["enabled"]:
+        out["auto_introductions"] = bool(local["auto_introductions"])
         out["card"] = {k: local[k] for k in ("node_id", "cert_pem", "host", "port", "label")}
         out["card"]["issuer"] = _issuer(con)
     out["peers"] = rows(
@@ -144,7 +148,7 @@ def configure(con, data):
                 con.execute("DELETE FROM peer_intro_capability")
                 for p in rows(con, "SELECT node_id FROM peer_partner"):
                     _clear(con, p["node_id"])
-                con.execute("UPDATE peer_local SET enabled=0 WHERE id=1")
+                con.execute("UPDATE peer_local SET enabled=0,auto_introductions=0 WHERE id=1")
                 con.execute(
                     "UPDATE peer_partner SET grant_epoch=lower(hex(randomblob(16))),received_epoch='',sent_ack=0,sent_scope=NULL,last_ok=NULL,state='WAITING',message=''"
                 )
