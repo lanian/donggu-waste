@@ -34,6 +34,32 @@ class PeerAPITest(SessionHTTPTestCase):
         self.assertFalse(self.get("peer/status", self.admin_cookie)[1]["enabled"])
         self.assertEqual(self.post("peer/auto-introduce", {"enabled": True}, self.admin_cookie)[0], 400)
 
+    def test_number_pair_requires_local_admin_and_rechecks_confirmation_after_logout(self):
+        from dgpc import server
+        from test_peer_offices import port
+        runtime = peer_sync.Runtime(self.con, server.LOCK)
+        with patch.object(server, "PEER_RUNTIME", runtime):
+            with patch.object(server, "same_machine", return_value=False):
+                self.assertEqual(self.get("peer/pair", self.admin_cookie)[0], 403)
+                self.assertEqual(self.post("peer/pair", {"action": "listen"}, self.admin_cookie)[0], 403)
+            self.assertEqual(self.post("peer/pair", {"action": "listen"}, self.admin_cookie)[0], 400)
+            local = peer_sync.configure(self.con, {"enabled": True, "label": "가상 PC", "host": "127.0.0.1", "port": port(), "scope": "*"})
+            card = local["card"]
+            code, result, _ = self.post("peer/pair", {"action": "listen"}, self.admin_cookie)
+            self.assertEqual(code, 200)
+            job = runtime.pairing.take((card["host"], card["port"], card["node_id"]))
+            public = peer_transport.create_identity()
+            remote = {k: public[k] for k in ("cert_pem", "node_id")}
+            remote.update(host="127.0.0.1", port=port(), label="가상 상대", issuer=peer_numbers.issuer_for_node(remote["node_id"]))
+            job.present(remote, "000286")
+            self.assertEqual(self.post("peer/pair", {"action": "confirm", "id": result["id"], "code": "000286",
+                                                    "matched": True, "scope": "*"}, self.admin_cookie)[1]["state"], "confirmed")
+            self.assertEqual(self.post("logout", {}, self.admin_cookie)[0], 200)
+            with self.assertRaises(ConnectionAbortedError):
+                job.finish()
+            self.assertEqual(peer_sync.status(self.con)["peers"], [])
+            runtime.close()
+
     def test_staff_sees_only_assigned_dong_remote_receipts(self):
         a = area.save_dong(self.con, {"name": "가상A동"})
         b = area.save_dong(self.con, {"name": "가상B동"})
@@ -44,7 +70,8 @@ class PeerAPITest(SessionHTTPTestCase):
         staff = self.login("scope_office", "Synthetic-Scope-66")
         field = self.login("team_peer", "Synthetic-Field-66")
         self.assertEqual(self.get("peer/status", staff)[0], 403)
-        for endpoint in ("peer/introduce", "peer/intro-dismiss", "peer/auto-introduce"):
+        self.assertEqual(self.get("peer/pair", staff)[0], 403)
+        for endpoint in ("peer/introduce", "peer/intro-dismiss", "peer/auto-introduce", "peer/pair"):
             self.assertEqual(self.post(endpoint, {}, staff)[0], 403)
         self.assertEqual(self.get("peer/records", field)[0], 403)
         self.assertEqual(self.post("peer/config", {"enabled": False}, self.worker_cookie)[0], 403)

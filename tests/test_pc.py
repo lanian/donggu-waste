@@ -2711,9 +2711,9 @@ def v13_refactor():
         ("POST", ("road-rules/preview", "road-rules/apply", "road-rules/rollback"), ("ADMIN",)),
         ("POST", ("guest-lists", "guest-work-lists", "guest-work-preview", "guest-work-apply"), ("ADMIN", "INTAKE")),  # 미등록폰 조회용 배차 발급
         ("POST", ("import/field-intakes",), ("ADMIN", "INTAKE")),
-        ("GET", ("peer/status", "peer/local-addresses"), ("ADMIN",)),
+        ("GET", ("peer/status", "peer/local-addresses", "peer/pair"), ("ADMIN",)),
         ("POST", ("peer/config", "peer/approve", "peer/remove", "peer/sync", "peer/retire",
-                  "peer/introduce", "peer/auto-introduce", "peer/intro-dismiss"), ("ADMIN",)),
+                  "peer/introduce", "peer/auto-introduce", "peer/intro-dismiss", "peer/pair"), ("ADMIN",)),
         ("GET", ("peer/records", "peer/record", "peer/actions"), ("ADMIN", "INTAKE", "LEAD", "DONG")),
         ("POST", ("peer/action",), ("ADMIN", "INTAKE", "DONG")),
         ("POST", ("peer/decision",), ("ADMIN", "INTAKE", "LEAD", "DONG")),
@@ -2736,7 +2736,7 @@ def v13_refactor():
     scoped_reads = {"bootstrap", "me", "dong-work", "dong-work/requests", "dong-work/requests/{id}", "dong-work/duplicates",
                     "dong-work/performance", "dong-work/requests/{id}/nearby", "requests/{id}/nearby",
                     "dong-work/dong-detect", "dong-work/geocode", "dong-work/assignments", "dong-work/summary.csv", "dong-work/followups", "dong-work/followups/{id}",
-                    "peer/records", "peer/record", "peer/actions"}
+                    "peer/records", "peer/record", "peer/actions", "peer/pair"}  # 현재 로그인에 속한 번호 연결 상태도 같은 잠금에서 읽는다.
     ok(all(r.lock == ("write" if r.pattern in scoped_reads else "read") for r in SV.ROUTES if r.method == "GET") and
        {r.pattern for r in SV.ROUTES if r.lock == "none"} == {"import/result", "import/photos", "import/solo", "import/field-intakes", "requests/import", "recon", "addr-import",
                                                              "external/test", "route", "route-path", "backup", "backup/auto", "backup/retention", "privacy/purge",

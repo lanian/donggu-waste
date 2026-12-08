@@ -51,6 +51,7 @@ class FakeApi:
         self.role, self.username = 'ADMIN', 'peer_admin'
         self.calls, self.holds, self.fails = [], {}, {}
         self.addresses = []
+        self.pair = {'state': 'idle'}
         self.status = {'enabled': False, 'label': '', 'scope': '', 'host': '', 'port': 8876, 'card': None, 'peers': [],
                        'listener_error': '', 'auto_introductions': False, 'auto_introduction_limit': 65,
                        'introduction_exclusions': [], 'introduction_pairs': []}
@@ -127,6 +128,20 @@ class FakeApi:
             return 403, {'error': '권한이 없습니다.'}
         if endpoint == 'peer/local-addresses':
             return 200, {'addresses': self.addresses.copy()}
+        if endpoint == 'peer/pair':
+            if method == 'POST':
+                action = body.get('action')
+                if action in ('listen', 'connect'):
+                    self.pair = {'state': 'listening' if action == 'listen' else 'connecting',
+                                 'id': 'fixture-' + action, 'expires_in': 300}
+                elif action == 'cancel' and body.get('id') == self.pair.get('id'):
+                    self.pair = {'state': 'cancelled', 'id': body['id']}
+                elif (action == 'confirm' and self.pair['state'] == 'compare' and body.get('id') == self.pair['id']
+                      and body.get('code') == self.pair['code'] and body.get('matched') is True):
+                    self.pair = {**self.pair, 'state': 'confirmed'}
+                else:
+                    return 400, {'error': '현재 요청을 다시 확인하세요.'}
+            return 200, self.pair.copy()
         if endpoint == 'peer/retire':
             self.retirement = {**self.retirement, 'eligible': False, 'retired': True, 'reason': body.get('reason')}
             return 200, {'retired': True}
@@ -206,7 +221,7 @@ def fixture_server(fake):
                     fake.calls.append({'endpoint': endpoint, 'method': method, 'qs': qs, 'body': body})
                     failure = fake.fails.pop(endpoint, None)
                     status, out = failure or fake.answer(method, endpoint, qs, body)
-                    gate = fake.holds.get(endpoint)
+                    gate = fake.holds.get((method, endpoint)) or fake.holds.get(endpoint)
                 if gate:
                     gate.wait(20)
                 return self.reply(status, json.dumps(out, ensure_ascii=False).encode(), 'application/json; charset=utf-8')
@@ -665,6 +680,8 @@ def local_setup(browser):
             options = page.get_by_label('사용할 기관망', exact=True)
             details = page.locator('details').filter(has=page.get_by_text('연결 정보 변경', exact=True))
             expect(host).to_have_value(wired['host'])
+            expect(page.get_by_role('region', name='확인번호로 PC 연결')).to_have_count(0)
+            assert not fake.gets('peer/pair')
             expect(scope).to_have_value('')
             expect(name).to_have_value('')
             expect(options).to_be_hidden()
@@ -823,6 +840,144 @@ def introduction_settings(browser):
             context.close()
 
 
+def number_pairing(browser):
+    hq, branch = FakeApi(), FakeApi()
+    for fake, name, address, local_scope in ((hq, '가상 본청', '10.20.30.40', '*'),
+                                             (branch, '가상 동', '10.20.30.51', '가상1동')):
+        fake.status.update(enabled=True, label=name, scope=local_scope, host=address, port=8876,
+                           card={**PEER_CARD, 'host': address, 'label': name, 'node_id': NODE_SELF})
+    with fixture_server(hq) as hq_url, fixture_server(branch) as branch_url:
+        ctx_hq, home, home_errors = open_page(browser, hq_url, hq, 'ADMIN', '#/settings/peer')
+        ctx_branch, desk, desk_errors = open_page(browser, branch_url, branch, 'ADMIN', '#/settings/peer')
+        try:
+            def control(page):
+                return page.get_by_role('region', name='확인번호로 PC 연결', exact=True)
+
+            receiver, sender = control(home), control(desk)
+            expect(receiver).to_be_visible(timeout=2500)
+            listen = receiver.get_by_role('button', name='연결 요청 받기', exact=True)
+            target = sender.get_by_label('상대 PC 기관망 주소', exact=True)
+            send = sender.get_by_role('button', name='연결 요청 보내기', exact=True)
+            expect(receiver).to_contain_text('10.20.30.40:8876')
+            expect(listen).to_be_enabled()
+            expect(send).to_be_visible()
+            target.fill('8.8.8.8')
+            send.click()
+            expect(target).to_have_attribute('aria-invalid', 'true')
+            assert not branch.posts('peer/pair')
+            target.fill('10.20.30.40:70000')
+            send.click()
+            expect(target).to_be_focused()
+            assert not branch.posts('peer/pair')
+            listen.click()
+            expect(receiver.get_by_role('button', name='연결 요청 취소', exact=True)).to_be_visible()
+            assert hq.posts('peer/pair')[-1]['body'] == {'action': 'listen'}
+            target.fill('10.20.30.40:18876')
+            send.click()
+            expect(sender.get_by_role('button', name='연결 요청 취소', exact=True)).to_be_visible()
+            assert branch.posts('peer/pair')[-1]['body'] == {'action': 'connect', 'host': '10.20.30.40', 'port': 18876}
+
+            for fake, other in ((hq, branch), (branch, hq)):
+                fake.pair = {**fake.pair, 'state': 'compare', 'code': '013579',
+                             'peer_label': other.status['label'], 'peer_host': other.status['host']}
+            for region, fake, other in ((receiver, hq, branch), (sender, branch, hq)):
+                expect(region.get_by_text('013 579', exact=True)).to_be_visible()
+                expect(region).to_contain_text(other.status['label'])
+                expect(region.get_by_label('상대에게 공유할 행정동', exact=True)).to_have_value('')
+                expect(region.get_by_role('button', name='번호 확인 후 승인', exact=True)).to_be_disabled()
+                assert len(fake.posts('peer/pair')) == 1 and not fake.posts('peer/approve')
+            ok(True, '본청 받기와 동 보내기 · 직접 입력한 사설 주소·포트 · 양쪽 여섯 자리 표시')
+
+            sharing = receiver.get_by_label('상대에게 공유할 행정동', exact=True)
+            match = receiver.get_by_label('전화로 확인한 두 번호가 같습니다.', exact=True)
+            approve = receiver.get_by_role('button', name='번호 확인 후 승인', exact=True)
+            sharing.select_option('*')
+            match.check()
+            expect(approve).to_be_disabled()
+            receiver.get_by_label('이 PC에서 전체 동 공유를 허용합니다.', exact=True).check()
+            expect(approve).to_be_enabled()
+            match.uncheck()
+            sharing.select_option('가상1동')
+            expect(approve).to_be_disabled()
+            match.check()
+            sharing.focus()
+            with home.expect_response(lambda r: r.url.endswith('/api/peer/pair') and r.request.method == 'GET'):
+                pass
+            expect(sharing).to_be_focused()
+            expect(sharing).to_have_value('가상1동')
+            expect(match).to_be_checked()
+            approve.click()
+            expect(receiver).to_contain_text('상대 승인')
+            assert hq.posts('peer/pair')[-1]['body'] == {
+                'action': 'confirm', 'id': 'fixture-listen', 'code': '013579', 'scope': '가상1동', 'matched': True}
+            other_scope = sender.get_by_label('상대에게 공유할 행정동', exact=True)
+            other_scope.select_option('가상2동')
+            sender.get_by_label('전화로 확인한 두 번호가 같습니다.', exact=True).check()
+            sender.get_by_role('button', name='번호 확인 후 승인', exact=True).click()
+            expect(sender).to_contain_text('상대 승인')
+            assert branch.posts('peer/pair')[-1]['body']['scope'] == '가상2동'
+            assert not hq.posts('peer/approve') and not branch.posts('peer/approve')
+            hq.pair.update(finalizing=True, message='양쪽 승인을 저장하고 있습니다.')
+            expect(receiver.get_by_text('양쪽 승인을 저장하고 있습니다.', exact=True)).to_be_visible()
+            expect(receiver.get_by_role('button', name='연결 요청 취소', exact=True)).to_be_disabled(timeout=2400)
+            home.get_by_text('연결 정보 변경', exact=True).click()
+            unsaved = home.get_by_label('이 PC의 표시 이름', exact=True)
+            unsaved.fill('수정 중인 본청 이름')
+            hq.status['peers'] = [{'node_id': NODE_A, 'label': '가상 동', 'host': '10.20.30.51', 'port': 8876,
+                                   'scope': '가상1동', 'state': 'OK', 'last_ok': TODAY, 'pending_out': 0}]
+            hq.pair = {'state': 'done', 'id': 'fixture-listen'}
+            expect(home.get_by_role('button', name='가상 동 지금 동기화', exact=True)).to_be_visible()
+            expect(unsaved).to_have_value('수정 중인 본청 이름')
+            ok(True, '상태 조회 중 번호·공유 입력 유지 · 양쪽 공유 범위 독립 · 완료 후 상대 목록과 작성 중 설정 유지')
+
+            branch.pair = {'state': 'expired', 'id': 'fixture-connect'}
+            expect(sender).to_contain_text('만료')
+            expect(send).to_be_enabled()
+            target.fill('10.20.30.40')
+            send.click()
+            cancel = sender.get_by_role('button', name='연결 요청 취소', exact=True)
+            expect(cancel).to_be_visible()
+            assert branch.posts('peer/pair')[-1]['body']['port'] == 8876
+            branch.pair.update(state='compare', code='222111', peer_label='가상 본청', peer_host='10.20.30.40',
+                               existing_scope='가상1동')
+            expect(other_scope).to_have_value('가상1동')
+            expect(other_scope).to_be_disabled()
+            expect(sender.get_by_label('전화로 확인한 두 번호가 같습니다.', exact=True)).not_to_be_checked()
+            branch.hold(('GET', 'peer/pair'))
+            try:
+                with desk.expect_request(lambda r: r.url.endswith('/api/peer/pair') and r.method == 'GET'):
+                    pass
+                cancel.click()
+                expect(send).to_be_enabled()
+            finally:
+                with desk.expect_response(lambda r: r.url.endswith('/api/peer/pair') and r.request.method == 'GET'):
+                    branch.release(('GET', 'peer/pair'))
+            expect(sender.get_by_text('222 111', exact=True)).to_be_hidden()
+            expect(send).to_be_enabled()
+            assert branch.posts('peer/pair')[-1]['body'] == {'action': 'cancel', 'id': 'fixture-connect'}
+            ok(True, '번호 불일치 취소 · 만료 후 기본 포트 재시도 · 기존 공유 범위 보존')
+
+            branch.fails['peer/pair'] = (400, {'error': '가상 본청의 받기 상태를 확인하세요.'})
+            send.click()
+            expect(sender.get_by_text('가상 본청의 받기 상태를 확인하세요.', exact=False)).to_be_visible()
+            expect(target).to_have_value('10.20.30.40')
+            expect(send).to_be_enabled()
+            branch.hold('peer/pair')
+            try:
+                with desk.expect_request(lambda r: r.url.endswith('/api/peer/pair') and r.method == 'POST'):
+                    send.click()
+                desk.goto(branch_url + '/#/requests')
+                expect(desk.get_by_role('heading', level=1, name='접수', exact=True)).to_be_visible()
+            finally:
+                branch.release('peer/pair')
+            desk.wait_for_timeout(1700)
+            assert not sender.count() and not home_errors and not desk_errors, (home_errors, desk_errors)
+            ok(True, '실패 안내 후 주소 유지 · 화면 이동 후 늦은 응답 무시')
+        finally:
+            ctx_branch.close()
+            ctx_hq.close()
+
+
 def main():
     contract_checks()
     output = Path(os.environ.get('DG_TEST_DIR') or tempfile.mkdtemp(prefix='dg-peer-ui-'))
@@ -833,6 +988,7 @@ def main():
         browser = pw.chromium.launch(executable_path=os.environ.get('CHROME') or pw.chromium.executable_path, headless=True)
         try:
             local_setup(browser)
+            number_pairing(browser)
             admin_settings(browser, url, fake, shots)
             introduction_settings(browser)
             # 조회 화면용 상태: 동기화 사용 중

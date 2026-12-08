@@ -314,6 +314,7 @@ class Runtime:
     """네트워크 대기 동안 일반 업무의 DB 잠금을 놓는다. 수신 완료 직전에 권한을 다시 본다."""
 
     def __init__(self, con, lock, *, interval=30):
+        from .peer_pairing import Pairing
         self.con, self.lock, self.interval = con, lock, interval
         self._listen_guard = threading.Lock()
         self._sync_guard = threading.Lock()
@@ -323,6 +324,7 @@ class Runtime:
         self._listener = None
         self._bound = None
         self.listener_error = ""
+        self.pairing = Pairing(con, lock, self.wake)
 
     def _enabled_here(self, spec):
         local = one(self.con, "SELECT host,port,node_id FROM peer_local WHERE enabled=1")
@@ -404,6 +406,7 @@ class Runtime:
                         validate_response=lambda node, req, response: self.may_release(
                             node, req, response, spec
                         ),
+                        pairing=lambda: self.pairing.take(spec),
                     )
                 except (OSError, ValueError):
                     self.listener_error = (
@@ -644,6 +647,8 @@ class Runtime:
     def close(self):
         self._stop.set()
         self._wake.set()
+        with self.lock:
+            self.pairing.close_locked()
         self.listen()
         if self._thread:
             self._thread.join()

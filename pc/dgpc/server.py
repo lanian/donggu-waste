@@ -2276,6 +2276,30 @@ class Handler(BaseHTTPRequestHandler):
         self._peer_admin_here()
         return self._peer_status()
 
+    @endpoint("GET", "peer/pair", ADMIN, lock="write")
+    def ep_peer_pair_status(self, qs):
+        """이 업무 PC의 현재 관리자에게 번호 연결 진행 상태를 보여준다."""
+        self._peer_admin_here()
+        return PEER_RUNTIME.pairing.status_locked(self.session()) if PEER_RUNTIME else {"state": "idle"}
+
+    @endpoint("POST", "peer/pair", ADMIN)
+    def ep_peer_pair(self, qs):
+        """기관망에서 번호로 PC 연결을 요청·수신하거나 양쪽 번호 대조 후 이 PC의 공유 범위를 승인한다."""
+        self._peer_admin_here()
+        data = self.json_body()
+        if not PEER_RUNTIME:
+            raise S.UserError("PC 동기화 서비스를 확인하세요.")
+        if isinstance(data, dict) and data.get("action") in ("listen", "connect") and PEER_RUNTIME.listener_error:
+            raise S.UserError(PEER_RUNTIME.listener_error)
+        owner, uid = self.session(), self.user["user_id"]
+        def authorized():
+            # 통신 스레드에서도 실제 저장 직전 로그인과 현재 관리자 권한을 확인한다.
+            sess = SESSIONS.get(owner)
+            now_ = time.time()
+            return bool(sess and sess["user_id"] == uid and sess["exp"] >= now_ and now_ - sess["created"] <= ABS_S
+                        and S.one(CON, "SELECT 1 FROM app_user WHERE id=? AND role='ADMIN' AND active=1 AND must_change=0", (uid,)))
+        return PEER_RUNTIME.pairing.command_locked(data, owner, authorized)
+
     @endpoint("GET", "peer/local-addresses", ADMIN)
     def ep_peer_local_addresses(self, qs):
         """이 PC의 동기화에 사용할 수 있는 기관망 인터페이스 이름과 IPv4 주소."""
@@ -2292,6 +2316,8 @@ class Handler(BaseHTTPRequestHandler):
             if denied:
                 return denied
             peer_sync.configure(CON, data)
+            if PEER_RUNTIME:
+                PEER_RUNTIME.pairing.recheck_locked()
         if PEER_RUNTIME:
             PEER_RUNTIME.listen()
             PEER_RUNTIME.wake()

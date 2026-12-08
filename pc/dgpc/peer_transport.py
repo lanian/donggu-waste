@@ -145,6 +145,11 @@ def _tls_context(keypair, pins, *, server):
     if server:
         context.num_tickets = 0
     context.load_verify_locations(cadata="\n".join(pins))
+    _load_keypair(context, keypair)
+    return context
+
+
+def _load_keypair(context, keypair):
     # 표준 SSLContext는 파일 경로만 받는다. 임시 파일에는 메모리의 일회용 암호로 잠근 키만 쓴다.
     cert_pem, key = keypair
     password = secrets.token_urlsafe(32).encode("ascii")
@@ -154,7 +159,6 @@ def _tls_context(keypair, pins, *, server):
         pem.write(cert_pem + encrypted)
         pem.flush()
         context.load_cert_chain(pem.name, password=password)
-    return context
 
 
 def _remaining(deadline):
@@ -317,11 +321,12 @@ def send(host, port, identity, remote_cert_pem, payload, *, cancel=None, validat
 
 
 class _Listener:
-    def __init__(self, address, identity, authorized, exchange, validate_response):
+    def __init__(self, address, identity, authorized, exchange, validate_response, pairing):
         self._keypair = _local_keypair(identity)
         self._authorized = authorized
         self._exchange = exchange
         self._validate_response = validate_response
+        self._pairing = pairing
         self._trust_lock = threading.Lock()
         self._pems = frozenset()
         self._trust = None, frozenset()
@@ -365,20 +370,32 @@ class _Listener:
         deadline = time.monotonic() + DEADLINE_SECONDS
         _host(address[0])
         tls = None
+        pair = None
         try:
             with self._lock:
                 if self._stop.is_set():
                     return
                 self._active.add(raw)
-            context, ids = self._current_trust()
+            # 기존 TLS 바이트는 그대로 둔다. 관리자 수신 대기가 있는 전용 교환만 별도 문맥을 쓴다.
+            from dgpc import peer_pair_wire
+            if self._pairing is not None and peer_pair_wire.consume_prefix(raw, deadline):
+                pair = self._pairing()
+                if pair is None:
+                    return
+                context = peer_pair_wire.server_context(self._keypair)
+            else:
+                context, ids = self._current_trust()
             if context is None:
                 return
             with self._lock:
                 if self._stop.is_set():
-                    return
+                    raise ConnectionAbortedError
                 tls = context.wrap_socket(raw, server_side=True, do_handshake_on_connect=False)
                 self._active.remove(raw)
                 self._active.add(tls)
+            if pair is not None:
+                peer_pair_wire.accept(tls, address[0], pair)
+                return
             tls.settimeout(_remaining(deadline))
             tls.do_handshake()
             peer_id = hashlib.sha256(tls.getpeercert(binary_form=True)).hexdigest()
@@ -396,6 +413,10 @@ class _Listener:
                 if self._validate_response is not None and not self._validate_response(peer_id, request, response):
                     return
                 _write(tls, _RESPONSE, body, deadline)
+        except Exception:
+            if pair is not None:
+                pair.fail()
+            raise
         finally:
             with self._lock:
                 self._active.discard(raw)
@@ -436,10 +457,10 @@ class _Listener:
                 worker.join(max(0., end - time.monotonic()))
 
 
-def start_listener(bind, port, identity, authorized, exchange, *, validate_response=None):
+def start_listener(bind, port, identity, authorized, exchange, *, validate_response=None, pairing=None):
     """현재 승인된 PEM 목록과 업무 응답의 최종 허가를 확인하는 고정 크기 수신기를 연다."""
     if type(port) is int and port == 0:
         address = _host(bind), 0
     else:
         address = validate_endpoint(bind, port)
-    return _Listener(address, identity, authorized, exchange, validate_response)
+    return _Listener(address, identity, authorized, exchange, validate_response, pairing)

@@ -105,6 +105,7 @@
 | `photo/{id}` | ✓ | ✓ | ✓ | ✓ |  | read |  | PHOTO | 현장 사진(수거팀은 자기 팀 접수만). |
 | `devices/approval/status` | ✓ |  |  |  |  | read |  |  | 현재 관리자의 새 기기 승인용 인증 앱 설정 여부. |
 | `peer/status` | ✓ |  |  |  |  | read |  |  | 기관망 연결 상태와 이 PC의 공개 연결 카드. |
+| `peer/pair` | ✓ |  |  |  |  | write |  |  | 이 업무 PC의 현재 관리자에게 번호 연결 진행 상태를 보여준다. |
 | `peer/local-addresses` | ✓ |  |  |  |  | read |  |  | 이 PC의 동기화에 사용할 수 있는 기관망 인터페이스 이름과 IPv4 주소. |
 | `peer/records` | ✓ | ✓ |  | ✓ | ✓ | write |  | LIST | 계정과 이 PC의 권한 안에서 상대가 보낸 접수를 조회한다. |
 | `peer/record` | ✓ | ✓ |  | ✓ | ✓ | write |  | VIEW | 원본 PC·수신 버전이 표시된 접수 상세. |
@@ -224,6 +225,7 @@
 | `backups/verify` | ✓ |  |  |  |  | write |  |  | 수동 백업 파일 열어 확인. |
 | `prefs` | ✓ | ✓ | ✓ | ✓ | ✓ | write | ✓ |  | 본인 화면 설정(테마·글자 크기). |
 | `password` | ✓ | ✓ | ✓ | ✓ | ✓ | write | ✓ |  | 본인 비밀번호 변경. |
+| `peer/pair` | ✓ |  |  |  |  | write |  |  | 기관망에서 번호로 PC 연결을 요청·수신하거나 양쪽 번호 대조 후 이 PC의 공유 범위를 승인한다. |
 | `peer/config` | ✓ |  |  |  |  | none |  |  | 이 PC의 동기화 수신 주소와 담당 범위를 설정하거나 사용을 중지한다. |
 | `peer/auto-introduce` | ✓ |  |  |  |  | write |  |  | 이 PC가 직접 동기화한 지점들의 공개 연결카드 자동 소개를 켜거나 끈다. |
 | `peer/introduce` | ✓ |  |  |  |  | write |  |  | 선택한 두 지점에 서로의 공개 연결카드를 소개하거나 소개를 철회한다. |
@@ -239,4 +241,4 @@
 | `road-rules/apply` | ✓ |  |  |  |  | none |  |  | 검증한 도로망으로 전환하는 작업. |
 | `road-rules/rollback` | ✓ |  |  |  |  | none |  |  | 이전에 사용한 도로망으로 복원하는 작업. |
 
-경로 210개 (로그인 전 4개 제외).
+경로 212개 (로그인 전 4개 제외).

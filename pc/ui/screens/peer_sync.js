@@ -4,6 +4,7 @@
 import { won } from '/web/fees.js';
 import { PAY, REFUND_ST, api, boot, btn, canOpen, cell, chip, fmtPhone, go, grid, h, kst, modal, pagehead, routeEpoch, sessionOwner, statusChip, toast, wrap } from '../core.js';
 import { actionInbox, inPeerDong, requestCard } from './peer_actions.js';
+import { peerPairing } from './peer_pairing.js';
 
 const DEFAULT_PORT = 8876;
 const HQ = '*';                    // 본청(전체 동). 기본값으로 고르지 않고 사용자가 직접 고른다.
@@ -25,6 +26,11 @@ function isPrivateIPv4(value) {
 function parsePort(value) {
   const n = typeof value === 'number' ? value : /^\d{1,5}$/.test(String(value ?? '').trim()) ? Number(String(value).trim()) : NaN;
   return Number.isInteger(n) && n >= 1 && n <= 65535 ? n : null;
+}
+function parsePeerAddress(value) {
+  const parts = value.trim().split(':');
+  const host = parts[0].trim(), port = parts.length === 1 ? DEFAULT_PORT : parsePort(parts[1]);
+  return parts.length <= 2 && isPrivateIPv4(host) && port != null ? { host, port } : null;
 }
 // 붙여 넣은 글에서 연결카드를 읽는다. 검사만 하고 원문 값(번호 발급 정보 issuer 포함)은 바꾸지 않고 그대로 돌려준다.
 function parseCard(text) {
@@ -101,6 +107,8 @@ function peerSyncCard() {
   const stateLine = h('p', { role: 'status' }, '현재 설정을 불러오는 중…');
   const alertBox = h('div');
   const cardBox = h('div'), peersBox = h('div');
+  const pairing = peerPairing({ alive, request: (body) => call('pair', body), parseAddress: parsePeerAddress,
+    scopeOptions, onDone: () => load() });
   const network = h('select', { id: 'peer-network' });
   const networkRow = h('div', { class: 'ft-row', hidden: true }, h('label', { class: 'ft-l', for: network.id }, '사용할 기관망'),
     h('div', { class: 'ft-v' }, network));
@@ -183,7 +191,7 @@ function peerSyncCard() {
       if (!was.enabled) notes.push(`이 PC가 기관망 주소 ${next.host}:${next.port}에서 승인한 PC의 연결을 받기 시작합니다.`);
       if (was.scope && was.scope !== next.scope) notes.push(`이 PC의 담당 범위를 ${scopeName(was.scope)}에서 ${scopeName(next.scope)}(으)로 바꿉니다. 받아 둔 다른 PC 접수 사본을 지우고 새 범위로 다시 받습니다.`);
       if (toHq) notes.push('본청의 수신 범위는 전체 동입니다. 연결한 상대 PC가 공유를 승인한 동의 접수를 받습니다.');
-      if (was.card && was.peers.length && (was.card.host !== next.host || was.card.port !== next.port)) notes.push('주소나 포트를 바꾸면 상대 PC마다 새 연결카드를 다시 전달해 승인받아야 합니다.');
+      if (was.card && was.peers.length && (was.card.host !== next.host || was.card.port !== next.port)) notes.push('주소나 포트를 바꾸면 각 상대 PC에서 이 PC의 새 연결 주소를 승인해야 합니다.');
     }
     const send = () => call('config', next);
     const result = notes.length
@@ -319,7 +327,7 @@ function peerSyncCard() {
   const remove = (p) => guard(() => act(p.node_id, 'remove', async () => {
     const result = await confirmChange({ title: '연결 해제', ok: '연결 해제', danger: true, owner,
       body: [h('p', {}, `${p.label} (${p.host}:${p.port})과(와) 접수를 더 이상 주고받지 않고, 이 PC에 받아 둔 ${p.label}의 접수 사본과 업무 요청을 지웁니다.`),
-        h('p', { class: 'muted small' }, '다시 연결하려면 연결카드를 새로 승인해야 합니다. 상대 PC에서도 이 PC의 연결을 해제하도록 알려 주세요.')],
+        h('p', { class: 'muted small' }, '상대 PC에도 연결 해제를 알려 주세요. 다시 연결할 때에는 양쪽에서 공유 범위를 승인합니다.')],
       onOk: async () => (await call('remove', { node_id: p.node_id })) || true });
     if (!result || !alive()) return;
     const next = await taken(result);
@@ -339,7 +347,7 @@ function peerSyncCard() {
           btn('연결 해제', remove(p), 'small danger', { disabled: busy, 'data-act': 'remove', 'aria-label': `${p.label} 연결 해제` })));
     });
     fill(peersBox, grid(['상대 PC', '기관망 주소', '공유 범위', '상태', '마지막 성공', '보낼 변경', '처리'], rows,
-      { num: [5], empty: '승인한 상대 PC가 없습니다. 아래에서 상대 PC의 연결카드를 넣어 승인하세요.' }),
+      { num: [5], empty: '승인한 상대 PC가 없습니다. ' + (status.enabled ? '위에서 연결 요청을 받거나 보내세요.' : '먼저 이 PC에서 동기화를 시작하세요.') }),
       rows.length ? h('p', { class: 'small muted' }, '보낼 변경: 이 PC에서 바뀐 접수 가운데 상대 PC가 아직 받았다고 확인하지 않은 건수입니다.') : null);
   }
   const introBox = h('div', { class: 'card', hidden: true });
@@ -421,9 +429,10 @@ function peerSyncCard() {
   }
   function draw() {
     if (!status) return;
+    pairing.update(status);
     if (!saveBtn.dataset.busy) saveBtn.disabled = false;
     stateLine.replaceChildren(status.enabled ? chip('사용 중', 'ok') : chip('중지', 'neutral'),
-      status.enabled ? `${status.label} · ${scopeName(status.scope)} · ${status.host}:${status.port}` : '동기화를 사용하지 않습니다. 사용을 켜고 저장해야 연결카드를 만들고 상대 PC를 승인할 수 있습니다.');
+      status.enabled ? `${status.label} · ${scopeName(status.scope)} · ${status.host}:${status.port}` : '담당 범위를 고른 뒤 [PC 간 동기화 사용]을 켜고 저장하면 다른 지점과 연결할 수 있습니다.');
     alertBox.replaceChildren(...(status.listener_error ? [h('p', { class: 'notice bad', role: 'alert' }, `이 PC가 다른 PC의 연결을 받지 못하고 있습니다: ${status.listener_error} 주소·포트와 방화벽을 확인한 뒤 다시 저장하세요.`)] : []));
     cardBox.replaceChildren(...(status.card ? [
       kv([['표시 이름', status.card.label], ['기관망 주소', `${status.card.host}:${status.card.port}`], ['식별값', idText(status.card.node_id)]]),
@@ -452,15 +461,17 @@ function peerSyncCard() {
       return false;
     }
   }
-  const refreshBtn = btn('상태 새로 고침', guard(async () => { if (await load()) toast('상태를 새로 읽었습니다'); }), 'small');
+  const refreshBtn = btn('상태 새로 고침', guard(async () => { if (await load()) { void pairing.refresh(); toast('상태를 새로 읽었습니다'); } }), 'small');
   scope.replaceChildren(...scopeOptions('', '(담당 범위 선택)', '전체 동 (본청)'));
   share.replaceChildren(...scopeOptions('', '(공유 범위 선택)', '전체 동'));
   root.append(
     h('div', { class: 'card' }, h('h2', {}, 'PC 간 동기화'),
-      h('p', { class: 'muted' }, '같은 기관망의 다른 업무 PC와 접수를 직접 주고받습니다. 인터넷이나 외부 서버를 거치지 않고, 서로 연결카드를 승인한 PC끼리만 암호화해 연결합니다. 받은 접수는 조회만 하며 수정·수납은 원본 PC에서 합니다.'),
+      h('p', { class: 'muted' }, '같은 기관망의 업무 PC들이 각자 공유할 행정동을 승인하면 접수를 암호화해 직접 주고받습니다. 받은 접수는 조회할 수 있고 수정·수납은 원본 PC에서 처리합니다.'),
       stateLine, alertBox, form, h('div', { class: 'row' }, saveBtn), msg),
-    h('div', { class: 'card' }, h('h2', {}, '이 PC 연결카드'), cardBox), introBox,
-    h('div', { class: 'card' }, h('div', { class: 'row' }, h('h2', {}, '상대 PC'), h('span', { class: 'grow' }), refreshBtn), peersBox,
+    pairing.root,
+    h('div', { class: 'card' }, h('div', { class: 'row' }, h('h2', {}, '상대 PC'), h('span', { class: 'grow' }), refreshBtn), peersBox),
+    introBox,
+    h('div', { class: 'card' }, h('h2', {}, '연결카드로 수동 연결 (선택)'), h('h3', {}, '이 PC 연결카드'), cardBox,
       h('h3', {}, '상대 PC 승인'), reviewingHint,
       h('div', { class: 'ftable' },
         manualCardRow,
