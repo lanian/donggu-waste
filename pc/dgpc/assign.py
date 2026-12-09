@@ -14,7 +14,7 @@ from dgpc import privacy as _pv, route_depots as DP
 from dgpc.core import KST, StaleError, UserError, _chunks, _date_ok, _int_clamp, _num, audit, get_setting, now, one, require_current_crew, rows, today_kst, tx
 from dgpc.derive import FINAL, derive, request_round_unit
 from dgpc.devices import device_ready, list_crews, pc_key
-from dgpc.fees import FEE_ROWS, fee_table_for_phone, volume_overrides
+from dgpc.fees import FEE_ROWS, fee_table_for_phone, volume_overrides, weight_overrides
 
 # ------------------------------------------------------------------ 배정
 def confirm_plan(con, work_date: str, plan: dict[str, list[dict]], adjust_reason: str = "", adjusted: bool = False, *, histories=None) -> list[dict]:
@@ -747,25 +747,28 @@ def load_check(con, start: str = "", end: str = "") -> dict:
     if not start:
         start = (dt.date.fromisoformat(end) - dt.timedelta(days=29)).isoformat()
     ov = volume_overrides(con)
+    weights = weight_overrides(con)
     ul = rows(con, """SELECT work_date, SUM(COALESCE(volume_m3,0)) AS m3, SUM(COALESCE(weight_kg,0)) AS kg, COUNT(*) AS n,
         SUM(weight_kg IS NOT NULL) AS kn, SUM(volume_m3 IS NOT NULL) AS vn FROM unload_log
         WHERE void_reason IS NULL AND work_date BETWEEN ? AND ? GROUP BY work_date ORDER BY work_date""", (start, end))
     days = []
     for u in ul:
-        em3 = ekg = 0.0
+        estimated_ml = estimated_grams = 0
         for r in rows(con, "SELECT * FROM request WHERE planned_date=? AND status IN ('DONE','PARTIAL')", (u["work_date"],)):
-            for l in derive(con, r)["lines"]:
-                it = {"name": l["name"], "spec": l["spec"], "qty": l["qty_collected"], "fee_rate_id": l.get("fee_rate_id")}
-                if l["qty_collected"]:
-                    em3 += routing.volume_of(it, ov); ekg += routing.weight_of(it)
-        days.append({"date": u["work_date"], "unloads": u["n"], "est_m3": round(em3, 1), "est_kg": int(ekg),
-                     "rec_m3": round(u["m3"], 1) if u["vn"] else None, "rec_kg": int(u["kg"]) if u["kn"] else None})
-    def ratio(rec, est):
-        pairs = [(d[rec], d[est]) for d in days if d[rec] is not None and d[est]]
+            collected = ({**line, "qty": line["qty_collected"]} for line in derive(con, r)["lines"] if line["qty_collected"])
+            load = routing.load_totals(collected, ov, weights, with_units=True)
+            estimated_ml += load["volume_ml"]
+            estimated_grams += round(load["kg"] * routing.GRAMS_PER_KG)
+        days.append({"date": u["work_date"], "unloads": u["n"], "m3_measurements": u["vn"], "kg_measurements": u["kn"],
+                     "est_m3": estimated_ml / routing.MILLILITRES_PER_M3, "est_kg": estimated_grams / routing.GRAMS_PER_KG,
+                     "rec_m3": round(u["m3"], 6) if u["vn"] else None, "rec_kg": round(u["kg"], 3) if u["kn"] else None})
+    def ratio(unit):
+        rec, est = "rec_" + unit, "est_" + unit
+        pairs = [(d[rec], d[est]) for d in days if d[unit + "_measurements"] == d["unloads"] and d[est] > 0]
         return round(100 * sum(a for a, _ in pairs) / sum(b for _, b in pairs)) if pairs else None
-    return {"start": start, "end": end, "days": days, "m3_pct": ratio("rec_m3", "est_m3"), "kg_pct": ratio("rec_kg", "est_kg"),
-            "est_m3": round(sum(d["est_m3"] for d in days), 1), "est_kg": sum(d["est_kg"] for d in days),
-            "rec_m3": round(sum(d["rec_m3"] or 0 for d in days), 1), "rec_kg": sum(d["rec_kg"] or 0 for d in days)}
+    return {"start": start, "end": end, "days": days, "m3_pct": ratio("m3"), "kg_pct": ratio("kg"),
+            "est_m3": round(sum(d["est_m3"] for d in days), 6), "est_kg": round(sum(d["est_kg"] for d in days), 3),
+            "rec_m3": round(sum(d["rec_m3"] or 0 for d in days), 6), "rec_kg": round(sum(d["rec_kg"] or 0 for d in days), 3)}
 
 
 def print_sheet_stamp(con, batch_id: str) -> str:

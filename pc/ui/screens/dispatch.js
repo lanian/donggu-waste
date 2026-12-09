@@ -5,6 +5,10 @@ import { kstDay, moveDay } from '../date_filters.js';
 import { confirmedMapRoutes, routeMap } from './route_map.js?v=confirmed-map';
 
 const copy = (value) => JSON.parse(JSON.stringify(value));
+const mlPerM3 = 1_000_000;
+const gramsPerKg = 1000;
+const displayM3 = (ml) => Math.round(ml / 1000) / 1000;
+const loadAmount = (m3, kg) => `${m3}m³${kg == null ? '' : ` · ${kg.toLocaleString()}kg`}`;
 const requiredCrew = (request) => request.required_crew_id || boot.dongs?.find((d) => d.name === request.dong && d.depot)?.crew_id;
 const roadRulesChanged = (error) => error?.data?.code === 'ROAD_RULES_CHANGED';
 const clearRouteTimes = (routes) => routes.forEach((route) => {
@@ -53,13 +57,14 @@ function assignmentReviewBody(res) {
     ...res.routes.map((rt) => h('section', { class: 'card' }, h('h3', {}, rt.crew_name),
       rt.stops.length || rt.final_unload ? [
         h('p', { class: 'small' }, `${rt.depot?.label || '설정 출발지'} · ${rt.start} 출발 · 이동 ${rt.drive_min}분 · ${rt.end} ${res.end_site?.label || rt.garage?.label || '복귀'}`),
-        rt.initial_load ? h('p', { class: 'small muted' }, `입력한 현재 적재 ${rt.initial_load.volume_m3}m³${rt.capacity_kg ? ` · ${rt.initial_load.weight_kg}kg` : ''}`) : null,
+        rt.initial_load ? h('p', { class: 'small muted' }, `입력한 현재 적재 ${loadAmount(rt.initial_load.volume_m3,
+          rt.capacity_kg || rt.initial_load.weight_kg ? rt.initial_load.weight_kg : null)}`) : null,
         rt.stops.length ? h('ol', {}, ...rt.stops.map((stop) => {
           const q = res.requests[stop.request_id];
           const u = stop.unload_after;
-          return h('li', {}, `${stop.eta} · ${q.receipt_no} ${q.name}${q.spot_note ? ' · ' + q.spot_note : ''}${serviceText(stop)} · 누적 적재 ${stop.load_m3}m³${res.uses_weight ? ` / ${stop.load_kg}kg` : ''}`,
-            u ? h('div', { class: 'small muted' }, `${u.eta} ${u.label} · ${u.final ? '최종 하차' : res.final_unload_return ? '중간 하차' : '하차'} ${u.volume_m3}m³ · ${u.minutes}분${u.final ? ' · 이후 차고지 복귀' : ''}`) : null);
-        })) : h('p', {}, `${rt.final_unload.eta} ${rt.final_unload.label} · 최종 하차 ${rt.final_unload.volume_m3}m³ · ${rt.final_unload.minutes}분 · 이후 차고지 복귀`),
+          return h('li', {}, `${stop.eta} · ${q.receipt_no} ${q.name}${q.spot_note ? ' · ' + q.spot_note : ''}${serviceText(stop)} · 누적 적재 ${stop.load_m3}m³${stop.load_kg != null ? ` / ${stop.load_kg.toLocaleString()}kg` : ''}`,
+            u ? h('div', { class: 'small muted' }, `${u.eta} ${u.label} · ${u.final ? '최종 하차' : res.final_unload_return ? '중간 하차' : '하차'} ${loadAmount(u.volume_m3, stop.unload_kg)} · ${u.minutes}분${u.final ? ' · 이후 차고지 복귀' : ''}`) : null);
+        })) : h('p', {}, `${rt.final_unload.eta} ${rt.final_unload.label} · 최종 하차 ${loadAmount(rt.final_unload.volume_m3, rt.final_unload.weight_kg)} · ${rt.final_unload.minutes}분 · 이후 차고지 복귀`),
       ] : h('p', { class: 'muted' }, '변경 후 남은 방문 없음'))),
     res.routes.some((route) => route.stops.length && !route.initial_load) ? h('p', { class: 'muted small' }, '현재 차량 정보가 없는 팀은 설정 출발지와 빈 차량을 기준으로 계산했습니다.') : null,
   ].filter(Boolean);
@@ -446,19 +451,30 @@ async function screenDispatch() {
     });
     const TL = p.res.tag_labels || {};
     const tagChips = (x) => (x.tags || []).map((t) => chip(TL[t] || t, LOAD_TAG_CLS[t] || ''));
-    const loadTxt = (x) => x.load_m3 == null ? '' : ` · 누적 적재(추정) ${x.load_m3}m³${p.res.uses_weight && x.load_kg != null ? ` · ${x.load_kg.toLocaleString()}kg` : ''}`;
+    const loadTxt = (x) => x.load_m3 == null ? '' : ` · 누적 적재(추정) ${loadAmount(x.load_m3, x.load_kg)}`;
     // 누적 적재(추정)는 화면에서 다시 셈: 손으로 순서·팀을 바꾸거나 미배정에서 넣어도 바로 맞게, 차량 용량을 넘는 곳 표시
     p.routes.forEach((rt) => {
-      let m = 0, kg = 0; rt.overAt = null;
+      let ml = Math.round((rt.initial_load?.volume_m3 || 0) * mlPerM3);
+      let grams = Math.round((rt.initial_load?.weight_kg || 0) * gramsPerKg);
+      rt.overAt = null;
       rt.stops.forEach((x, i) => {
         const q = R[x.request_id] || {};
-        m += Math.round((q.m3 || 0) * 100); kg += q.kg || 0;
-        x.load_m3 = m / 100; x.load_kg = kg; if (!x.tags) x.tags = q.tags || [];
-        x.over = m > Math.round((rt.capacity_m3 || 8) * 100) || (!!rt.capacity_kg && kg > rt.capacity_kg);
+        ml += q.volume_ml ?? Math.round((q.m3 || 0) * mlPerM3);
+        grams += Math.round((q.kg || 0) * gramsPerKg);
+        x.load_m3 = displayM3(ml);
+        x.load_kg = grams / gramsPerKg;
+        if (!x.tags) x.tags = q.tags || [];
+        x.over = ml / mlPerM3 > (rt.capacity_m3 ?? 8) || (!!rt.capacity_kg && x.load_kg > rt.capacity_kg);
         if (x.over && rt.overAt == null) rt.overAt = i;
-        if (x.unload_after) { m = 0; kg = 0; }
+        if (x.unload_after) {
+          x.unload_after.volume_m3 = x.load_m3;
+          x.unload_kg = x.load_kg;
+          ml = 0;
+          grams = 0;
+        }
       });
-      rt.end_load_m3 = m / 100; rt.end_load_kg = kg;
+      rt.end_load_m3 = rt.final_unload ? 0 : displayM3(ml);
+      rt.end_load_kg = rt.final_unload ? 0 : grams / gramsPerKg;
     });
     const remember = () => {
       if (p.busy) return false;
@@ -503,8 +519,8 @@ async function screenDispatch() {
         h('span', { class: 'ctl' }, btn('▲', () => move(ri, i, -1), 'small', { 'aria-label': `${i + 1}번 위로`, disabled: p.busy || i === 0 }), btn('▼', () => move(ri, i, 1), 'small', { 'aria-label': `${i + 1}번 아래로`, disabled: p.busy || i === rt.stops.length - 1 }),
           h('select', { class: 'small', disabled: p.busy, 'aria-label': '다른 팀으로 이동', onchange: (e) => toCrew(ri, i, e.target.value) }, h('option', { value: '' }, '이동…'), ...p.routes.map((o, oi) => oi !== ri ? h('option', { value: oi, disabled: !!requiredCrew(R[x.request_id]) && requiredCrew(R[x.request_id]) !== o.crew_id }, o.crew_name) : null), h('option', { value: 'OUT' }, '이번 배정에서 빼기')))),
         x.unload_after ? h('div', { class: 'stopline unload' }, h('span', { class: 's' }, '⇩'), h('span', { class: 't' }, `${x.unload_after.label} ${x.unload_after.final ? '최종 하차' : finalReturn ? '중간 하차' : '하차'}`, h('br'),
-          h('span', { class: 'muted' }, `${x.unload_after.eta ? '도착 ' + x.unload_after.eta : '시간 재계산 필요'} · 약 ${x.unload_after.volume_m3}m³${p.res.uses_weight && x.unload_kg ? ` · ${x.unload_kg.toLocaleString()}kg` : ''} 비움 · ${x.unload_after.minutes}분`))) : null]),
-      rt.stops.length && rt.end_load_m3 ? h('p', { class: 'muted small' }, `마지막에 실려 있는 양(추정) ${rt.end_load_m3}m³${p.res.uses_weight ? ` · ${(rt.end_load_kg || 0).toLocaleString()}kg` : ''}`) : null));
+          h('span', { class: 'muted' }, `${x.unload_after.eta ? '도착 ' + x.unload_after.eta : '시간 재계산 필요'} · 약 ${loadAmount(x.unload_after.volume_m3, x.unload_kg)} 비움 · ${x.unload_after.minutes}분`))) : null]),
+      rt.stops.length && (rt.end_load_m3 || rt.end_load_kg) ? h('p', { class: 'muted small' }, `마지막에 실려 있는 양(추정) ${loadAmount(rt.end_load_m3, rt.end_load_kg)}`) : null));
     const noLoc = p.unassigned.filter((u) => R[u.request_id] && R[u.request_id].lat == null).length;
     const un = h('div', { class: 'card' }, h('h2', {}, `미배정 ${p.unassigned.length}건`),
       noLoc ? h('div', { class: 'row' }, btn(`위치 없는 ${noLoc}건 주소 자료로 찾기`, wrap(async () => { const g = await post('geocode/missing', { date: s.date }); if (!current() || s.plan !== p) return; toast(`찾음 ${g.found}건 · 못 찾음 ${g.missing}건.`); if (p.adjusted) { p.revision++; p.needsReview = true; clearTimes(); draw(); } else await calc(); }, msg), 'small'),

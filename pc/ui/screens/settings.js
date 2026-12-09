@@ -2,6 +2,7 @@
 import * as M from '/web/map.js';
 import { api, boot, btn, can, chip, confirmDlg, download, grid, h, isPlaceholderContact, kst, modal, pagehead, post, postOnce, render, runJob, sessionOwner, setBoot, sortable, toast, wrap } from '../core.js';
 import { mapIn, purgeLogTable, webcamReadOnce } from '../widgets.js';
+import { volumeCard } from './item_load.js';
 
 const WD = '월화수목금토일';
 let dongOrderGeneration = 0;
@@ -301,29 +302,6 @@ function noticeCard() {
     btn('저장', wrap(async () => { await post('settings', { intake_notices: rowsF.map((f) => ({ keywords: f.kw.value, text: f.text.value })) }); toast('저장했습니다'); setBoot(null); render(); }, msg), 'primary'), msg);
 }
 
-// 적재량 보정: 품목별 추정 부피와 담당자 보정값을 따로 관리 (노선 계산의 적재 제약에 사용)
-function volumeCard() {
-  const tbody = h('tbody');
-  const msg = h('span', { class: 'msg' });
-  api('volumes').then((list) => tbody.replaceChildren(...(list.length ? list.map((v) => {
-    const inp = h('input', { type: 'number', step: '0.1', min: 0, value: v.override ?? '', placeholder: '보정값', style: 'width:90px' });
-    return h('tr', {}, h('td', {}, `${v.name} ${v.spec}`), h('td', {}, `${v.estimate} m³/${v.unit_label}`), h('td', {}, v.kg != null ? `${v.kg} kg` : ''),
-      h('td', {}, ...(v.tags || []).map((t) => chip(t))), h('td', {}, inp, ' m³'),
-      h('td', {}, btn('저장', wrap(async () => { await post('volumes', { fee_rate_id: v.fee_rate_id, m3: inp.value === '' ? null : +inp.value }); toast(inp.value === '' ? '보정값을 지웠습니다(추정치 사용)' : '보정값을 저장했습니다'); }, msg), 'small')));
-  }) : [h('tr', {}, h('td', { colspan: 6, class: 'muted' }, '접수에 쓰인 품목이 생기면 여기에 나타납니다.'))]))).catch(() => {});
-  const chk = h('div', { class: 'load-check' });
-  api('load-check').then((r) => {
-    if (!r.days.length) { chk.replaceChildren(h('p', { class: 'muted small' }, '최근 30일 하차 기록이 없어 추정치와 비교할 수 없습니다. 반입지 계근표 중량·부피를 하차 기록에 남기면 여기서 비교합니다.')); return; }
-    const pct = (v) => (v == null ? '—' : `${v}%`);
-    chk.replaceChildren(h('h3', {}, `추정치 ↔ 하차 기록 (${r.start} ~ ${r.end})`),
-      h('p', {}, `추정 ${r.est_m3}m³ · ${r.est_kg.toLocaleString()}kg ↔ 하차 기록 ${r.rec_m3}m³ · ${r.rec_kg.toLocaleString()}kg  (부피 ${pct(r.m3_pct)} · 중량 ${pct(r.kg_pct)})`),
-      h('p', { class: 'muted small' }, '100%에서 많이 벗어나면(예: 70% 미만, 130% 넘음) 자주 쓰는 품목의 보정값을 고치세요. 재방문 건이 섞이면 근사치입니다.'),
-      sortable(h('table', {}, h('thead', {}, h('tr', {}, ...['날짜', '하차', '추정 m³', '기록 m³', '추정 kg', '기록 kg'].map((t) => h('th', {}, t)))),
-        h('tbody', {}, ...r.days.map((d) => h('tr', {}, ...[d.date, `${d.unloads}회`, d.est_m3, d.rec_m3 ?? '—', d.est_kg.toLocaleString(), d.rec_kg == null ? '—' : d.rec_kg.toLocaleString()].map((v) => h('td', {}, String(v))))))), { key: 'load-check', cols: ['date', 'num', 'num', 'num', 'num', 'num'] }));
-  }).catch(() => {});
-  return h('div', { class: 'card' }, h('h2', {}, '품목별 적재량 보정'), h('p', { class: 'muted' }, '실측한 품목 한 단위의 부피를 입력하면 모든 팀의 노선 계산에 적용됩니다. 보정값을 비우면 기준표의 추정 부피를 사용합니다.'),
-    h('table', {}, h('thead', {}, h('tr', {}, ...['품목', '부피 추정', '무게 추정', '취급', '부피 보정값', ''].map((t) => h('th', {}, t)))), tbody), msg, chk);
-}
 
 // 하차 기록: 반입지에서 내린 양(부피·중량)을 팀별로 기록
 function unloadCard(d) {

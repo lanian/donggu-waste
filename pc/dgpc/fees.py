@@ -1,4 +1,4 @@
-"""수수료표: 원문 표(data/fee_table.json) + 승인된 개정(fee_revision) · 품목 부피 보정 · 자주 쓴 품목.
+"""수수료표: 원문 표(data/fee_table.json) + 승인된 개정(fee_revision) · 품목 적재량 보정 · 자주 쓴 품목.
 """
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import json
 import uuid
 
 from dgpc import settings as SR
-from dgpc.core import ACTOR, ROOT, UserError, audit, get_setting, now, one, rows, set_setting, today_kst, tx
+from dgpc.core import ACTOR, ROOT, StaleError, UserError, audit, get_setting, now, one, rows, set_setting, today_kst, tx
 
 FEE_TABLE = json.loads((ROOT / "data" / "fee_table.json").read_text(encoding="utf8"))
 FEE_ROWS = {r["id"]: r for r in FEE_TABLE["rows"]}
@@ -23,20 +23,61 @@ def volume_overrides(con) -> dict:
     return get_setting(con, "volume_overrides")
 
 
-def save_volume_override(con, fee_rate_id: str, m3: float | None):
-    if fee_rate_id not in FEE_ROWS:
+def weight_overrides(con) -> dict:
+    return get_setting(con, "weight_overrides")
+
+
+_LOAD_KEYS = {"m3": "volume_overrides", "kg": "weight_overrides"}
+
+
+def _load_value(field, value):
+    if value is None or value == "":
+        return None
+    try:
+        if isinstance(value, bool):
+            raise ValueError
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        raise UserError("실측한 부피나 무게를 숫자로 입력해 주세요.") from None
+    if field == "m3" and not 0 < number <= 20:
+        raise UserError("부피는 0보다 크고 20m³ 이하로 적어 주세요.")
+    if field == "kg" and not (0 < number <= 30000 and number == round(number, 3)):
+        raise UserError("무게는 0보다 크고 30,000kg 이하로, 소수점 셋째 자리까지 적어 주세요.")
+    return number
+
+
+def save_load_overrides(con, fee_rate_id, changes, expected=None):
+    if not isinstance(fee_rate_id, str) or fee_rate_id not in FEE_ROWS:
         raise UserError("수수료표에 없는 품목입니다.")
-    v = volume_overrides(con)
-    if m3 in (None, ""):
-        v.pop(fee_rate_id, None)
-    else:
-        m = float(m3)
-        if not 0 < m <= 20:
-            raise UserError("부피는 0보다 크고 20m³ 이하로 적어 주세요.")
-        v[fee_rate_id] = m
+    if not changes or changes.keys() - _LOAD_KEYS.keys():
+        raise UserError("보정할 부피나 무게를 입력해 주세요.")
+    values = {field: _load_value(field, value) for field, value in changes.items()}
+    if expected is not None:
+        if not isinstance(expected, dict) or not values.keys() <= expected.keys() <= _LOAD_KEYS.keys():
+            raise UserError("읽어 온 보정값을 확인할 수 없습니다. 목록을 다시 불러와 주세요.")
+        expected = {field: _load_value(field, expected[field]) for field in values}
     with tx(con):
-        set_setting(con, "volume_overrides", v)
-        audit(con, "volume", fee_rate_id, "OVERRIDE", {"m3": m3})
+        settings = {field: get_setting(con, key) for field, key in _LOAD_KEYS.items()}
+        current = {field: items.get(fee_rate_id) for field, items in settings.items()}
+        changed = {field: value for field, value in values.items() if value != current[field]}
+        if expected is not None and any(expected[field] != current[field] for field in changed):
+            raise StaleError("다른 담당자가 보정값을 먼저 바꿨습니다. 현재 값을 확인해 주세요.",
+                             override=current["m3"], override_kg=current["kg"])
+        for field, value in changed.items():
+            items = settings[field]
+            if value is None:
+                items.pop(fee_rate_id, None)
+            else:
+                items[fee_rate_id] = value
+            set_setting(con, _LOAD_KEYS[field], items)
+        if changed:
+            audit(con, "volume", fee_rate_id, "OVERRIDE", changed)
+        current.update(changed)
+        return {"override": current["m3"], "override_kg": current["kg"]}
+
+
+def save_volume_override(con, fee_rate_id: str, m3: float | None):
+    save_load_overrides(con, fee_rate_id, {"m3": m3})
 
 
 # ------------------------------------------------------------------ 운영 수수료표 (원문 표 + 승인된 개정)

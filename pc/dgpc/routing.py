@@ -23,6 +23,7 @@
 from __future__ import annotations
 
 import json
+from decimal import Decimal, ROUND_HALF_UP
 from itertools import product
 import math
 import re
@@ -36,7 +37,7 @@ from dgpc.core import UserError
 from dgpc.paths import resource_root
 
 # 품목별 적재 기준(1단위당 부피 m³·무게 kg·작업 분·취급 표시): data/item_handling.json 을 PC·휴대폰이 함께 쓴다.
-# 추정치다. 담당자가 실측한 부피 보정값(fee_rate_id 별)이 있으면 부피는 그것을 쓴다.
+# 담당자가 실측한 규격은 부피와 무게를 각각 보정할 수 있다.
 HANDLING = json.loads((resource_root() / "data" / "item_handling.json").read_text(encoding="utf8"))
 TAG_LABEL = {k: v["label"] for k, v in HANDLING["tags"].items()}
 DEFAULT_VOLUME = HANDLING["default"][0]
@@ -63,16 +64,52 @@ def _qty(item: dict) -> int:
         return 1
 
 
+def _unit_load(item, overrides, field):
+    return (overrides or {}).get(item.get("fee_rate_id")) or handling_of(item)[field]
+
+
+def _volume(item, overrides):
+    return Decimal(str(_unit_load(item, overrides, "m3"))) * _qty(item)
+
+
 def volume_of(item: dict, overrides: dict | None = None) -> float:
-    """품목 적재 부피(m³). 담당자가 입력한 보정값이 있으면 그것을, 없으면 적재 기준표의 추정치를 쓴다."""
-    o = (overrides or {}).get(item.get("fee_rate_id") or "")
-    if o:
-        return o * _qty(item)
-    return handling_of(item)["m3"] * _qty(item)
+    """한 단위의 기준 또는 보정 부피 × 해당 규격의 수량(m³)."""
+    return float(_volume(item, overrides))
 
 
-def weight_of(item: dict) -> float:
-    return handling_of(item)["kg"] * _qty(item)
+GRAMS_PER_KG = 1000
+MILLILITRES_PER_M3 = 1_000_000
+
+
+def weight_of(item: dict, overrides: dict | None = None) -> float:
+    """한 단위의 기준 또는 보정 무게 × 해당 규격의 수량(kg)."""
+    return round(_unit_load(item, overrides, "kg") * _qty(item), 3)
+
+
+def _item_load(items, volume_overrides, weight_overrides):
+    volume, grams = Decimal(0), 0
+    for item in items:
+        volume += _volume(item, volume_overrides)
+        grams += round(weight_of(item, weight_overrides) * GRAMS_PER_KG)
+    # 이전 보정값은 1mL보다 미세할 수 있다. 접수 안에서 모두 합친 뒤 적재 제약 단위로 올린다.
+    return math.ceil(volume * MILLILITRES_PER_M3), grams / GRAMS_PER_KG
+
+
+def _display_volume(volume):
+    return float(volume.quantize(Decimal("0.001"), rounding=ROUND_HALF_UP))
+
+
+def load_totals(items, volume_overrides=None, weight_overrides=None, *, with_units=False):
+    """배차 화면의 접수 합계. 순서 변경 시에는 mL를 더하고 회차 전체를 표시할 때 반올림한다."""
+    volume_ml, kg = _item_load(items, volume_overrides, weight_overrides)
+    totals = {"m3": _display_volume(Decimal(volume_ml) / MILLILITRES_PER_M3), "kg": kg}
+    if with_units:
+        totals["volume_ml"] = volume_ml
+    return totals
+
+
+def _load_text(amount):
+    return f"{amount:,.6f}".rstrip("0").rstrip(".")
 
 
 def tags_of(items: list[dict]) -> list[str]:
@@ -413,22 +450,25 @@ def day_summary(info: dict, crews: list[dict], use_unload: bool, max_unloads: in
     """하루 물량 점검: 고른 접수의 적재·무게·작업시간 합과 고른 팀이 하루에 감당할 수 있는 양(하차 횟수 포함)."""
     automatic = use_unload and max_unloads == "auto"
     trips = 1 + (max_unloads if use_unload and not automatic else 0)
-    m3 = sum(x["m3"] for x in info.values()); kg = sum(x["kg"] for x in info.values()); work = sum(x["svc"] for x in info.values())
-    cap_m3 = sum(float(c.get("capacity_m3", 8)) for c in crews) * trips
-    cap_kg = sum(float(c.get("capacity_kg") or 0) for c in crews) * trips if use_kg else 0
+    m3 = sum((Decimal(str(x["m3"])) for x in info.values()), Decimal(0))
+    kg = round(math.fsum(x["kg"] for x in info.values()), 3)
+    work = sum(x["svc"] for x in info.values())
+    cap_m3 = sum((Decimal(str(c.get("capacity_m3", 8))) for c in crews), Decimal(0)) * trips
+    weight_limits = [float(c.get("capacity_kg") or 0) for c in crews]
+    cap_kg = round(math.fsum(weight_limits) * trips, 3) if use_kg and all(weight_limits) else 0
     shift = sum(max(0, to_min(c.get("shift_end"), 1020) - to_min(c.get("shift_start"), 540) - (brk[2] if brk else 0)) for c in crews)
     count = {t: sum(1 for x in info.values() if t in x["tags"]) for t in TAG_ORDER}
     warn = []
     if not automatic and m3 > cap_m3:
-        warn.append(f"적재 추정 합계 {m3:.1f}m³가 고른 팀이 하루에 실을 수 있는 양({cap_m3:.1f}m³{', 하차 포함' if use_unload else ''})보다 많습니다.")
+        warn.append(f"적재 추정 합계 {_load_text(m3)}m³가 고른 팀이 하루에 실을 수 있는 양({_load_text(cap_m3)}m³{', 하차 포함' if use_unload else ''})보다 많습니다.")
     if not automatic and cap_kg and kg > cap_kg:
-        warn.append(f"무게 추정 합계 {kg:,.0f}kg가 고른 팀의 하루 최대 적재 중량({cap_kg:,.0f}kg)보다 많습니다.")
+        warn.append(f"무게 추정 합계 {_load_text(kg)}kg가 고른 팀의 하루 최대 적재 중량({_load_text(cap_kg)}kg)보다 많습니다.")
     if work > shift * 0.7:
         warn.append(f"현장 작업만 약 {work}분으로 근무시간 합({shift}분)의 70%를 넘어 이동시간이 모자랄 수 있습니다.")
     if count["EQUIP"]:
         warn.append(f"4인·장비가 필요한 품목이 있는 곳 {count['EQUIP']}곳: 그 팀의 인원·운반 장비를 확인하세요.")
-    return {"requests": len(info), "m3": round(m3, 1), "kg": int(kg), "work_min": int(work), "cap_m3": round(cap_m3, 1),
-            "cap_kg": int(cap_kg), "shift_min": int(shift), "trips_per_crew": trips, "auto_unloads": automatic,
+    return {"requests": len(info), "m3": _display_volume(m3), "kg": kg, "work_min": int(work), "cap_m3": _display_volume(cap_m3),
+            "cap_kg": cap_kg, "shift_min": int(shift), "trips_per_crew": trips, "auto_unloads": automatic,
             "tags": {k: v for k, v in count.items() if v}, "warnings": warn}
 
 
@@ -460,6 +500,7 @@ def clamp_time_limit(v, default: int = 5) -> int:
 
 def plan(requests: list[dict], crews: list[dict], depot: dict, *, osrm_url: str = "", service_base: int = 5,
          service_per_item: int = 3, time_limit_s: int = 5, today: str = "", volume_overrides: dict | None = None,
+         weight_overrides: dict | None = None,
          unload_site: dict | None = None, unload_min: int = 20, max_unloads: int | str = "auto", end_site: dict | None = None,
          crew_pref: dict | None = None, pref_penalty: int = 30, travel_method: str | None = None, kakao_key: str = "",
          unload_hours: dict | None = None, lunch: dict | None = None,
@@ -525,11 +566,27 @@ def plan(requests: list[dict], crews: list[dict], depot: dict, *, osrm_url: str 
     info = {}  # request_id → 부피·무게·작업분·취급 표시 (하루 물량 점검은 위치 없는 건까지 셈)
     for r in requests:
         its = r.get("items", [])
-        info[r["id"]] = {"m3": sum(volume_of(i, volume_overrides) for i in its), "kg": sum(weight_of(i) for i in its),
+        volume_ml, kg = _item_load(its, volume_overrides, weight_overrides)
+        info[r["id"]] = {"m3": Decimal(volume_ml) / MILLILITRES_PER_M3, "kg": kg,
                          "svc": work_min(its, service_base, service_per_item) + r.get("extra_work_min", 0), "tags": tags_of(its)}
-    min_cap = max(0.01, min(float(c.get("capacity_m3", 8)) for c in crews))
+    # 정수 제약에서 각 지점의 소수 부분이 사라지지 않게 한다. 부피는 필요한 자리만 사용해
+    # 기존 0.01m³ 적재 비용을 유지한다. 1mL보다 미세한 값은 수요를 올림, 용량을 내림한다.
+    volume_caps = [Decimal(str(c.get('capacity_m3', 8))) for c in crews]
+    initial_volumes = [Decimal(str(live_state.get(c['id'], {}).get('volume_m3', 0))) for c in crews]
+    volumes = [x['m3'] for x in info.values()]
+    places = max(-v.normalize().as_tuple().exponent for v in (*volumes, *volume_caps, *initial_volumes))
+    scale = 10 ** min(6, max(2, places))
+    caps = [int(v * scale) for v in volume_caps]
+    loaded_m3 = [math.ceil(v * scale) for v in initial_volumes]
     kg_caps = [float(c.get("capacity_kg") or 0) for c in crews]
-    min_kg = min(kg_caps) if all(kg_caps) else 0
+    use_kg = any(kg_caps)
+    loaded_grams = [round(live_state.get(c['id'], {}).get('weight_kg', 0) * GRAMS_PER_KG) for c in crews]
+    # 중량 한도가 없는 차에는 현재 적재품과 이번 계산의 전체 물량이 들어가는 상한을 준다.
+    total_grams = sum(round(x['kg'] * GRAMS_PER_KG) for x in info.values())
+    unrestricted_weight = max(loaded_grams) + total_grams
+    kcaps = [int(Decimal(str(limit)) * GRAMS_PER_KG) if limit else unrestricted_weight for limit in kg_caps]
+    vehicle_limits = {c['id']: (cap, kg) for c, cap, kg in zip(crews, caps, kcaps)}
+    common_limits = (min(caps), min(kcaps) if all(kg_caps) else unrestricted_weight)
     by_crew = {c['id']: c for c in crews}
     visits = []
     for r in reqs:
@@ -538,7 +595,8 @@ def plan(requests: list[dict], crews: list[dict], depot: dict, *, osrm_url: str 
         required = fixed_crews.get(r['id']) if fixed_plan is not None else required_crew.get(r['id'])
         point = (r["lat"], r["lon"])
         visits.append({"point": point, "last_point": point, "inside_min": 0, "pickup": _pickup_location(r), "required": required, "members": [(r, x["svc"])], "lo": lo, "hi": hi,
-                       "service": x["svc"], "volume": x["m3"], "kg": x["kg"], "must": bool(r.get("must_today")), "base": "BASE" in x["tags"]})
+                       "service": x["svc"], "volume": math.ceil(x["m3"] * scale), "grams": round(x["kg"] * GRAMS_PER_KG),
+                       "must": bool(r.get("must_today")), "base": "BASE" in x["tags"]})
     invalid_ids = {v['members'][0][0]['id'] for v in visits if v['hi'] - v['lo'] < v['service']}
     if invalid_ids:
         unassigned += [{'request_id': r['id'], 'reason': '방문 약속 시간보다 작업 시간이 깁니다. 시간을 조정하세요.', 'must_today': bool(r.get('must_today'))} for r in reqs if r['id'] in invalid_ids]
@@ -549,19 +607,13 @@ def plan(requests: list[dict], crews: list[dict], depot: dict, *, osrm_url: str 
         if not visits:
             return {'routes': [], 'matrix_source': None, 'unassigned': unassigned}
 
-    scale = 100  # 부피를 정수로 (0.01m³ 단위)
-    caps = [max(1, int(round(float(c.get("capacity_m3", 8)) * scale, 9))) for c in crews]  # 올림 없이 0.01m³ 단위로 내림
-    use_kg = any(cap > 0 for cap in kg_caps)
-    kcaps = [max(0, int(cap)) or 10 ** 6 for cap in kg_caps]
-    loaded_m3 = [round(live_state.get(c['id'], {}).get('volume_m3', 0) * scale) for c in crews]
-    loaded_kg = [live_state.get(c['id'], {}).get('weight_kg', 0) for c in crews]
     has_unload_site = bool(unload_site and unload_site.get("lat") is not None and unload_site.get("lon") is not None)
     use_end = bool(end_site and end_site.get("lat") is not None and end_site.get("lon") is not None)
     auto_unloads = max_unloads == "auto"
     use_unload = has_unload_site and (auto_unloads or max_unloads > 0)
     final_unload = has_unload_site and final_unload_return and not use_end
     unload_only = {k for k, crew in enumerate(crews)
-                   if fixed_plan is not None and not fixed_plan.get(crew['id']) and (loaded_m3[k] or loaded_kg[k])}
+                   if fixed_plan is not None and not fixed_plan.get(crew['id']) and (loaded_m3[k] or loaded_grams[k])}
     if unload_only and not final_unload:
         return {'routes': [], 'infeasible': True, 'matrix_source': None, 'unassigned': unassigned,
                 'route_issues': [{'crew_name': crews[k]['name'], 'message':
@@ -575,10 +627,10 @@ def plan(requests: list[dict], crews: list[dict], depot: dict, *, osrm_url: str 
     if use_unload:
         if auto_unloads:
             # 남은 모든 수거량을 한 번에 실을 수 있는 날은 중간 하차 노드를 만들 필요가 없다.
-            total_m3 = sum(math.ceil(v['volume'] * scale) for v in visits)
-            total_kg = sum(math.ceil(v['kg']) for v in visits)
+            total_m3 = sum(v['volume'] for v in visits)
+            visit_weight = sum(v['grams'] for v in visits)
             may_need_unload = any(total_m3 + loaded_m3[k] > caps[k] or
-                                  (use_kg and kg_caps[k] and total_kg + loaded_kg[k] > kcaps[k]) for k in range(len(crews)))
+                                  visit_weight + loaded_grams[k] > kcaps[k] for k in range(len(crews)))
             mid_limit = max(0, len(visits) - 1) if may_need_unload else 0
             if unload_duration:
                 opening, closing = uh or (0, 24 * 60)
@@ -635,8 +687,8 @@ def plan(requests: list[dict], crews: list[dict], depot: dict, *, osrm_url: str 
         b = matrix_index[visit['point']]
         if any(minutes is None or minutes > SAME_PLACE_TRAVEL_MIN for minutes in (travel_minutes[a][b], travel_minutes[b][a])):
             return False
-        weight = group['kg'] + visit['kg']
-        if group['volume'] + visit['volume'] > group_cap or (group_kg and weight > group_kg):
+        weight = group['grams'] + visit['grams']
+        if group['volume'] + visit['volume'] > group_cap or weight > group_kg:
             return False
         lo, hi = max(group['lo'], visit['lo']), min(group['hi'], visit['hi'])
         duration = group['service'] + group['inside_min'] + travel_minutes[a][b] + visit['service']
@@ -646,7 +698,7 @@ def plan(requests: list[dict], crews: list[dict], depot: dict, *, osrm_url: str 
             return False
         # 한 팀이 차고지에서 나와 묶음 작업과 복귀를 모두 끝낼 수 있는 경우에만 묶는다.
         for k, crew in enumerate(crews):
-            if group['required'] not in (None, crew['id']) or (kg_caps[k] > 0 and weight > kg_caps[k]):
+            if group['required'] not in (None, crew['id']) or weight > kcaps[k]:
                 continue
             departure = matrix_index[start_points[k]]
             return_to = matrix_index[end_point] if use_end else matrix_index[garage_points[k]]
@@ -669,9 +721,7 @@ def plan(requests: list[dict], crews: list[dict], depot: dict, *, osrm_url: str 
     # 자동 추천만 가까운 접수를 묶는다. 필수 건은 일반 접수의 배정 가능 여부와 분리한다.
     groups = []
     for visit in visits:
-        vehicle = by_crew.get(visit['required'])
-        group_cap = max(0.01, float(vehicle.get('capacity_m3', 8))) if vehicle else min_cap
-        group_kg = float(vehicle.get('capacity_kg') or 0) if vehicle else min_kg
+        group_cap, group_kg = vehicle_limits.get(visit['required'], common_limits)
         group = next((g for g in groups if can_group(g, visit, group_cap, group_kg)), None) if fixed_plan is None else None
         if group is None:
             groups.append({**visit, 'members': visit['members'].copy()})
@@ -682,7 +732,7 @@ def plan(requests: list[dict], crews: list[dict], depot: dict, *, osrm_url: str 
         group['lo'], group['hi'] = max(group['lo'], visit['lo']), min(group['hi'], visit['hi'])
         group['service'] += visit['service']
         group['volume'] += visit['volume']
-        group['kg'] += visit['kg']
+        group['grams'] += visit['grams']
         group['base'] = group['base'] or visit['base']
 
     def nodes_for(groups):
@@ -699,8 +749,8 @@ def plan(requests: list[dict], crews: list[dict], depot: dict, *, osrm_url: str 
             points.append(end_point)
         tail = [0] if use_end else []
         service = [0] + [g['service'] + g['inside_min'] for g in groups] + [unload_duration] * n_unloads + tail
-        demand = [0] + [round(g['volume'] * scale) for g in groups] + [-max(caps)] * n_unloads + tail
-        kdemand = [0] + [round(g['kg']) for g in groups] + [-max(kcaps)] * n_unloads + tail
+        demand = [0] + [g['volume'] for g in groups] + [-max(caps)] * n_unloads + tail
+        kdemand = [0] + [g['grams'] for g in groups] + [-max(kcaps)] * n_unloads + tail
         depot_nodes = {points[0]: 0}
         for coords in (*start_points, *return_points):
             if coords not in depot_nodes:
@@ -721,8 +771,10 @@ def plan(requests: list[dict], crews: list[dict], depot: dict, *, osrm_url: str 
     soft_scores = {r['id']: 3_000 * int(r.get('priority') or 0) + 300 * int(r.get('waiting_days') or 0)
                    + (20_000 if r.get('urgent') else 0) for r in reqs}
     soft_min = min(soft_scores.values(), default=0)
-    soft_scores = {rid: score - soft_min for rid, score in soft_scores.items()}
-    unload_cost = max(1, COST * unload_duration) if use_unload else 0
+    # 부피 정밀도가 달라져도 큰 짐 우선 비용과 업무 우선순위·하차 비용의 상대 비율을 보존한다.
+    cost_scale = scale // 100
+    soft_scores = {rid: (score - soft_min) * cost_scale for rid, score in soft_scores.items()}
+    unload_cost = max(1, COST * unload_duration) * cost_scale if use_unload else 0
     base_cost_limit = sum(v['base'] for v in visits) * max(caps) if base_first else 0
     soft_limit = sum(soft_scores.values()) + mid_limit * unload_cost + base_cost_limit
     drive_limit = sum(max(0, end - start) for start, end in zip(starts, ends))
@@ -862,7 +914,7 @@ def plan(requests: list[dict], crews: list[dict], depot: dict, *, osrm_url: str 
                     breaks.append((k, iv))
         dims = [("Load", demand, caps, max(caps), loaded_m3)]
         if use_kg:
-            dims.append(("Weight", kdemand, kcaps, max(kcaps), loaded_kg))
+            dims.append(("Weight", kdemand, kcaps, max(kcaps), loaded_grams))
         for name, dem, cp, mx, initial in dims:
             cb = model.RegisterUnaryTransitCallback(lambda i, dem=dem: dem[mgr.IndexToNode(i)])
             keep.append(cb)
@@ -926,7 +978,7 @@ def plan(requests: list[dict], crews: list[dict], depot: dict, *, osrm_url: str 
             # 두 노드 중 하나만 먼저 넣는 기본 탐색이 놓칠 수 있어, 복귀까지 가능한 시작 해도 검사한다.
             paths = [[] for _ in crews]
             last = start_nodes.copy()
-            clocks, volumes, weights = starts.copy(), loaded_m3.copy(), loaded_kg.copy()
+            clocks, volumes, weights = starts.copy(), loaded_m3.copy(), loaded_grams.copy()
             used_sites = 0
             crew_unloads = [0] * len(crews)
             order = sorted(range(1, n_groups + 1), key=lambda node: (not groups[node - 1]['must'], groups[node - 1]['hi'], groups[node - 1]['lo']))
@@ -998,7 +1050,7 @@ def plan(requests: list[dict], crews: list[dict], depot: dict, *, osrm_url: str 
             seed = []
             shared_unloads = iter(unload_nodes)
             for k, crew in enumerate(crews):
-                path, load, kg, count = [], loaded_m3[k], loaded_kg[k], 0
+                path, load, kg, count = [], loaded_m3[k], loaded_grams[k], 0
                 for rid in fixed_plan.get(crew["id"], []):
                     node = node_for[rid]
                     if load + demand[node] > caps[k] or kg + kdemand[node] > kcaps[k]:
@@ -1070,7 +1122,7 @@ def plan(requests: list[dict], crews: list[dict], depot: dict, *, osrm_url: str 
         if fixed_plan is not None:
             by_request = {g["members"][0][0]["id"]: (node, g) for node, g in enumerate(groups, start=1)}
             for k, crew in enumerate(crews):
-                clock, prev, volume, weight, unloads = starts[k], start_nodes[k], loaded_m3[k], loaded_kg[k], 0
+                clock, prev, volume, weight, unloads = starts[k], start_nodes[k], loaded_m3[k], loaded_grams[k], 0
                 ids = fixed_plan.get(crew["id"], [])
                 for rid in ids:
                     node, group = by_request[rid]
@@ -1148,7 +1200,7 @@ def plan(requests: list[dict], crews: list[dict], depot: dict, *, osrm_url: str 
             if nm.startswith("lunch"):
                 lunch_by[int(nm[5:])] = el.StartValue()
     for k, c in enumerate(crews):
-        idx, stops, load, kg, unloads = model.Start(k), [], loaded_m3[k], loaded_kg[k], 0
+        idx, stops, load, grams, unloads = model.Start(k), [], loaded_m3[k], loaded_grams[k], 0
         start_min = sol.Min(tdim.CumulVar(idx))
         drive_min, distance_km, work_minutes = 0, 0.0, 0
         estimated_legs, from_label = [], '출발'
@@ -1163,17 +1215,18 @@ def plan(requests: list[dict], crews: list[dict], depot: dict, *, osrm_url: str 
                 if stops or k in unload_only:
                     t = sol.Min(tdim.CumulVar(idx))
                     unload_after = {"eta": hhmm(t), "label": unload_site.get("label") or "반입지",
-                                    "volume_m3": round(load / scale, 2), "minutes": unload_duration}
+                                    "volume_m3": _display_volume(Decimal(load) / scale), "minutes": unload_duration}
                     if node in final_set:
                         unload_after["final"] = True
                     if stops:
                         stops[-1]["unload_after"] = unload_after
-                        stops[-1]["unload_kg"] = int(kg)
+                        stops[-1]["unload_kg"] = grams / GRAMS_PER_KG
                     else:
-                        detached_unload = {**unload_after, 'lat': unload_point[0], 'lon': unload_point[1]}
+                        detached_unload = {**unload_after, 'weight_kg': grams / GRAMS_PER_KG,
+                                           'lat': unload_point[0], 'lon': unload_point[1]}
                     unloads += 1
                     from_label = '최종 하차' if node in final_set else f'{len(stops)}번 뒤 하차'
-                load, kg = 0, 0
+                load, grams = 0, 0
             elif 1 <= node <= n_groups:
                 g = groups[node - 1]
                 work_minutes += g['service']
@@ -1192,10 +1245,11 @@ def plan(requests: list[dict], crews: list[dict], depot: dict, *, osrm_url: str 
                             estimated_legs.append(f'{len(stops)}번 → {len(stops) + 1}번')
                     previous_point = point
                     x = info[r["id"]]
-                    load += int(round(x["m3"] * scale)); kg += x["kg"]
+                    load += math.ceil(x["m3"] * scale)
+                    grams += round(x["kg"] * GRAMS_PER_KG)
                     pc = (crew_pref or {}).get(r["id"])
-                    stops.append({"request_id": r["id"], "eta": hhmm(t), "service_min": svc, "load_m3": round(load / scale, 2), "load_kg": int(kg),
-                                  "m3": round(x["m3"], 2), "kg": int(x["kg"]), "tags": x["tags"],
+                    stops.append({"request_id": r["id"], "eta": hhmm(t), "service_min": svc, "load_m3": _display_volume(Decimal(load) / scale),
+                                  "load_kg": grams / GRAMS_PER_KG, "m3": _display_volume(x["m3"]), "kg": x["kg"], "tags": x["tags"],
                                   "same_place": len(g["members"]),
                                   **({"same_pickup": len(g["members"])} if len(g['members']) > 1 and g['pickup'][2] else {}),
                                   **({"extra_work_min": r["extra_work_min"]} if r.get("extra_work_min") else {}),
@@ -1226,8 +1280,8 @@ def plan(requests: list[dict], crews: list[dict], depot: dict, *, osrm_url: str 
                        'start': hhmm(start_min), 'drive_min': drive_min, 'work_min': work_minutes,
                        **({'estimated_legs': estimated_legs} if estimated_legs else {}),
                        'duration_min': finish - start_min, 'distance_km': round(distance_km, 2),
-                       "capacity_m3": c.get("capacity_m3", 8), "capacity_kg": int(float(c.get("capacity_kg") or 0)), "unloads": unloads,
-                       "end_load_m3": round(load / scale, 2), "end_load_kg": int(kg),
+                       "capacity_m3": c.get("capacity_m3", 8), "capacity_kg": kg_caps[k], "unloads": unloads,
+                       "end_load_m3": _display_volume(Decimal(load) / scale), "end_load_kg": grams / GRAMS_PER_KG,
                        **({"lunch": {"start": lunch_at, "minutes": brk[2]}} if lunch_at else {})})
 
     road_reachable = set()
@@ -1260,14 +1314,14 @@ def plan(requests: list[dict], crews: list[dict], depot: dict, *, osrm_url: str 
         if r["id"] not in visited:
             vol, wkg = info[r["id"]]["m3"], info[r["id"]]["kg"]
             vehicle = by_crew.get(required_crew.get(r['id']))
-            max_m3 = float(vehicle.get('capacity_m3', 8)) if vehicle else cap_max
+            max_m3 = Decimal(str(vehicle.get('capacity_m3', 8) if vehicle else cap_max))
             max_kg = float(vehicle.get('capacity_kg') or 0) if vehicle else kcap_max
             disconnected = has_unreachable and r['id'] not in road_reachable
-            reason = ("적재 추정치(%.1fm³)가 차량 1대 용량(%.1fm³)보다 큼" % (vol, max_m3) if vol > max_m3
-                      else "무게 추정치(%dkg)가 차량 최대 적재 중량(%dkg)보다 큼" % (wkg, max_kg) if max_kg and wkg > max_kg
+            reason = (f"적재 추정치({_load_text(vol)}m³)가 차량 1대 용량({_load_text(max_m3)}m³)보다 큼" if vol > max_m3
+                      else f"무게 추정치({_load_text(wkg)}kg)가 차량 최대 적재 중량({_load_text(max_kg)}kg)보다 큼" if max_kg and wkg > max_kg
                       else ("도로 연결 불가: 마지막 수거 뒤 반입지 하차와 차고지 복귀를 마칠 수 없음" if final_nodes else
                             "도로 연결 불가: 가능한 수거팀의 출발지에서 방문한 뒤 종료지까지 운행할 수 없음") if disconnected
-                      else "적재 추정치(%.1fm³)가 남은 차량 용량을 넘음" % vol if vol > min(float(c.get("capacity_m3", 8)) for c in crews) / 2 and not use_unload
+                      else f"적재 추정치({_load_text(vol)}m³)가 남은 차량 용량을 넘음" if vol > min(volume_caps) / 2 and not use_unload
                       else "도로 연결·근무시간·방문 약속 등 배정 조건을 함께 만족하는 노선을 찾지 못함" if has_unreachable
                       else "근무시간·방문 약속 시간 안에 들어가지 않음 (우선순위가 낮아 제외)")
             if r.get("must_today"):

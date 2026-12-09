@@ -1436,18 +1436,21 @@ class Handler(BaseHTTPRequestHandler):
 
     @endpoint("GET", "volumes", VIEW)
     def ep_volumes(self, qs):
-        """자주 쓴 품목의 부피·무게 추정과 보정값."""
+        """품목별 부피·무게의 기준과 보정값. all=1은 수수료표 전체."""
         ov = S.volume_overrides(self.c)
-        ids = list(dict.fromkeys(S.fee_usage(self.c, 20) + list(ov)))
+        weights = S.weight_overrides(self.c)
+        recent = S.fee_usage(self.c, 20)
+        ids = S.FEE_ROWS if qs.get("all") == "1" else dict.fromkeys([*recent, *ov, *weights])
         rows = []
         for i in ids:
             if i not in S.FEE_ROWS:
                 continue
             fr = S.FEE_ROWS[i]
-            one = {"name": fr["name"], "spec": fr["spec"], "qty": 1}
+            base = routing.handling_of(fr)
             rows.append({"fee_rate_id": i, "name": fr["name"], "spec": fr["spec"], "unit_label": fr["unit_label"],
-                         "estimate": routing.volume_of(one), "kg": routing.weight_of(one),
-                         "tags": [routing.TAG_LABEL[t] for t in routing.tags_of([one])], "override": ov.get(i)})
+                         "category": fr["category"], "frequent": i in recent, "estimate": base["m3"], "kg": base["kg"],
+                         "tags": [routing.TAG_LABEL[t] for t in routing.tags_of([fr])],
+                         "override": ov.get(i), "override_kg": weights.get(i)})
         return rows
 
     @endpoint("GET", "load-check", VIEW)
@@ -2155,10 +2158,12 @@ class Handler(BaseHTTPRequestHandler):
 
     @endpoint("POST", "volumes", ADMIN)
     def ep_volume_save(self, qs):
-        """품목 부피 보정 저장."""
+        """품목 한 단위의 부피·무게 보정 저장 또는 개별 복원."""
         d = self.json_body()
-        S.save_volume_override(self.c, d.get("fee_rate_id", ""), d.get("m3"))
-        return {"ok": True}
+        if not isinstance(d, dict):
+            raise S.UserError("품목과 보정할 값을 확인해 주세요.")
+        values = {key: d[key] for key in ("m3", "kg") if key in d}
+        return {"ok": True, **S.save_load_overrides(self.c, d.get("fee_rate_id"), values, d.get("expected"))}
 
     @endpoint("POST", "qrtest", CREW)
     def ep_qrtest(self, qs):
@@ -2690,6 +2695,7 @@ class Handler(BaseHTTPRequestHandler):
             osrm_url, osrm_status = S.local_osrm(c, retry=retry_osrm)
             kakao_key = S.secret(c, "kakao_rest_key") if method == "KAKAO" else ""
             ov = S.volume_overrides(c)
+            weights = S.weight_overrides(c)
             context = DP.resolve(reqs, crews, A.list_dongs(c), st['depot'], st['end_site'],
                                  keep_dong_crews=st['capacity']['prefer_dong_crew'])
             road_basis = DW.road_history_basis(c)
@@ -2717,7 +2723,7 @@ class Handler(BaseHTTPRequestHandler):
             res = routing.plan(reqs, plan_crews, st["depot"], osrm_url=osrm_url, osrm_status=osrm_status, service_base=st["service_min_base"],
                            travel_method=method, kakao_key=kakao_key,
                            service_per_item=st["service_min_per_item"], time_limit_s=routing.clamp_time_limit(d.get("time_limit") or min(20, max(5, len(reqs) // 10))),
-                           volume_overrides=ov, unload_site=st["unload_site"], unload_min=st["unload_min"],
+                           volume_overrides=ov, weight_overrides=weights, unload_site=st["unload_site"], unload_min=st["unload_min"],
                            max_unloads=st["max_unloads"], end_site=st["end_site"], final_unload_return=True, crew_pref=pref,
                            unload_hours=st["unload_hours"], lunch=st["lunch"], base_first=st["base_first"],
                            crew_depots=context['crew_depots'], crew_required=required, fixed_plan=fixed if ids or live_state or review is None else None,
@@ -2750,8 +2756,7 @@ class Handler(BaseHTTPRequestHandler):
                                      "lon": r["lon"], "must_today": r["must_today"], "appt": [r["appt_start"], r["appt_end"]],
                                      "status": r["status"], "dong": r["dong"], "pref_crew_id": pref.get(r["id"]), 'required_crew_id': context['crew_required'].get(r['id']),
                                      "items": [f'{i["name"]} {i["spec"]} {i["qty"]}' for i in r.get("items", [])],
-                                     "m3": round(sum(routing.volume_of(i, ov) for i in r.get("items", [])), 2),
-                                     "kg": int(sum(routing.weight_of(i) for i in r.get("items", []))),
+                                     **routing.load_totals(r.get("items", []), ov, weights, with_units=True),
                                      "tags": routing.tags_of(r.get("items", []))} for r in reqs}
         return res
 

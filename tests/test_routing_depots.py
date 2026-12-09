@@ -172,7 +172,7 @@ class RoutingDepotTests(unittest.TestCase):
         self.assertEqual([s['request_id'] for s in route['stops']], ['r1', 'r2'])
         self.assertEqual(route['unloads'], 1)
         self.assertEqual(route['stops'][0]['unload_kg'], 20)
-        self.assertEqual(route['stops'][0]['unload_after']['volume_m3'], 0)
+        self.assertEqual(route['stops'][0]['unload_after']['volume_m3'], .004)
 
     def test_request_count_precedes_urgent_weight(self):
         self.crews = self.crews[:1]

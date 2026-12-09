@@ -210,6 +210,40 @@ class DispatchResponseTests(unittest.TestCase):
         self.assertEqual(body["date"], "2026-11-09")
         self.assertEqual(body["plan"]["c1"][0]["request_id"], "route-2026-11-09")
 
+    def test_calibrated_load_preview_keeps_fractional_units_through_unload(self):
+        self.page.evaluate("""() => {
+          const base = window.fetch;
+          window.fetch = async (url, options) => {
+            const response = await base(url, options);
+            if (url !== '/api/route') return response;
+            const plan = await response.json(), truck = plan.routes[0];
+            truck.capacity_kg = window.withoutWeightLimit ? 0 : 127;
+            plan.uses_weight = !!truck.capacity_kg;
+            truck.stops = Array.from({length:12}, (_,i) => {
+              const id = 'fraction-' + i;
+              plan.requests[id] = {name:'가상 수거',address:'가상길',m3:i < 10 ? 0.123 : 0.004,
+                ...(i < 10 ? {volume_ml:123400} : {}),
+                kg:i < 10 ? 12.7 : i === 10 ? 0.001 : 1.3,appt:[],items:[]};
+              return {request_id:id,eta:'09:10',
+                ...(i === 10 ? {unload_after:{eta:'12:00',minutes:5,label:'가상 반입지',volume_m3:0.044}} : {})};
+            });
+            return new Response(JSON.stringify(plan), {headers:{'Content-Type':'application/json'}});
+          };
+        }""")
+        self.page.get_by_role("button", name="노선 계산", exact=True).click()
+        expect(self.page.locator('[data-request-id="fraction-11"]')).to_be_visible()
+        route = self.page.evaluate("__D.screenDispatch.s.plan.routes[0]")
+        self.assertEqual(route['overAt'], 10, '127kg와 같으면 허용하고 0.001kg 초과부터 알린다')
+        self.assertEqual((route['stops'][9]['load_m3'], route['stops'][9]['load_kg']), (1.234, 127))
+        self.assertEqual(route['stops'][10]['unload_after']['volume_m3'], 1.238)
+        self.assertEqual(route['stops'][10]['unload_kg'], 127.001)
+        self.assertEqual((route['end_load_m3'], route['end_load_kg']), (0.004, 1.3))
+        expect(self.page.locator('.over-note')).to_contain_text('11번부터')
+        self.page.evaluate('window.withoutWeightLimit = true')
+        self.page.get_by_role("button", name="노선 계산", exact=True).click()
+        expect(self.page.locator('.over-note')).to_have_count(0)
+        expect(self.page.get_by_text('127.001kg 비움', exact=False)).to_be_visible()
+
     def test_date_change_during_confirmation_lookup_prevents_assignment(self):
         self.page.get_by_role("button", name="노선 계산", exact=True).click()
         self.page.wait_for_function("__C.pendingActions.size === 0")

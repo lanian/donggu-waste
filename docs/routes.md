@@ -98,7 +98,7 @@
 | `close` | ✓ | ✓ | ✓ | ✓ |  | read |  | LIST | 마감 점검 요약(수거팀은 자기 팀 범위). |
 | `registration-qr` | ✓ |  |  |  |  | read |  |  | 기기 등록 QR 이미지. |
 | `unloads` | ✓ | ✓ | ✓ | ✓ |  | read |  |  | 그날 하차 기록(수거팀은 자기 팀만). |
-| `volumes` | ✓ | ✓ |  | ✓ |  | read |  |  | 자주 쓴 품목의 부피·무게 추정과 보정값. |
+| `volumes` | ✓ | ✓ |  | ✓ |  | read |  |  | 품목별 부피·무게의 기준과 보정값. all=1은 수수료표 전체. |
 | `load-check` | ✓ | ✓ |  | ✓ |  | read |  |  | 적재 점검(기간). |
 | `fee-usage` | ✓ | ✓ | ✓ | ✓ |  | read |  |  | 자주 쓴 품목. |
 | `qrtests` | ✓ | ✓ | ✓ | ✓ |  | read |  |  | QR 실측 목록. |
@@ -210,7 +210,7 @@
 | `requests/{id}/payments` | ✓ | ✓ |  |  |  | write |  |  | 수납·환불 기록. |
 | `payments/{id}/void` | ✓ | ✓ |  |  |  | write |  |  | 수납 기록 취소. |
 | `unloads` | ✓ | ✓ | ✓ |  |  | write |  |  | 하차 기록(수거팀은 자기 팀만). |
-| `volumes` | ✓ |  |  |  |  | write |  |  | 품목 부피 보정 저장. |
+| `volumes` | ✓ |  |  |  |  | write |  |  | 품목 한 단위의 부피·무게 보정 저장 또는 개별 복원. |
 | `qrtest` | ✓ | ✓ | ✓ |  |  | write |  |  | QR 실측 시험 만들기. |
 | `qrtest/{id}/result` | ✓ | ✓ | ✓ |  |  | write |  |  | QR 실측 결과 기록. |
 | `users` | ✓ |  |  |  |  | write |  |  | 사용자 만들기(임시 비밀번호). |

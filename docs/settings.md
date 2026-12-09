@@ -24,6 +24,7 @@
 | `lunch` | `null` | 노선 | config | 예 | 쉬는(점심) 시간 창 {start, end, minutes}. 비우면 없음. |
 | `base_first` | `true` | 노선 | config | 예 | 차고지에서 가까운 곳부터 도는 쪽을 먼저 고려. |
 | `volume_overrides` | `{}` | 노선 | fees |  | 품목(수수료표 ID)별 부피 보정(m³). 노선 적재 계산에 쓴다. |
+| `weight_overrides` | `{}` | 노선 | fees |  | 품목(수수료표 ID)별 한 단위 무게 보정(kg). 차량 중량 한도와 하차 추정에 쓴다. |
 | `ext_juso_search_key` | (비밀) | 외부 서비스 | config |  | 외부 서비스 주소 검색 승인키. 화면에는 가린 값만 보낸다. |
 | `ext_juso_coord_key` | (비밀) | 외부 서비스 | config |  | 외부 서비스 좌표 승인키. 화면에는 가린 값만 보낸다. |
 | `ext_kakao_rest_key` | (비밀) | 외부 서비스 | config |  | 외부 서비스 카카오모빌리티 REST 키. 화면에는 가린 값만 보낸다. |

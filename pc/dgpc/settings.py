@@ -137,6 +137,7 @@ register("unload_hours", None, "반입지가 받는 시간 {start, end}(HH:MM). 
 register("lunch", None, "쉬는(점심) 시간 창 {start, end, minutes}. 비우면 없음.", _opt(_hhmm_window), expose=True, group="노선")
 register("base_first", True, "차고지에서 가까운 곳부터 도는 쪽을 먼저 고려.", lambda v: isinstance(v, bool), expose=True, group="노선")
 register("volume_overrides", {}, "품목(수수료표 ID)별 부피 보정(m³). 노선 적재 계산에 쓴다.", _is_dict, group="노선", owner="fees")
+register("weight_overrides", {}, "품목(수수료표 ID)별 한 단위 무게 보정(kg). 차량 중량 한도와 하차 추정에 쓴다.", _is_dict, group="노선", owner="fees")
 for _k, _label in EXTERNAL_KEYS.items():
     register("ext_" + _k, "", f"외부 서비스 {_label}. 화면에는 가린 값만 보낸다.", _is_str, secret=True, group="외부 서비스")
 register("vworld_enabled", False, "VWorld 위치 참고 조회 사용. 결과를 접수·초안·QR에 반영하지 않는다.", lambda v: isinstance(v, bool), group="외부 서비스")

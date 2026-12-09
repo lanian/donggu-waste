@@ -311,6 +311,9 @@ def route_inputs(con, date: str, request_ids, crew_ids) -> dict:
                                       'unload_site', 'unload_min', 'max_unloads', 'unload_hours', 'lunch', 'base_first', 'capacity')}
     options.update(crews=sorted(profiles, key=lambda c: c['id']), volumes=S.volume_overrides(con),
                    travel_method=S.travel_method(con), road_revision=S.managed_road_revision(con))
+    weights = S.weight_overrides(con)
+    if weights:
+        options['weights'] = weights
     signature = hashlib.sha256(json.dumps(options, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
     revisions = {r['crew_id']: r['v'] for r in C.rows(con, 'SELECT crew_id,MAX(assign_ver) AS v FROM assignment_batch WHERE work_date=? GROUP BY crew_id', (date,))
                  if r['crew_id'] in crew_ids}
@@ -382,16 +385,17 @@ def prepare_route(con, user: dict, data: dict) -> dict:
             "settings": settings, 'route_context': context, "road_basis": road_history_basis(con),
             "osrm_url": osrm_url, "osrm_status": osrm_status,
             "method": method, "kakao_key": S.secret(con, "kakao_rest_key") if method == "KAKAO" else "",
-            "overrides": S.volume_overrides(con)}
+            "overrides": S.volume_overrides(con), "weight_overrides": S.weight_overrides(con)}
 
 
 def calculate(prepared: dict) -> dict:
     reqs, crews, settings, ov = prepared["requests"], prepared["crews"], prepared["settings"], prepared["overrides"]
+    weights = prepared.get("weight_overrides", {})
     context = prepared['route_context']
     pref = context['crew_defaults']
     result = routing.plan(reqs, crews, settings["depot"], osrm_url=prepared["osrm_url"], osrm_status=prepared["osrm_status"], service_base=settings["service_min_base"],
                           travel_method=prepared["method"], kakao_key=prepared["kakao_key"], service_per_item=settings["service_min_per_item"],
-                          time_limit_s=routing.clamp_time_limit(min(20, max(5, len(reqs) // 10))), volume_overrides=ov,
+                          time_limit_s=routing.clamp_time_limit(min(20, max(5, len(reqs) // 10))), volume_overrides=ov, weight_overrides=weights,
                           unload_site=settings["unload_site"], unload_min=settings["unload_min"], max_unloads=settings["max_unloads"],
                           end_site=settings["end_site"], final_unload_return=True, crew_pref=pref, unload_hours=settings["unload_hours"],
                           lunch=settings["lunch"], base_first=settings["base_first"],
@@ -400,8 +404,8 @@ def calculate(prepared: dict) -> dict:
     result["requests"] = {r["id"]: {"receipt_no": r["receipt_no"], "name": r["name"], "address": r["address"], "spot_note": r["spot_note"], "lat": r["lat"], "lon": r["lon"],
                                      "must_today": r["must_today"], "appt": [r["appt_start"], r["appt_end"]], "status": r["status"], "dong": r["dong"],
                                      "pref_crew_id": pref.get(r["id"]), "items": [f'{i["name"]} {i["spec"]} {i["qty"]}' for i in r.get("items", [])],
-                                     "m3": round(sum(routing.volume_of(i, ov) for i in r.get("items", [])), 2),
-                                     "kg": int(sum(routing.weight_of(i) for i in r.get("items", []))), "tags": routing.tags_of(r.get("items", []))} for r in reqs}
+                                     **routing.load_totals(r.get("items", []), ov, weights, with_units=True),
+                                     "tags": routing.tags_of(r.get("items", []))} for r in reqs}
     histories = AS.route_histories(result, reqs, prepared["road_basis"], prepared["osrm_url"], prepared["osrm_status"])
     result["basis"] = {**prepared["basis"], "proof": _proof({**prepared["proof"], "histories": histories})}
     return result
