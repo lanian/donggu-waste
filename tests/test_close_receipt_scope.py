@@ -84,11 +84,14 @@ class CloseReceiptScope(unittest.TestCase):
         card = peer_sync.configure(db, {"enabled": True, "scope": B, "label": B,
                                         "host": "127.0.0.1", "port": sync_fixture.free_port()})["card"]
         peer_sync.approve(db, {"card": self.b[2], "scope": A})
+        peer_sync.approve(self.dong, {"card": card, "scope": B})
         peer_sync.approve(self.hq, {"card": card, "scope": B})
         peer_sync.approve(db, {"card": self.a[2], "scope": B})
         runtime = peer_sync.Runtime(db, threading.RLock(), interval=90)
         self.addCleanup(runtime.close)
         self.a[1].listen()
+        self.b[1].listen()
+        runtime.listen()
         return db, card, runtime
 
     def test_transferred_levy_and_later_payment_are_signed_once_and_keep_each_frozen_round(self):
@@ -99,8 +102,8 @@ class CloseReceiptScope(unittest.TestCase):
         for seq, paid in ((1, 0), (2, 7000)):
             if paid:
                 service.add_payment(self.dong, rid, {"amount": paid, "method": "현장 현금", "paid_on": DAY})
-            self.receive(db, self.b[2]["node_id"], peer_close.outbound(self.dong, B))
-            self.receive(self.hq, self.b[2]["node_id"], peer_close.outbound(self.dong, "*"))
+            runtime.sync_one(self.b[2]["node_id"])
+            self.a[1].sync_one(self.b[2]["node_id"])
             displayed = close.day_summary(db, DAY)["peer"]["by_dong"][B]
             self.assertEqual((displayed["total"], displayed["levied"], displayed["paid"]), (1, 15000, paid))
             close.close_day(db, DAY)
@@ -114,8 +117,7 @@ class CloseReceiptScope(unittest.TestCase):
             statement = proof.statements_for_day(db, proof.identity(db), B, DAY)[-1]
             self.assertEqual(statement["digest"], peer_close.receipt_digest(B, frozen, refs))
             self.assertNotEqual(statement["digest"], proof.summary_digest(B, frozen, refs["reviewed"]))
-            manifest = peer_close.outbound(db, "*")
-            self.receive(self.hq, card["node_id"], manifest)
+            self.a[1].sync_one(card["node_id"])
             runtime.sync_one(self.a[2]["node_id"])
             received, details = (json.loads(v) for v in self.hq.execute("""SELECT figures_json,live_json FROM peer_close_day
                 WHERE work_date=? AND peer_id=?""", (DAY, card["node_id"])).fetchone())
