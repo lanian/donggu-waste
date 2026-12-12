@@ -17,6 +17,11 @@ import subprocess
 import sys
 import zipfile
 
+if __package__:
+    from . import release_check
+else:
+    import release_check
+
 ROOT = Path(__file__).resolve().parent.parent
 BUILD = ROOT / "build" / "desktop"
 DIST = ROOT / "dist" / "desktop"
@@ -122,7 +127,7 @@ def sha256_file(path: Path) -> str:
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
-def write_release_info(directory: Path) -> None:
+def write_release_info(directory: Path, verified_source: dict | None = None) -> None:
     distributions = {}
     licenses = ["동구 대형폐기물 PC — 포함된 외부 구성 요소", ""]
     for name in runtime_distributions():
@@ -140,6 +145,8 @@ def write_release_info(directory: Path) -> None:
         "_internal과 동봉된 osrm-pack 폴더를 포함해 압축 해제 폴더 전체를 함께 보관하세요.\n"
         "업무 자료 위치는 실행 앱에 표시됩니다. 기존 자료는 자료 폴더 선택으로 연결하세요.\n"
         "새 버전을 받을 때 프로그램 폴더만 교체하고 업무 자료 폴더는 삭제하지 마세요.\n\n"
+        "0.14.72는 기존 장부를 열면 구조를 23으로 갱신합니다. 이전 프로그램은 갱신된 장부를 열 수 없습니다.\n"
+        "먼저 암호화 백업과 복구 수단을 확인하세요. 이전판으로 돌아갈 때는 변경 전 백업을 별도 자료 폴더에 복구하세요.\n\n"
         "본청과 동에서 각각 업무 PC를 실행할 때는 PC마다 별도의 업무 자료 폴더를 사용하세요.\n"
         "기관망에서 자료를 주고받으려면 양쪽 PC의 운영 관리자가 설정 → PC 간 동기화에서 연결카드와 공유할 동을 확인하세요. "
         "두 PC가 함께 켜지면 그동안 접수한 내용이 교환됩니다.\n",
@@ -160,7 +167,9 @@ def write_release_info(directory: Path) -> None:
         "점검 전용 모드는 업무 자료나 비밀번호를 열지 않으며 서버를 실행하지 않습니다.\n",
         encoding="utf-8-sig")
     manifest = {"python": sys.version.split()[0], "pyinstaller": metadata.version("pyinstaller"),
-                "runtime_distributions": distributions, "files": {}}
+                "runtime_distributions": distributions, "files": {}, "release_verified": verified_source is not None}
+    if verified_source is not None:
+        manifest.update(verified_source)
     for path in assert_public_files(directory):
         manifest["files"][path.relative_to(directory).as_posix()] = {
             "bytes": path.stat().st_size, "sha256": sha256_file(path)}
@@ -184,17 +193,22 @@ def main() -> None:
     parser.add_argument("--dist-dir", type=Path, help="dist/desktop 내부의 배포 출력 폴더 (상대 경로는 저장소 기준)")
     parser.add_argument("--osrm-pack", type=Path, help="동봉할 Windows OSRM 및 광주권 MLD 자료 팩 폴더")
     parser.add_argument("--osrm-edit-kit", type=Path, help="동봉 도로 팩과 같은 원본 및 Windows 도로 편집 도구 폴더")
+    parser.add_argument("--release-commit", help="정식 배포 기준의 전체 커밋 해시. 미지정 시 시험 빌드")
+    parser.add_argument("--release-version", help="목표 버전. --release-commit과 함께 지정")
     args = parser.parse_args()
+    if args.release_version is not None and not args.release_commit:
+        parser.error("--release-version과 함께 --release-commit을 지정하세요.")
     distribution = resolve_dist_dir(args.dist_dir)
     app = distribution / "Donggu-PC"
     if not app.resolve().is_relative_to(distribution):
         raise ValueError("기존 앱 폴더가 선택한 배포 출력 바깥을 가리킵니다.")
     pack = args.osrm_pack
+    extra_bytes = 0
     if pack is not None:
         pack = (ROOT / pack).resolve()
         if pack.is_relative_to(app) or app.is_relative_to(pack):
             raise ValueError('OSRM 팩 입력은 빌드가 다시 만드는 프로그램 폴더와 분리해 주세요.')
-        osrm_pack_files(pack)
+        extra_bytes += sum((pack / path).stat().st_size for path in osrm_pack_files(pack))
     edit_kit = args.osrm_edit_kit
     edit_files = []
     if edit_kit is not None:
@@ -204,6 +218,16 @@ def main() -> None:
         if edit_kit.is_relative_to(app) or app.is_relative_to(edit_kit):
             raise ValueError('도로 편집 입력은 빌드가 다시 만드는 프로그램 폴더와 분리해 주세요.')
         edit_files = osrm_edit_kit_files(edit_kit, pack)
+        extra_bytes += sum((edit_kit / path).stat().st_size for path in edit_files)
+    verified = None
+    if args.release_commit is not None:
+        verified = release_check.preflight(ROOT, distribution, args.release_commit, args.release_version,
+                                           extra_bytes=extra_bytes)
+        print(f"배포 기준 {verified['app_version']} · {verified['commit']} · 변경 0개")
+        print("현재 바로가기 대상 (변경 없음) " + release_check.shortcut_target())
+        print("배포 출력 " + str(distribution), flush=True)
+    else:
+        print("시험 빌드입니다. 배포하려면 --release-commit과 --release-version으로 기준을 확인하세요.")
     if app.exists():
         assert_public_files(app)  # --noconfirm이 기존 폴더를 정리하기 전에 업무 자료를 보호한다.
     if sys.platform != "win32":
@@ -233,7 +257,14 @@ def main() -> None:
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(edit_kit / relative, destination)
         osrm_edit_kit_files(app / 'osrm-edit-kit', app / 'osrm-pack')
-    write_release_info(app)
+    if verified is not None:
+        if release_check.source_info(ROOT, args.release_commit, args.release_version) != verified:
+            raise ValueError("빌드 도중 배포 기준이 달라졌습니다.")
+        write_release_info(app, verified)
+        size = sum(path.stat().st_size for path in app.rglob('*') if path.is_file())
+        release_check.require_space(distribution, size + 256 * release_check.MIB)
+    else:
+        write_release_info(app)
     archive = distribution / "Donggu-PC-windows-x64.zip"
     zip_distribution(app, archive)
     print("실행 앱: " + str(app / "Donggu-PC.exe"))

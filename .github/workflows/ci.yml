@@ -54,6 +54,7 @@ jobs:
             python tools/check_version.py
           fi
       - run: python tests/test_version_gate.py
+      - run: python tests/test_release_preflight.py
 
   test:
     name: 단위·로직 시험 (Linux)
@@ -119,6 +120,7 @@ jobs:
       - run: python tests/test_road_edit_build.py
       - run: python tests/test_road_rules_manager.py
       - run: python tests/test_road_backup.py
+      - run: python tests/test_backup_offices.py
       - run: python tests/test_road_rules_api.py
       - run: python tests/test_default_dongs.py
       - run: python tests/test_dong_order.py
@@ -151,6 +153,12 @@ jobs:
       - run: python tests/test_collection_trace.py
       - run: python tests/test_label_auto.py
       - run: python tests/test_label_auto_api.py
+      - run: python tests/test_item_load_api.py
+      - run: python tests/test_item_load_routing.py
+      - run: python tests/test_item_load_dispatch.py
+      - run: python tests/test_dispatch_revalidation.py
+      - run: python tests/test_route_final_times.py
+      - run: python tests/test_refund_integrity.py
       - run: python tests/test_official_templates.py
       - run: python tests/test_official_forms.py
       - run: python tests/test_official_forms_api.py
@@ -180,6 +188,9 @@ jobs:
           python tests/test_peer_sync.py
           python tests/test_peer_offices.py
           python tests/test_peer_introductions.py
+          python tests/test_peer_pair_wire.py
+          python tests/test_peer_pairing.py
+          python tests/test_peer_pairing_offices.py
           python tests/test_peer_transferred_close.py
 
   e2e:
@@ -206,6 +217,9 @@ jobs:
           - test_dong_centers_ui
           - test_pc_menu_dismiss
           - test_fee_calculator_ui
+          - test_item_load_ui
+          - test_dispatch_revalidation_ui
+          - test_guest_audit_mobile
           - test_pc_collection_ui
           - test_completed_pickup_qr
           - test_pc_field_import_ui
@@ -215,6 +229,7 @@ jobs:
           - test_mobile_sticker_check
           - test_mobile_auto_lock
           - test_mobile_update
+          - test_review_recovery_ui
           - test_mobile_home_ui
           - test_mobile_list_cards
           - test_mobile_list_filters
@@ -389,7 +404,8 @@ jobs:
       - name: Windows 실행 앱 생성·실제 EXE 시험
         if: runner.os == 'Windows'
         run: |
-          python tools/build_desktop.py
+          python tools/build_desktop.py --release-commit "$GITHUB_SHA"
+          python tools/release_check.py --commit "$GITHUB_SHA" --archive dist/desktop/Donggu-PC-windows-x64.zip
           python tests/test_desktop_bundle.py --exe dist/desktop/Donggu-PC/Donggu-PC.exe
           python tests/test_desktop_bundle.py --exe dist/desktop/Donggu-PC/Donggu-PC.exe --legacy-dongs
           python tests/test_desktop_checker_bundle.py --exe dist/desktop/Donggu-PC/Donggu-PC.exe
@@ -434,6 +450,7 @@ jobs:
     timeout-minutes: 15
     permissions:
       actions: read
+      contents: read
       pages: write
       id-token: write
     env:
@@ -448,7 +465,11 @@ jobs:
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with: { python-version: '${{ env.PYTHON_VERSION }}' }
       - uses: actions/configure-pages@v6
+      - name: 공개할 파일과 기준 커밋 확인
+        run: python tools/release_check.py --commit "$GITHUB_SHA"
       - id: upload
         uses: actions/upload-pages-artifact@v5
         with:
@@ -471,6 +492,10 @@ jobs:
         uses: actions/deploy-pages@v4
         with:
           artifact_name: ${{ env.PAGES_ARTIFACT }}
+      - name: 실제 공개 앱과 서비스 워커 전체 대조
+        env:
+          PAGE_URL: ${{ steps.deployment.outputs.page_url }}
+        run: python tools/release_check.py --commit "$GITHUB_SHA" --url "$PAGE_URL" --attempts 6
       - name: 배포 기록
         run: |
           {
