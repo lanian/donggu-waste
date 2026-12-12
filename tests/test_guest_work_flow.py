@@ -143,7 +143,7 @@ def main():
             phone.evaluate("window.finishPhoto()")
             phone.wait_for_function("!document.querySelector('.guest-work-form')")
             phone.evaluate("location.hash = '#/guest-list'")
-            phone.get_by_role("button", name="입력 중인 수거 결과 이어쓰기").click()
+            phone.get_by_role("button", name="입력 중인 1번 수거 결과 이어쓰기", exact=True).click()
             phone.wait_for_function("""() => document.querySelector('img[alt="수거 후 사진"]')?.naturalWidth === 64""",
                                     timeout=5000)
             phone.get_by_label("변동·미수거 사유").fill("수거지에 두 개 배출")

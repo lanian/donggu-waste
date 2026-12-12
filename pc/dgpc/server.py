@@ -2849,6 +2849,7 @@ class Handler(BaseHTTPRequestHandler):
                 if mode == "team":
                     controls = '<p>팀 목록 QR은 마감 전인 오늘 또는 이후 날짜의 최신 배차에서 발급할 수 있습니다.</p>'
                     if can_issue:
+                        AS.require_current_route(CON, b["id"])
                         controls = f'''<p>열쇠 쪽지와 팀 목록을 별도 용지로 인쇄합니다. 두 장을 함께 가진 사람은 배출 주소를 열고 현장 결과를 기록할 수 있습니다. 담당 수거원에게 직접 건네세요.</p>
 <button id="issue" data-batch="{e(b['id'])}">팀 목록 QR 발급</button> <button id="print" disabled>인쇄</button>
 <p role="status" id="paper-status"></p><script type="module" src="/screens/team-print.js"></script>'''
@@ -2871,6 +2872,13 @@ class Handler(BaseHTTPRequestHandler):
                 can_route = queries and (not history or history['state'] == 'CURRENT')
                 endpoint, road_status = S.local_osrm(CON) if can_route else ("", "")
         except S.UserError as error:
+            if isinstance(error, S.StaleError) and error.info.get("code") == "ROUTE_REVIEW_NEEDED":
+                action = (f'<a href="/#/dispatch?date={e(b["work_date"])}">배정·노선 열기</a>'
+                          if can_issue else '담당자에게 최신 배차표를 요청하세요.')
+                page = f'''<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>배차 재확인</title>
+<link rel="stylesheet" href="/print.css"></head><body><main><h1>배차표 인쇄와 QR 발급을 보류했습니다</h1>
+<p class="warn" role="alert">{e(str(error))}</p><p>{action}</p></main></body></html>'''
+                return self.send_bytes(page.encode(), "text/html; charset=utf-8", 409)
             if not protected:
                 raise
             page = f'''<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>배차표 인쇄</title>

@@ -538,6 +538,12 @@ def _detached_final(history, final=None):
     return {**site, 'depot': history['end'], 'stop_count': 0}
 
 
+def require_current_route(con, batch_id: str):
+    if dispatch_review.pending(con, batch_id):
+        raise StaleError("접수 변경으로 차량 한도·담당 동·방문 시간을 다시 확인해야 합니다. 배정·노선에서 노선을 다시 계산하고 확정하세요.",
+                         code='ROUTE_REVIEW_NEEDED')
+
+
 def _read_daylist(con, batch_id: str):
     from dgpc.pc_collection import SOURCE as pc_collection_source
 
@@ -546,9 +552,7 @@ def _read_daylist(con, batch_id: str):
         raise UserError("배정을 찾을 수 없습니다.")
     if b["status"] != "ACTIVE":
         raise UserError("새 배정 버전이 있습니다. 최신 배정으로 전송하세요.")
-    if dispatch_review.pending(con, batch_id):
-        raise StaleError("접수 변경으로 차량 한도·담당 동·방문 시간을 다시 확인해야 합니다. 배정·노선에서 노선을 다시 계산하고 확정하세요.",
-                         code='ROUTE_REVIEW_NEEDED')
+    require_current_route(con, batch_id)
     stops = []
     pc_completed = set()
     # 배정 확정 때 저장한 반입지 경유(하차) 위치: 그 지점을 마친 뒤 반입지에 들른다

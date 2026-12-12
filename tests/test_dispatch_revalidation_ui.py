@@ -33,6 +33,16 @@ def main():
                 expect(team.get_by_role('link', name='배정·노선 열기')).to_have_attribute('href', '#/dispatch?date=' + app.day)
                 for label in ('현장 업무 QR', '팀 목록 QR 인쇄', '배차표 인쇄', '미등록폰 조회용 QR'):
                     expect(team.get_by_role('button', name=label, exact=True)).to_have_count(0)
+                # 인쇄 주소를 즐겨찾기나 이전 창에서 다시 열어도 옛 배차를 발급할 수 있는 것처럼 보이면 안 된다.
+                printed = context.new_page()
+                for mode in ('protected', 'plain', 'team'):
+                    response = printed.goto(origin + 'print/batch/' + batch[:8] + '?mode=' + mode)
+                    expect(printed.get_by_role('alert')).to_contain_text('다시 계산', timeout=3000)
+                    expect(printed.locator('button, table, img, script')).to_have_count(0)
+                    expect(printed.get_by_role('link')).to_have_count(1)
+                    expect(printed.get_by_role('link', name='배정·노선 열기')).to_have_attribute('href', '/#/dispatch?date=' + app.day)
+                    assert response.status == 409
+                printed.close()
                 service.cancel_request(app.con, app.rid, '가상 취소')
                 page.goto(origin + '#/home')
                 expect(next_step).to_contain_text('재전송 1팀', timeout=15000)
