@@ -392,6 +392,31 @@ class PackTest(unittest.TestCase):
                 self.assertIn('실행 파일 확인', routing.matrix_note(source, info))
 
     @unittest.skipUnless(sys.platform == 'win32', 'Windows OSRM 실행 실패 상태')
+    def test_korean_installation_passes_only_filename_for_original_and_edited_roads(self):
+        import desktop_osrm
+        with tempfile.TemporaryDirectory(prefix='dg 도로 시험 ') as directory:
+            pack = Path(directory) / '설치 폴더' / 'osrm-pack'
+            fixture_pack(pack)
+            custom = Path(directory) / '수정 도로' / 'trial.osrm'
+            custom.parent.mkdir()
+            for ext in ('partition', 'cells', 'cell_metrics', 'mldgr'):
+                custom.with_name(custom.name + '.' + ext).write_bytes(b'fixture')
+            for dataset in (None, custom):
+                expected = dataset or pack / 'data' / 'gwangju.osrm'
+                with self.subTest(name=expected.name), patch.object(
+                        desktop_osrm, '_spawn', side_effect=OSError('시험 인수만 검사')) as spawn:
+                    runtime = desktop_osrm.BundledOSRM(pack, dataset)
+                    try:
+                        runtime.local_endpoint()
+                        self.assertEqual(runtime.wait_ready(5), ('', 'FAILED'))
+                        spawn.assert_called_once()
+                        command = spawn.call_args.args[0]
+                        self.assertEqual(Path(command[0]), pack.resolve() / 'bin' / 'osrm-routed.exe')
+                        self.assertEqual(command[-1], expected.name)
+                        self.assertEqual(spawn.call_args.kwargs['cwd'], expected.parent.resolve())
+                    finally:
+                        runtime.close()
+
     def test_spawn_error_stays_degraded_until_explicit_retry(self):
         import desktop_osrm
         with tempfile.TemporaryDirectory(prefix='dg osrm launch failure ') as directory:
@@ -452,14 +477,15 @@ HTTPServer(('127.0.0.1', int(sys.argv[1])), Handler).serve_forever()
             launched = []
             expected_pack = path.resolve()
 
-            def spawn(args):
+            def spawn(args, *, cwd):
                 self.assertEqual(Path(args[0]), expected_pack / 'bin/osrm-routed.exe')
                 self.assertEqual(args[args.index('--ip') + 1], '127.0.0.1')
                 self.assertEqual(args[args.index('--algorithm') + 1], 'mld')
                 self.assertEqual(args[args.index('--max-table-size') + 1], '200')
-                self.assertEqual(Path(args[-1]), expected_pack / 'data/gwangju.osrm')
+                self.assertEqual(args[-1], 'gwangju.osrm')
+                self.assertEqual(cwd / args[-1], expected_pack / 'data/gwangju.osrm')
                 process = subprocess.Popen([sys._base_executable, str(worker), args[args.index('--port') + 1]],
-                                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                           cwd=cwd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 launched.append(process)
                 return process
 

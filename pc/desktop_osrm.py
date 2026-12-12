@@ -102,7 +102,6 @@ class BundledOSRM:
     def __init__(self, directory: Path, dataset: Path | None = None):
         self.directory = directory.resolve()
         self.dataset = dataset.resolve() if dataset is not None else self.directory / osrm.DATASET
-        self.edited_data = dataset is not None
         self.status = 'MISSING'
         self.endpoint = ''
         self.thread = None
@@ -158,10 +157,9 @@ class BundledOSRM:
                     url = f'http://127.0.0.1:{port}'
                     command = [str(self.directory / osrm.EXECUTABLE), '--ip', '127.0.0.1', '--port', str(port),
                                '--algorithm', 'mld', '--max-table-size', str(osrm.MAX_PACK_TABLE_POINTS)]
-                    if self.edited_data:  # Windows OSRM은 한글이 든 인수 대신 작업 폴더와 데이터 이름을 따로 받는다.
-                        process = _spawn([*command, self.dataset.name], cwd=self.dataset.parent)
-                    else:
-                        process = _spawn([*command, str(self.dataset)])
+                    # Windows OSRM은 한글 폴더를 포함한 경로 인수를 거부한다.
+                    # 원본과 수정본 모두 작업 폴더는 Windows에, 파일명만 엔진에 넘긴다.
+                    process = _spawn([*command, self.dataset.name], cwd=self.dataset.parent)
                     try:
                         own(process)
                         if self._ready(process, port, url):
