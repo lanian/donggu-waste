@@ -147,7 +147,8 @@ export async function screenGuestList({sending = false, mapView = null} = {}) {
 
   const updateWork = (ticket, change, operation = '', localDate = null) => withStore(async () => {
     if (!sameSession()) throw new Error('화면을 다시 열어 기록을 확인하세요.');
-    const disk = await S.getSecure(WORK) || [];
+    const readSet = new Map();
+    const disk = await S.getSecure(WORK, readSet) || [];
     const index = disk.findIndex(g=>g.ticket === ticket);
     const observed = groups.find(g=>g.ticket === ticket);
     const target = disk[index];
@@ -155,17 +156,19 @@ export async function screenGuestList({sending = false, mapView = null} = {}) {
     if ((operation !== 'settle' && (target?.revision || 0) !== (observed?.revision || 0)) || target?.closed || (observed && !target))
       throw new Error('다른 창에서 현장 기록이 바뀌었습니다. 배차 화면을 다시 열어 확인하세요.');
     if (target?.delivery && !['prepare', 'settle'].includes(operation)) throw new Error('파일 전달이 진행 중입니다. 같은 결과 파일을 저장한 뒤 계속하세요.');
-    if (operation === 'save-visit' && target && (ticket === saved?.ticket ||
-        [...guestVisits(saved, groups).values()].some(v => v.group.ticket === ticket))) {
-      const latest = await S.getSecure(STORE);
-      if (!isGuestWork(latest) || latest.ticket !== saved.ticket || guestListExpiry(latest) < todayKST())
-        throw new Error('배차가 바뀌었습니다. 현장 기록을 다시 열어 원본과 초안을 확인하세요.');
+    // 뒤로 가면 saved는 비워진다. 저장은 이 화면을 열었을 때의 배차와 대조한다.
+    const changedVisit = () => Object.assign(new Error('배차가 바뀌었습니다. 돌아간 뒤 현장 기록에서 원본과 초안을 확인하세요.'), {code:'STORE_SOURCE_CHANGED'});
+    if (operation === 'save-visit' && target && (ticket === stored?.ticket ||
+        [...guestVisits(stored, groups).values()].some(v => v.group.ticket === ticket))) {
+      const latest = await S.getSecure(STORE, readSet);
+      if (!isGuestWork(latest) || latest.ticket !== stored.ticket || guestListExpiry(latest) < todayKST())
+        throw changedVisit();
     }
     let group = target;
     if (!group && localDate && ticket === LOCAL_INTAKE_PREFIX+localDate) {
       group = localIntakeGroup(localDate);
     } else if (!group) {
-      const current = await S.getSecure(STORE);
+      const current = await S.getSecure(STORE, readSet);
       if (!current || current.ticket !== ticket || ticket.startsWith(LOCAL_INTAKE_PREFIX) || guestListExpiry(current) < todayKST()) throw changed();
       group = {ticket, return_key:current.return_key, crew:current.crew, work_date:current.work_date,
         issue_no:current.issue_no, entries:[], draft:null, exported:0, revision:0};
@@ -175,7 +178,8 @@ export async function screenGuestList({sending = false, mapView = null} = {}) {
     group.revision++;
     if (index < 0) disk.push(group);
     if (!sameSession()) throw new Error('화면을 다시 열어 기록을 확인하세요.');
-    await S.putSecure(WORK,disk,{recoverOnFailure:false});
+    try { await S.putSecure(WORK, disk, {readSet, recoverOnFailure:false}); }
+    catch (e) { if (e.code === 'STORE_SOURCE_CHANGED') throw changedVisit(); throw e; }
     if (observed) groups.splice(groups.indexOf(observed),1,group);
     else groups.push(group);
   });

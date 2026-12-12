@@ -1,4 +1,4 @@
-import { TEXT_SIZES, btn, currentTextSize, h, handoff, msgBox, photoJpeg, say, setTextSize, startCamera, stepFlush, stopCamera, toast } from '../core.js';
+import { TEXT_SIZES, btn, currentTextSize, h, handoff, msgBox, photoJpeg, render, say, setTextSize, startCamera, stepFlush, stopCamera, toast } from '../core.js';
 import { markAcknowledged, removableWorkIds, removeAcknowledged, verifyWorkAck } from '../guest-ack.js';
 import { collectEntry, collectionNeedsReason, createWorkFile, draftForKind, editingInRange, intakeEntry, outcome, unloadEntry, updateWorkDraft, workDrafts, workFileRanges } from '../guest-work.js';
 import { draftName, fieldIntakeRoute, frozenDraft, recordGroupDate, recordGroupName, recordStage, savedCollection } from './guest-records.js';
@@ -35,25 +35,30 @@ function editWork({body, group, draft, address, update, active, finish, confirm,
       throw new Error('이 방문은 PC 반영 후 정리한 기록입니다. 배차 화면을 다시 여세요.');
   };
   // 연속 입력을 합치고, 완료·취소는 이미 시작한 초안 쓰기 뒤에 처리한다.
-  let pending = Promise.resolve(), generation = 0, closing = false;
+  let pending = Promise.resolve(), generation = 0, closing = false, dispatchChanged = false;
   let refreshLabels, refreshItems, focusInvalidItem, processingPhoto = false;
   const flushKey = Symbol('guest-work-draft');
+  // 뒤로 가기·자동 잠금·업데이트도 초안 뒤에 이어지는 최종 저장까지 기다린다.
+  const afterDraft = write => {
+    const operation = pending.catch(() => {}).then(write);
+    const flush = () => operation;
+    const clear = () => { if (stepFlush.get(flushKey) === flush) stepFlush.delete(flushKey); };
+    stepFlush.set(flushKey, flush);
+    operation.then(clear, clear);
+    return operation;
+  };
   const saveDraft = () => {
     if (closing || readOnly) return;
     refreshItems?.();
     refreshLabels?.();
     const generationAtInput = ++generation, snapshot = structuredClone(values);
-    pending = pending.catch(() => {}).then(async () => {
+    pending = afterDraft(async () => {
       if (generationAtInput !== generation) return;
       await update(group.ticket, current => {
         checkVisit(current);
         updateWorkDraft(current, {...draft, values:snapshot});
       });
     });
-    const operation = pending;
-    const clear = () => { if (pending === operation) stepFlush.delete(flushKey); };
-    stepFlush.set(flushKey, () => pending);
-    pending.then(clear, clear);
     pending.catch(e => { if (connected()) say(message, e.message, true); });
   };
   function input(label, model, prop, options = {}) {
@@ -460,7 +465,13 @@ function editWork({body, group, draft, address, update, active, finish, confirm,
   const back = btn(backLabel, async () => {
     if (closing || processingPhoto) return;
     closing = true;
-    try { await pending; if (connected()) finish(); }
+    try {
+      await pending;
+      if (connected()) {
+        if (dispatchChanged) render();
+        else finish();
+      }
+    }
     catch (e) { if (connected()) say(message,e.message,true); }
     finally { closing = false; }
   }, 'ghost big');
@@ -468,14 +479,13 @@ function editWork({body, group, draft, address, update, active, finish, confirm,
     if (closing || processingPhoto || !await confirm('초안을 버릴까요?',title+' 입력 내용을 지웁니다. 저장을 마친 기록은 보관됩니다.','초안 버리기','danger')) return;
     closing = true;
     try {
-      await pending.catch(() => {});
-      await update(group.ticket, current => updateWorkDraft(current, draft, {remove:true}));
+      await afterDraft(() => update(group.ticket, current => updateWorkDraft(current, draft, {remove:true})));
       if (connected()) finish();
     } catch (e) { if (connected()) say(message,e.message,true); } finally { closing = false; }
   }, 'ghost big');
   form.addEventListener('submit', async event => {
     event.preventDefault();
-    if (closing || processingPhoto || readOnly) return;
+    if (closing || processingPhoto || readOnly || dispatchChanged) return;
     closing = true; submit.disabled = true;
     try {
       const invalidQuantity = form.querySelector('.pickup-item .pickup-pair input[aria-invalid="true"]');
@@ -491,8 +501,7 @@ function editWork({body, group, draft, address, update, active, finish, confirm,
         entry.labels_checked = values.labelsSignature === labelBasis(values);
       if (group.local_intake) entry.received_at = draft.received_at;
       else workFileRanges([entry]);
-      await pending.catch(() => {});
-      await update(group.ticket, current => {
+      await afterDraft(() => update(group.ticket, current => {
         checkVisit(current);
         const index = current.entries.findIndex(e => e.id === entry.id || (kind==='collection' && e.kind===kind && e.seq===entry.seq));
         // 신규 초안을 먼저 비운다. 원본을 넣은 뒤에는 같은 ID가 수정 초안으로 판정된다.
@@ -502,7 +511,7 @@ function editWork({body, group, draft, address, update, active, finish, confirm,
           if (index < current.exported || current.entries[index].id !== entry.id) throw new Error('이 방문의 결과가 이미 저장되었습니다. 목록을 다시 여세요.');
           current.entries[index] = entry;
         }
-      }, kind === 'collection' ? 'save-visit' : '');
+      }, kind === 'collection' ? 'save-visit' : ''));
       if (connected()) { toast(group.local_intake ? '현장 접수를 휴대폰에 저장했습니다.' : title+' 저장 완료'); finish(); }
     } catch (e) {
       if (connected() && kind === 'collection' && e.field === 'reason') {
@@ -510,11 +519,17 @@ function editWork({body, group, draft, address, update, active, finish, confirm,
         reasonInput.setAttribute('aria-invalid','true'); reasonInput.setAttribute('aria-describedby',reasonError.id);
         reasonInput.focus(); reasonInput.scrollIntoView({block:'center'});
       } else if (connected()) {
+        if (e.code === 'STORE_SOURCE_CHANGED') {
+          dispatchChanged = true;
+          for (const control of form.querySelectorAll('input, textarea, select, button')) {
+            if (control !== back && control.id !== 'pickup-screen-size') control.disabled = true;
+          }
+        }
         say(message,e.message,true);
         if (kind === 'collection') { message.tabIndex = -1; message.focus(); message.scrollIntoView({block:'center'}); }
       }
     }
-    finally { closing=false; submit.disabled=false; }
+    finally { closing=false; submit.disabled=dispatchChanged; }
   });
   if (kind === 'collection') {
     const size = h('select', {id:'pickup-screen-size', onchange:event => setTextSize(event.currentTarget.value)},

@@ -22,8 +22,7 @@ def store_guest(page, dispatch, groups):
     }""", [dispatch, groups])
 
 
-def check_home_map(page):
-    page.route('https://tiles.openfreemap.org/**', lambda tile: tile.abort())
+def check_home_map(page, during_save=None):
     page.get_by_role('button', name='지도', exact=True).click()
     expect(page.get_by_role('heading', name='가상 새 팀')).to_be_visible()
     expect(page.locator('.pin')).to_have_count(2, timeout=30000)
@@ -35,8 +34,75 @@ def check_home_map(page):
     page.get_by_role('button', name='2번 수거 결과 기록').click()
     page.get_by_role('button', name='모두 수거', exact=True).click()
     page.get_by_label('실물 배출표 확인', exact=False).check()
+    if during_save:
+        # 초안을 쓴 뒤 결과 저장이 배차 원본을 대조하는 순간에만 멈춘다.
+        page.evaluate("""async () => {
+            await (await import('./core.js')).flushSteps();
+            const subtle = crypto.subtle, decrypt = subtle.decrypt.bind(subtle);
+            const gate = new Promise(resolve => { window.releaseVisit = resolve; });
+            window.readingVisit = false;
+            subtle.decrypt = async (...args) => {
+                if (new TextDecoder().decode(args[0].additionalData) === 'guestList') {
+                    delete subtle.decrypt;
+                    window.readingVisit = true;
+                    await gate;
+                }
+                return decrypt(...args);
+            };
+        }""")
     page.get_by_role('button', name='수거 결과 저장').click()
-    route(page, '#/map')
+    if during_save:
+        page.wait_for_function('() => window.readingVisit === true')
+        page.evaluate("""async action => {
+            const S = await import('./store.js');
+            if (action === 'change') {
+                const list = await S.getSecure('guestList');
+                await S.putSecure('guestList', {...list, issue_no:10, ticket:'replacement', crew:'가상 교체 팀'});
+            } else if (action === 'journal') {
+                const groups = await S.getSecure('guestWorkJournal');
+                const group = groups.find(g => g.ticket === 'current-ticket');
+                group.entries.push({...group.entries[0], id:crypto.randomUUID(), seq:3});
+                group.revision++;
+                await S.putSecure('guestWorkJournal', groups);
+            } else if (action === 'lock') {
+                const locking = (await import('./core.js')).lockNow();
+                window.releaseVisit();
+                return locking;
+            } else {
+                const moved = new Promise(done => addEventListener('hashchange', done, {once:true}));
+                history.back();
+                await moved;
+            }
+            window.releaseVisit();
+        }""", during_save)
+        if during_save == 'change':
+            expect(page.get_by_text('배차가 바뀌었습니다.', exact=False)).to_be_visible()
+            expect(page.get_by_role('button', name='수거 결과 저장')).to_be_disabled()
+        elif during_save == 'journal':
+            expect(page.get_by_text('다른 창에서 기록이 바뀌었습니다.', exact=False)).to_be_visible()
+        elif during_save == 'lock':
+            page.get_by_label('PIN', exact=True).fill(PIN)
+            page.get_by_role('button', name='잠금 해제', exact=True).click()
+            expect(page.get_by_label('PIN', exact=True)).to_have_count(0)
+            route(page, '#/map')
+        else:
+            expect(page.get_by_role('heading', name='배차 지도')).to_be_visible()
+        state = page.evaluate("""async () => {
+            const S = await import('./store.js');
+            const group = (await S.getSecure('guestWorkJournal')).find(g => g.ticket === 'current-ticket');
+            return [(await S.getSecure('guestList')).issue_no, group.entries.map(e=>e.seq), group.draft?.seq ?? null];
+        }""")
+        if during_save == 'change':
+            assert state == [10, [1], 2], '새 배차와 작성 중 초안을 보존하고 옛 결과 확정을 막는다.'
+            page.get_by_role('button', name='배차로 돌아가기', exact=True).click()
+            expect(page.get_by_role('heading', name='가상 교체 팀')).to_be_visible()
+            return
+        if during_save == 'journal':
+            assert state == [9, [1, 3], 2], '저장 중 바뀐 기록과 초안을 덮어쓰지 않는다.'
+            return
+        assert state == [9, [1, 2], None], '뒤로 가거나 잠가도 저장을 끝내고 2번 초안만 지운다.'
+    else:
+        route(page, '#/map')
     expect(page.get_by_text('다음 수거지 · 3번', exact=False)).to_be_visible()
     expect(page.locator('.pin.focus')).to_have_count(0)
     page.get_by_text('3번 · 시험길 3', exact=True).click()
@@ -80,9 +146,11 @@ def guest_views(browser, url):
             return dict(ticket=ticket, return_key=key, work_date=day, crew=crew, issue_no=issue,
                         exported=0, revision=1, entries=[entry])
         groups = [journal('가상 다른 팀','older-ticket',7,2), journal(work['crew'],work['ticket'],work['issue_no'],1)]
-        store_guest(page, work, groups)
-        route(page, '#/home')
-        check_home_map(page)
+        page.route('https://tiles.openfreemap.org/**', lambda tile: tile.abort())
+        for during_save in (None, 'back', 'lock', 'journal', 'change'):
+            store_guest(page, work, groups)
+            route(page, '#/home')
+            check_home_map(page, during_save)
 
         yesterday = {**work, 'work_date': dates['yesterday']}
         store_guest(page, {**yesterday, 'entry_until': day}, groups)

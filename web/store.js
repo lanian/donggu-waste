@@ -170,7 +170,7 @@ function sameRecord(a, b) {
     return x.length === y.length && x.every((v, i) => v === y[i]);
   });
 }
-async function writeSecureRecord(k, record, recovery, observed, epoch) {
+async function writeSecureRecord(k, record, recovery, observed, epoch, readSet) {
   const db = await idb();
   if (epoch !== storageEpoch) throw Object.assign(new Error('저장소가 바뀌었습니다'), { code: 'STORE_CHANGED' });
   return new Promise((resolve, reject) => {
@@ -179,11 +179,24 @@ async function writeSecureRecord(k, record, recovery, observed, epoch) {
     t.oncomplete = () => { if (epoch === storageEpoch) knownSecure.set(k, record); resolve(); };
     t.onerror = (ev) => { failure ||= (ev && ev.target && ev.target.error) || t.error; };
     t.onabort = () => reject(failure || t.error || new Error('저장 실패'));
+    // 수거 결과를 쓰는 동안 참조한 배차까지 바뀌지 않아야 한다.
+    // 다른 화면이 같은 자료를 다시 읽어도 이 작업이 직접 읽은 암호문으로 대조한다.
+    for (const [name, base] of readSet || []) {
+      if (name === k) continue;
+      const dependency = store.get('s:' + name);
+      dependency.onsuccess = () => {
+        if (!sameRecord(dependency.result, base)) {
+          failure = Object.assign(new Error('저장 중 참조 자료가 바뀌었습니다.'), {code:'STORE_SOURCE_CHANGED'});
+          t.abort();
+        }
+      };
+    }
     const read = store.get('s:' + k);
     read.onsuccess = () => {
       observed.base = read.result; observed.known = true;
       // 대조 기준: 복구 중이면 실패 당시의 디스크, 아니면 이 창이 마지막으로 읽었거나 쓴 것(처음 쓰는 창은 대조 없음).
-      const expected = recovery || (knownSecure.has(k) ? { known: true, base: knownSecure.get(k) } : null);
+      const reference = readSet?.has(k) ? readSet : knownSecure;
+      const expected = recovery || (reference.has(k) ? { known: true, base: reference.get(k) } : null);
       observed.expected = expected;
       // 기준 대조와 쓰기를 한 트랜잭션에서 한다. 그 사이 다른 창의 쓰기가 끼어들 수 없다.
       if (expected && (!expected.known || !sameRecord(read.result, expected.base))) {
@@ -194,7 +207,7 @@ async function writeSecureRecord(k, record, recovery, observed, epoch) {
     };
   });
 }
-export async function putSecure(k, obj, { recoverOnFailure = true } = {}) {
+export async function putSecure(k, obj, { readSet, recoverOnFailure = !readSet } = {}) {
   const epoch = storageEpoch, seq = ++secureWriteSeq;
   const recovery = pendingSecure.get(k), observed = { known: false, base: undefined, expected: null };
   secureWrites.set(k, seq);
@@ -202,7 +215,7 @@ export async function putSecure(k, obj, { recoverOnFailure = true } = {}) {
   // 암호화하는 동안 자료를 지우거나 PIN을 새로 만들었다면 옛 자료를 다시 쓰지 않는다.
   if (epoch !== storageEpoch) throw Object.assign(new Error('저장소가 바뀌었습니다'), { code: 'STORE_CHANGED' });
   try {
-    await writeSecureRecord(k, record, recovery, observed, epoch);
+    await writeSecureRecord(k, record, recovery, observed, epoch, readSet);
     if (epoch === storageEpoch && secureWrites.get(k) === seq) pendingSecure.delete(k);
   } catch (e) {
     // 다시 저장할 때도 같은 기준으로 대조한다(충돌했으면 계속 충돌로 남아 다른 창의 기록을 덮지 않음).
@@ -212,13 +225,14 @@ export async function putSecure(k, obj, { recoverOnFailure = true } = {}) {
     throw e;  // 화면의 저장 실패 안내는 실제 디스크 저장 성공 때까지 유지한다.
   }
 }
-export async function getSecure(k) {
+export async function getSecure(k, readSet) {
   let r = pendingSecure.get(k)?.record;
   if (!r) {
     const epoch = storageEpoch;
     r = await getRaw('s:' + k);
     if (epoch === storageEpoch && !pendingSecure.has(k)) knownSecure.set(k, r ?? null);
   }
+  readSet?.set(k, r ?? null);
   return r ? JSON.parse(dec.decode(await decryptBytes(r, k))) : null;
 }
 
