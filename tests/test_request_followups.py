@@ -1,5 +1,6 @@
 """가상 접수와 실제 PC HTTP·SQLCipher로 동별 후속조치 검증."""
 import unittest
+import uuid
 
 from test_label_usage_api import UsageHTTPCase
 from dgpc import area, close, core as C, privacy, service as S, users
@@ -67,6 +68,20 @@ class RequestFollowupsTest(UsageHTTPCase):
         scheduled = self.post_ok(path + "/revisit", appointment)
         self.assertEqual(self.post_ok(path + "/revisit", appointment)["req_ver"], scheduled["req_ver"])
         self.assertEqual(self.get_ok(path)["appointment"], {"date": revisit, "start": "10:00", "end": "11:00", "confirmed": True})
+        # 두 방문 모두 이전 휴대폰에서 실물 확인 없이 왔다. 재고만으로 이월되면 안 된다.
+        self.receive_collection_stock()
+        with self.assertRaisesRegex(C.UserError, "배출표"):
+            close.close_day(self.con, day)
+        self.assertFalse(C.close_info(self.con, day))
+        pending = self.get_ok("label-auto?issues_page=1", self.admin_cookie)
+        self.assertEqual(pending["pending"], 2)
+        self.assertEqual({row["request_id"] for row in pending["issues"]["rows"]}, {rid, other["id"]})
+        for row in pending["issues"]["rows"]:
+            self.post_ok("label-auto/confirm", {
+                "request_id": row["request_id"], "date": row["date"], "basis": row["basis"],
+                "checked": True, "client_req_id": str(uuid.uuid4()),
+            }, self.admin_cookie)
+        self.assertEqual(close.day_summary(self.con, day)["labels_pending"], 0)
         close.close_day(self.con, day)
         after = S.get_request(self.con, rid)
         moved = S.get_request(self.con, other["id"])
