@@ -72,6 +72,7 @@ def _data(con, dong_id, start, end, kind, period):
         by_line.setdefault((rid, line), []).append(allocation)
     rows, matched, request_ids = [], set(), set()
     qty = fee = pending_labels = pending_prices = 0
+    physical_checks = []
     unknown_dates = 0
     for req in reqs:
         trace = traces[req["id"]]
@@ -101,6 +102,8 @@ def _data(con, dong_id, start, end, kind, period):
             numbers = number_ranges([a["number"] for a in assigned])
             missing = segment["qty"] - len(assigned)
             pending_labels += missing
+            if missing and slot.get("unchecked"):
+                physical_checks.append((slot, missing))
             if amount is None:
                 pending_prices += 1
             else:
@@ -153,8 +156,13 @@ def _data(con, dong_id, start, end, kind, period):
     received = sum(row["received"] for row in rows)
     issued = sum(row["issued"] for row in rows)
     issues = []
-    if pending_labels:
-        issues.append(f"배출표 {pending_labels:,}장이 미배정입니다. 해당 동의 재고와 수령일을 확인해 주세요.")
+    # 실물 대조 후 재고만 부족한 경우에는 같은 수거분을 다시 확인하라고 안내하지 않는다.
+    LA._apply_checks(con, [slot for slot, _ in physical_checks])
+    unchecked = sum(count for slot, count in physical_checks if slot.get("unchecked"))
+    if unchecked:
+        issues.append(f"배출표 {unchecked:,}장 실물 확인 대기입니다. 배출표 관리의 미배정 수거 내역에서 실물을 대조해 주세요.")
+    if pending_labels > unchecked:
+        issues.append(f"배출표 {pending_labels - unchecked:,}장이 미배정입니다. 해당 동의 재고와 수령일을 확인해 주세요.")
     if pending_prices:
         issues.append(f"수거 품목 {pending_prices:,}행의 단가가 확인 대기입니다.")
     if unknown_dates:

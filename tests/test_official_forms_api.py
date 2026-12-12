@@ -3,6 +3,7 @@ import http.client
 from io import BytesIO
 import json
 import unittest
+import uuid
 from urllib.parse import quote
 from zipfile import ZipFile
 
@@ -32,10 +33,22 @@ class OfficialFormsAPITests(UsageHTTPCase):
             connection.close()
 
     def test_preview_and_native_files_log_export_without_consuming_again(self):
-        self.prepare()
-        status, preview = self.get(f'reports/forms?dong_id={quote(self.dong)}&date={C.today_kst()}', self.admin_cookie)
+        request = self.prepare()
+        path = f'reports/forms?dong_id={quote(self.dong)}&date={C.today_kst()}'
+        # 이전 휴대폰에서 온 미확인 수거분은 재고가 있어도 서식에 확정할 수 없다.
+        status, held = self.get(path, self.admin_cookie)
+        self.assertEqual(status, 200, held)
+        for period in ('daily', 'monthly'):
+            self.assertFalse(held[period]['ready'])
+            self.assertEqual(held[period]['pending_labels'], 2)
+            self.assertIn('2장 실물 확인 대기', ' '.join(held[period]['issues']))
+        self.assertEqual(self.download('zip', self.admin_cookie)[0], 400)
+        self.assertEqual(self.con.execute("SELECT COUNT(*) FROM numbered_label_allocation").fetchone()[0], 0)
+        self.confirm_physical(request)
+        status, preview = self.get(path, self.admin_cookie)
         self.assertEqual(status, 200, preview)
         self.assertEqual(preview['monthly']['qty'], 2)
+        self.assertTrue(preview['monthly']['ready'])
         self.assertTrue(preview['daily']['ready'])
         self.assertNotIn('가상비공개', json.dumps(preview, ensure_ascii=False))
         before = {table: self.con.execute('SELECT * FROM ' + table).fetchall() for table in ('numbered_label', 'numbered_label_allocation', 'numbered_label_event')}
@@ -55,8 +68,26 @@ class OfficialFormsAPITests(UsageHTTPCase):
         self.assertTrue(all(row['count'] == 1 for row in logs))
         self.assertNotIn('가상비공개', json.dumps(logs, ensure_ascii=False))
 
+    def confirm_physical(self, request):
+        status, pending = self.get('label-auto?issues_page=1', self.admin_cookie)
+        self.assertEqual(status, 200, pending)
+        row, = pending['issues']['rows']
+        self.assertEqual((row['request_id'], row['unchecked']), (request['id'], 2))
+        status, result, _ = self.post('label-auto/confirm', {
+            'request_id': row['request_id'], 'date': row['date'], 'basis': row['basis'],
+            'checked': True, 'client_req_id': str(uuid.uuid4()),
+        }, self.admin_cookie)
+        self.assertEqual(status, 200, result)
+
     def test_shortage_invalid_input_and_role_denial_return_no_file(self):
-        self.prepare(stock=False)
+        self.confirm_physical(self.prepare(stock=False))
+        status, held = self.get(f'reports/forms?dong_id={quote(self.dong)}&date={C.today_kst()}', self.admin_cookie)
+        self.assertEqual(status, 200, held)
+        for period in ('daily', 'monthly'):
+            self.assertFalse(held[period]['ready'])
+            reasons = ' '.join(held[period]['issues'])
+            self.assertNotIn('실물 확인 대기', reasons)
+            self.assertIn('재고와 수령일', reasons)
         self.assertEqual(self.download('xlsx', self.admin_cookie)[0], 400)
         self.assertEqual(self.download('wrong', self.admin_cookie)[0], 400)
         self.assertEqual(self.download('xlsx', self.admin_cookie, date='2026-02-31')[0], 400)
