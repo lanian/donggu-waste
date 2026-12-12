@@ -101,7 +101,7 @@ class CloseReceiptFlow(unittest.TestCase):
             with patch.dict(os.environ, env):
                 upgraded = store.connect()
             try:
-                self.assertEqual(upgraded.execute("PRAGMA user_version").fetchone()[0], 22)
+                self.assertEqual(upgraded.execute("PRAGMA user_version").fetchone()[0], store.LATEST)
                 public = close_receipt_store.identity(upgraded)
                 peer_sync.configure(upgraded, {"enabled": True, "label": "시험 동", "scope": "충장동",
                                                "host": "127.0.0.1", "port": fixture.free_port()})

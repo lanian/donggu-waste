@@ -40,6 +40,8 @@ REASON = {"CLOSED": "마감됨", "NONE": "업무·마감 없음", "OPEN": "마�
           "OUTDATED": "원본에 변경이 있습니다. 선택한 날짜를 다시 수신하세요.",
           "WAITING": "연결 대기 · 양쪽 PC의 연결을 확인하고 동기화하세요.",
           "SYNCING": "자료 수신 중 · 수신이 끝나면 새로고침하세요.",
+          "AWAITING_FIGURES": "집계 수신 중",
+          "RECEIPT_MISMATCH": "마감 확인증과 집계 불일치",
           "UPDATE_REQUIRED": "프로그램 버전이 다릅니다. 두 PC를 같은 버전으로 업데이트한 뒤 동기화하세요.",
           "REVOKED": "상대 PC에서 연결을 해제했습니다. 참여 동과 공유 설정을 확인하세요.",
           "CONFLICT": "같은 원본 자료를 사용하는 PC가 여럿입니다. 보존할 원본을 확인하고 중복 연결을 해제하세요."}
@@ -691,6 +693,8 @@ def overview(con, work_date: str, *, duplicates: int = 0) -> dict | None:
         own["carried"] = _sum(frozen)["carried"]
         own_changed = _basis(frozen) != _basis(current) or _edited_since(con, work_date, kept["source_seq"], dong)
     partners = _partners(con)
+    checked_receipts = {}
+    receipts = receipt_view.status(con, work_date, me["scope"], partners, sources, days, by_node=checked_receipts)
     lineage = one(con, "SELECT lineage FROM peer_close_local WHERE id=1")["lineage"]
     origins = {lineage: 1}
     for p in partners:
@@ -745,6 +749,18 @@ def overview(con, work_date: str, *, duplicates: int = 0) -> dict | None:
         if scope:
             current_refs[node] = {"scope": scope, "digest": digest}
         source_reason = REASON[status]
+        # 서명의 확인 대상과 이 집계가 같은 동·연결·날짜인 경우에만 마감을 보류한다.
+        # 이미 복원 누락으로 확인한 이전 회차는 최신 집계의 유효성을 바꾸지 않는다.
+        receipt = checked_receipts.get(node)
+        if hq and src and receipt and receipt["dong"] == src["home"] and status in ("NONE", "CLOSED", "OPEN"):
+            signed, latest = receipt["confirmed_round"], receipt["local_round"]
+            if latest in receipt["conflict_rounds"] or (signed > latest and signed in receipt["missing_rounds"]):
+                status = "RECEIPT_MISMATCH"
+                source_reason = "마감 확인증과 집계 불일치 · 동 장부의 최신 회차를 대조한 뒤 다시 동기화하세요."
+            elif signed > latest:
+                status = "AWAITING_FIGURES"
+                source_reason = (f"집계 수신 중 · 본청 집계 {latest}회차, 확인증 {signed}회차. "
+                                 "본청 PC에서 해당 동과 동기화한 뒤 수신 상태를 새로고침하세요.")
         if status == "NONE" and details["transfers"]:
             status, source_reason = "TRANSFERRED", "담당 동으로 이관한 접수"
         out.append({"label": p["label"], "scope": scope, "home": src["home"] if src else None, "group": group,
@@ -790,7 +806,7 @@ def overview(con, work_date: str, *, duplicates: int = 0) -> dict | None:
             visible = by_dong.get(me["scope"], _blank())
             current_refs["reviewed_total"] = {k: visible[k] for k in (*COUNTS, "pay")}
     return {"work_date": work_date, "scope": me["scope"], "hq": hq, "sources": out,
-            "receipt_status": receipt_view.status(con, work_date, me["scope"], partners, sources, days),
+            "receipt_status": receipts,
             "pending": pending, "blockers": blockers,
             "duplicates": duplicates, "changed": changed, "own": own, "has_transfers": bool(transferred),
             "combined": None if duplicates or conflict else _sum(by_dong), "by_dong": None if duplicates or conflict else by_dong,

@@ -489,7 +489,7 @@ class DongWorkHTTPTest(SessionHTTPTestCase):
     def test_list_scope_check_and_resident_rows_are_serialized_with_scope_change(self):
         uid, cookie = self.account()
         ready, release, changed = threading.Event(), threading.Event(), threading.Event()
-        original = S.search_requests
+        original = DW.intake.search_requests
         result, mutation = [], []
         def paused(*args, **kwargs):
             ready.set()
@@ -499,7 +499,7 @@ class DongWorkHTTPTest(SessionHTTPTestCase):
         def revoke():
             mutation.append(self.change_dongs(uid, [self.b]))
             changed.set()
-        with patch.object(S, "search_requests", paused):
+        with patch.object(DW.intake, "search_requests", paused):
             reader = threading.Thread(target=lambda: result.append(self.get(f"dong-work/requests?date={self.day}", cookie)))
             reader.start()
             self.assertTrue(ready.wait(5))

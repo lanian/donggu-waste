@@ -114,6 +114,7 @@ def main(exe=None):
             expect(page.get_by_label('요청 메모', exact=True)).to_have_value('수거 중에도 보존할 가상 수정 초안')
             assert api('requests/' + r['id'])['memo'] == '수거 중에도 보존할 가상 수정 초안'
             page.goto(url + '#/dongs')
+            expect(page.locator('.toast.bad').filter(has_text='관할 구역')).to_have_count(0)
             page.get_by_label('행정동 범위', exact=True).select_option(dong['id'])
             page.get_by_label('접수 검색어', exact=True).fill(r['receipt_no'])
             page.get_by_role('button', name='조회', exact=True).click()

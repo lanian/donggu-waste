@@ -162,7 +162,12 @@ def offline_test(browser, output):
             page.get_by_role('button', name='PIN 설정', exact=True).click()
             expect(page.get_by_role('button', name='이 휴대폰만으로 사용')).to_be_visible()
             seed(page, {'mode': 'SOLO'}, registered=False)
-            page.wait_for_function('navigator.serviceWorker.controller !== null', timeout=30000)
+            # 엄격한 CSP에서도 controllerchange를 기다린다. 오프라인 전환 전 실제 제어 여부를 확인한다.
+            assert page.evaluate("""() => !!navigator.serviceWorker.controller || Promise.race([
+                new Promise(resolve => navigator.serviceWorker.addEventListener('controllerchange',
+                    () => resolve(!!navigator.serviceWorker.controller), {once:true})),
+                new Promise(resolve => setTimeout(() => resolve(false), 30000))
+            ])""")
             page.get_by_role('button', name='빠른 수수료 계산', exact=True).click()
             context.set_offline(True)
             page.reload()

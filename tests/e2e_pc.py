@@ -684,6 +684,37 @@ def run():
         expect(page.get_by_role("heading", name=re.compile("하차 기록 · 합계 3.5m³"))).to_be_visible()
         ok(True, "하차 기록 → 마감 화면 합계 반영")
         expect(page.get_by_role("heading", name="마감 이월 대상 2건")).to_be_visible()
+        # 불일치로 들어온 실물 표는 입고만으로 확인되지 않는다. 화면에서 동·재고·실물을 대조한 후 마감한다.
+        from dgpc import numbered_labels
+        hold = page.get_by_role("region", name="배출표 마감 보류")
+        expect(hold).to_contain_text("실물 확인 대기")
+        expect(page.get_by_role("button", name="마감 기록")).to_be_disabled()
+        rid = s1["request_id"]
+        current = S.get_request(con, rid)
+        if not current["dong"]:
+            hold.get_by_role("link", name=current["receipt_no"], exact=True).click()
+            settled(page)
+            expect(page.get_by_label("행정동", exact=True)).to_be_focused()
+            page.get_by_label("행정동", exact=True).select_option(index=1)
+            page.get_by_placeholder("수정 사유 (필수)").fill("가상 수거지 동 확인")
+            page.get_by_role("button", name="수정 저장").click()
+            expect(page.get_by_text("가상 수거지 동 확인", exact=False)).to_be_visible()
+            current = S.get_request(con, rid)
+        did = S.one(con, "SELECT id FROM dong WHERE name=?", (current["dong"],))["id"]
+        numbered_labels.receive_range(con, "0401", "0410", dong_id=did, received_on=today)
+        page.goto(URL + "#/labels")
+        issues = page.get_by_role("region", name="미배정 수거 내역")
+        manual = issues.get_by_role("button", name=re.compile("실물 [0-9]+장 확인"))
+        manual.click()
+        dialog = page.get_by_role("dialog", name="실물 배출표 대조")
+        expect(dialog).to_contain_text(current["receipt_no"])
+        dialog.get_by_role("button", name="확인하고 배정").click()
+        expect(manual).to_have_count(0)
+        page.goto(URL + "#/close")
+        page.get_by_label("수거일").fill(today)
+        expect(page.get_by_role("button", name="마감 기록")).to_be_enabled()
+        expect(hold).to_have_count(0)
+        ok(S.day_summary(con, today)["labels_pending"] == 0, "번호 불일치 수거분은 동 재고와 실물 대조를 마쳐야 마감 가능")
         carry_ids = [r["id"] for r in S.rows(store.connect(), "SELECT id FROM request WHERE planned_date=? AND status NOT IN ('DONE','CANCELLED')", (today,))]
         page.get_by_role("button", name="마감 기록").click()
         expect(page.get_by_role("dialog")).to_contain_text("미처리 2건")

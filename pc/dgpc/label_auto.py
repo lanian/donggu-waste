@@ -3,8 +3,10 @@ from __future__ import annotations
 
 from bisect import bisect_right
 from collections import Counter, defaultdict
+import hashlib
 import heapq
 from itertools import accumulate
+import json
 import re
 
 from dgpc import core as C
@@ -24,7 +26,6 @@ def _requests(con, request_ids=None, dong_id=None):
         ids = list(dict.fromkeys(request_ids))
         if not ids:
             return []
-        import json
         where.append("r.id IN (SELECT value FROM json_each(?))")
         args.append(json.dumps(ids))
     else:
@@ -51,7 +52,30 @@ def _source(con, request_ids=None, dong_id=None):
             segments.append(entry)
             by_line.setdefault((req["id"], segment["line_id"]), []).append(entry)
     segments.sort(key=lambda s: (s["at"] or "9999", s["receipt_no"], s["order"], s["line_id"], s["start"]))
+    _apply_checks(con, segments)
     return reqs, traces, segments, by_line
+
+
+def _digest(values):
+    return hashlib.sha256(json.dumps(values, separators=(",", ":")).encode()).hexdigest()
+
+
+def _apply_checks(con, segments):
+    """실물 확인은 대조 당시의 정확한 동·수거일·방문·품목·수량 구간에만 적용한다."""
+    review = [s for s in segments if s.get("unchecked")]
+    if not review:
+        return
+    ids = list({s["request_id"] for s in review})
+    approved = set()
+    for (detail,) in con.execute("""SELECT detail FROM audit_log WHERE entity='request' AND action='CHECK_LABELS'
+            AND entity_id IN (SELECT value FROM json_each(?))""", (json.dumps(ids),)):
+        approved.update(json.loads(detail).get("proofs", []))
+    for s in review:
+        token = _digest([s[k] for k in ("request_id", "dong_id", "date", "source_event", "line_id", "start", "end")])
+        if token in approved:
+            s.pop("unchecked")
+        else:
+            s["proof"] = token
 
 
 def allocation_rows(con, ids):
@@ -194,7 +218,7 @@ def sync(con, request_ids=None, *, dong_id=None, required_visit=None):
                 for segment in segments:
                     if segment["request_id"] != label["request_id"] or (label["line_id"] and label["line_id"] != segment["line_id"]):
                         continue
-                    if not segment["dong_id"] or not segment["at"]:
+                    if segment.get("unchecked") or not segment["dong_id"] or not segment["at"]:
                         continue
                     unit = next((i for i in range(segment["start"], segment["end"]) if (segment["request_id"], segment["line_id"], i) not in active), None)
                     if unit is None:
@@ -210,7 +234,7 @@ def sync(con, request_ids=None, *, dong_id=None, required_visit=None):
             stock.sort(key=lambda label: (_in_day(label), len(label["number_key"]), label["number_key"]))
             pools[pool_id] = {"stock": stock, "cursor": 0, "ready": []}
         for segment in segments:
-            if not segment["dong_id"] or not segment["date"]:
+            if segment.get("unchecked") or not segment["dong_id"] or not segment["date"]:
                 continue
             pool = pools[segment["dong_id"]]
             while pool["cursor"] < len(pool["stock"]) and _in_day(pool["stock"][pool["cursor"]]) <= segment["date"]:
@@ -260,8 +284,8 @@ def _stock_timeline(con, dong_id):
     return timeline
 
 
-def _issue_page(con, segments, coverage, page, dong_id):
-    timeline = _stock_timeline(con, dong_id)
+def _unsettled(segments, coverage, timeline=None):
+    """접수와 실제 방문일 단위로 미확정 수량을 묶는다. 일일 마감에는 재고 원장 전체를 읽지 않는다."""
     grouped, claimed, shortages = {}, Counter(), Counter()
     # sync와 같은 수거순으로 남은 재고만 대조한다. 조회는 번호를 예약하거나 소모하지 않는다.
     for s in segments:
@@ -273,10 +297,14 @@ def _issue_page(con, segments, coverage, page, dong_id):
         key = (s["request_id"], day)
         if key not in grouped:
             grouped[key] = {"request_id": s["request_id"], "receipt_no": s["receipt_no"], "dong_name": s["dong_name"],
-                            "date": day, "pending": 0, "reasons": set()}
+                            "date": day, "pending": 0, "unchecked": 0, "proofs": [], "reasons": set()}
         row = grouped[key]
         row["pending"] += pending
         reasons = row["reasons"]
+        if s.get("unchecked"):
+            row["unchecked"] += pending
+            row["proofs"].append(s["proof"])
+            reasons.add("PHYSICAL")
         conflicts = counts.get("conflicts", 0)
         if conflicts:
             reasons.add("CONFLICT")
@@ -285,12 +313,12 @@ def _issue_page(con, segments, coverage, page, dong_id):
         if not day:
             reasons.add("MISSING_DATE")
         unlinked = pending - conflicts
-        if not day or not dong or not unlinked:
+        if timeline is None or not day or not dong or not unlinked:
             continue
         days, cumulative = timeline.get(dong, ([], [0]))
         eligible = cumulative[bisect_right(days, day)]
         available = min(unlinked, eligible - claimed[dong])
-        if available:
+        if available and not s.get("unchecked"):
             reasons.add("READY")
             claimed[dong] += available
         shortage = unlinked - available
@@ -301,13 +329,71 @@ def _issue_page(con, segments, coverage, page, dong_id):
                 reasons.add("LATE_STOCK")
             if shortages[key] > later:
                 reasons.add("NO_STOCK")
-    rows = sorted(grouped.values(), key=lambda r: (r["date"] or "9999", r["receipt_no"], r["request_id"]))
+    for row in grouped.values():
+        row["reasons"] = sorted(row["reasons"])
+        if row["proofs"]:
+            row["basis"] = _digest([sorted(row["proofs"]), row["unchecked"]])
+    return sorted(grouped.values(), key=lambda r: (r["date"] or "9999", r["receipt_no"], r["request_id"]))
+
+
+def _issue_page(con, segments, coverage, page, dong_id):
+    rows = _unsettled(segments, coverage, _stock_timeline(con, dong_id))
     pages = max(1, (len(rows) + _ISSUE_PAGE_SIZE - 1) // _ISSUE_PAGE_SIZE)
     page = min(page, pages)
     selected = rows[(page - 1) * _ISSUE_PAGE_SIZE:page * _ISSUE_PAGE_SIZE]
     for row in selected:
-        row["reasons"] = sorted(row["reasons"])
+        row.pop("proofs")
+        if not row["unchecked"]:
+            row.pop("unchecked")
     return {"rows": selected, "total": len(rows), "page": page, "pages": pages}
+
+
+def _holds(con, ids):
+    if not ids:
+        return []
+    reqs, _, segments, by_line = _source(con, ids)
+    active = {(a["request_id"], a["line_id"], a["unit_index"]): a for a in allocation_rows(con, [r["id"] for r in reqs]) if not a["voided_at"]}
+    coverage = defaultdict(Counter)
+    _counts(segments, active, by_line, by_segment=coverage)
+    return _unsettled(segments, coverage)
+
+
+def pending_by_request(con, ids):
+    counts = Counter()
+    for row in _holds(con, ids):
+        counts[row["request_id"]] += row["pending"]
+    return counts
+
+
+def day_holds(con, day, *, dong=None, allowed=None):
+    """이월로 예정일이 바뀌거나 PC 접수일과 다른 과거 이관분도 실제 수거일에 검사한다."""
+    if not C._date_ok(day) or (allowed is not None and not allowed):
+        return []
+    candidates = con.execute("""SELECT DISTINCT e.request_id FROM result_event e
+        JOIN result_import i ON i.id=e.import_id JOIN request r ON r.id=e.request_id
+        WHERE e.apply_status='APPLIED' AND e.kind='ATTEMPT' AND (? IS NULL OR r.dong=?)
+          AND (date(e.device_ts,'+9 hours')=? OR date(i.imported_at,'+9 hours')=?)""", (dong, dong, day, day))
+    ids = [rid for rid, in candidates if allowed is None or rid in allowed]
+    return [{"id": x["request_id"], "receipt_no": x["receipt_no"], "dong": x["dong_name"],
+             "pending": x["pending"], "unchecked": x["unchecked"]} for x in _holds(con, ids) if x["date"] == day]
+
+
+def confirm_physical(con, data):
+    """입고 자체는 실물 확인이 아니다. 업무 담당자가 확인한 방문만 다시 배정한다."""
+    from dgpc import numbered_labels as NL
+    NL._writable(con)
+    rid, day = data.get("request_id"), data.get("date")
+    if not isinstance(rid, str) or not rid or not isinstance(day, str) or not C._date_ok(day) or data.get("checked") is not True:
+        raise C.UserError("수거일과 실물 배출표 확인을 다시 확인해 주세요.")
+    with C.tx(con):
+        row = next((r for r in _holds(con, [rid]) if r["date"] == day), None)
+        if not row or not row["unchecked"] or row["basis"] != data.get("basis"):
+            raise C.StaleError("이 방문의 수량이나 확인 상태가 바뀌었습니다. 다시 조회해 주세요.")
+        if "MISSING_DONG" in row["reasons"]:
+            raise C.UserError("접수의 행정동을 먼저 지정해 주세요.")
+        C.audit(con, "request", rid, "CHECK_LABELS", {"collected_on": day, "count": row["unchecked"], "proofs": row["proofs"],
+                                                     **({"after_close": day} if C.close_info(con, day) else {})})
+        return sync(con, [rid])
 
 
 def summary(con, dong_id=None, *, issues_page=None):

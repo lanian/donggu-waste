@@ -275,8 +275,8 @@ def route_points(points):
     return [(lat, lon) for lon, lat in points]
 
 
-def road_path(points, url):
-    """현재 방문 순서 그대로 그릴 도로 형상과 km. 배정과는 별도의 조회 결과."""
+def road_path(points, url, *, include_times=False):
+    """방문 순서 그대로 그릴 도로 형상과 km. 노선 확정 검토에는 같은 응답의 구간 시간도 쓴다."""
     coords = osrm.coordinate_path(points)
     radiuses = ';'.join(['200'] * len(points))
     path = f'/route/v1/driving/{coords}'
@@ -289,10 +289,70 @@ def road_path(points, url):
         if isinstance(geometry, dict) and geometry.get('type') == 'LineString' and type(distance) in (int, float) and 0 <= distance < 10**9:
             line = geometry.get('coordinates')
             if isinstance(line, list) and 2 <= len(line) <= 100_000 and all(_lonlat(p) for p in line):
-                return {'source': 'OSRM', 'toll_excluded': True, 'distance_km': round(distance / 1000, 2),
+                path = {'source': 'OSRM', 'toll_excluded': True, 'distance_km': round(distance / 1000, 2),
                         'geometry': {'type': 'LineString', 'coordinates': line}}
+                if include_times:
+                    legs = route.get('legs')
+                    valid = (isinstance(legs, list) and len(legs) == len(points) - 1 and
+                             all(isinstance(leg, dict) and type(leg.get('duration')) in (int, float)
+                                 and 0 <= leg['duration'] < 10**9 for leg in legs))
+                    path['leg_minutes'] = [math.ceil(leg['duration'] / 60) for leg in legs] if valid else None
+                return path
     reasons = ('NoRoute', 'NoSegment', 'TooBig', osrm.TOLL_EXCLUSION_UNAVAILABLE)
     return {'source': 'ESTIMATE', 'reason': code if code in reasons else 'UNAVAILABLE'}
+
+
+def check_road_schedule(route, requests, legs, shift_start, shift_end, unload_hours):
+    """방문 순서를 유지해 경유 경로의 이동 분으로 시간을 다시 계산하고 첫 위반을 돌려준다."""
+    if legs is None:
+        return '최종 도로 경로의 구간별 이동시간을 확인할 수 없습니다. 노선을 다시 계산하세요.'
+    start = to_min(route['start'], 0)
+    lunch = route.get('lunch') or {}
+    rest_start = to_min(lunch.get('start'), 0)
+    rest_end = rest_start + lunch.get('minutes', 0)
+    opening, closing = unload_hours or (0, 24 * 60)
+    travel = iter(legs)
+
+    def arrive(clock):
+        minutes = next(travel)
+        # 운행은 휴식 전후로 나눌 수 있다. 대기 중에 쉰 시간은 다시 더하지 않는다.
+        if clock < rest_end and clock + minutes > rest_start:
+            minutes += rest_end - max(clock, rest_start)
+        return clock + minutes
+
+    def visit(clock, entry, duration, earliest):
+        at = max(arrive(clock), earliest)
+        # 현장 작업과 하차는 휴식 구간과 겹치지 않게 한 번에 마친다.
+        if at < rest_end and at + duration > rest_start:
+            at = rest_end
+        entry['eta'] = hhmm(at)
+        return at + duration
+
+    clock, issue = start, None
+    for number, stop in enumerate(route['stops'], 1):
+        request = requests[stop['request_id']]
+        clock = visit(clock, stop, stop['service_min'], to_min(request.get('appt_start'), 0))
+        if not issue and request.get('appt_end') and clock > to_min(request['appt_end'], 0):
+            issue = f"{number}번 수거 작업이 약속 시간({request['appt_end']})을 넘겨 {hhmm(clock)}에 끝납니다."
+        if site := stop.get('unload_after'):
+            clock = visit(clock, site, site['minutes'], opening)
+            if not issue and clock > closing:
+                issue = f"{number}번 뒤 하차가 반입 마감({hhmm(closing)})을 넘겨 {hhmm(clock)}에 끝납니다."
+    if final := route.get('final_unload'):
+        clock = visit(clock, final, final['minutes'], opening)
+        if not issue and clock > closing:
+            issue = f"최종 하차가 반입 마감({hhmm(closing)})을 넘겨 {hhmm(clock)}에 끝납니다."
+    clock = arrive(clock)
+    route.update(end=hhmm(clock), drive_min=sum(legs), duration_min=clock - start)
+    route.pop('estimated_legs', None)
+    if not issue and clock > shift_end:
+        issue = f"근무 종료({hhmm(shift_end)})를 넘겨 {hhmm(clock)}에 도착합니다."
+    if issue and start > shift_start:
+        # 행렬 해가 대기 시간을 출발 전에 두었다면 허용된 가장 이른 출발로 한 번 더 확인한다.
+        # 현장 재계산 때는 담당자가 지정한 재출발 시각이 이미 shift_start에 반영되어 있다.
+        route['start'] = hhmm(shift_start)
+        return check_road_schedule(route, requests, legs, shift_start, shift_end, unload_hours)
+    return f'최종 도로 경로에서 {issue} 시간이나 순서를 조정해 다시 계산하세요.' if issue else None
 
 
 # ------------------------------------------------------------------ 카카오모빌리티 이동시간 (보관 없음 + 쌍별 직선 추정 대체)
@@ -1275,6 +1335,7 @@ def plan(requests: list[dict], crews: list[dict], depot: dict, *, osrm_url: str 
         finish = start_min if idle else sol.Min(tdim.CumulVar(idx))
         actual = live_state.get(c['id'])
         routes.append({"crew_id": c["id"], "crew_name": c["name"], "stops": stops, "end": hhmm(finish), "depot": departures[c['id']],
+                       **({'_road_limits': (starts[k], ends[k], uh)} if osrm_url and (stops or detached_unload) else {}),
                        **({'garage': depots[c['id']], 'initial_load': {'volume_m3': actual['volume_m3'], 'weight_kg': actual['weight_kg']}} if actual else {}),
                        **({'final_unload': detached_unload} if detached_unload else {}),
                        'start': hhmm(start_min), 'drive_min': drive_min, 'work_min': work_minutes,

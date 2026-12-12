@@ -1,6 +1,8 @@
 """보고서·번호표의 기본 인쇄 본문. 기관 제출 서식은 집계와 별도로 조정한다."""
 from html import escape
 
+from .reports import STATUS_LABEL
+
 
 def _text(value):
     return escape("—" if value is None else str(value))
@@ -26,7 +28,6 @@ def report_body(report):
                ("부과 금액(원)", t["levied"]), ("접수별 누적 납부 기록(원)", t["paid"]),
                ("금액 확인 대기", t["amount_pending"]), ("미납·부족", t["unpaid"])]
     body += _table("요약", ("항목", "집계"), summary)
-    from .reports import STATUS_LABEL
     body += _table("현재 상태", ("상태", "건수"), ((STATUS_LABEL.get(key, key), value) for key, value in t["by_status"].items()))
     body += _table("일자별", ("일자", "접수", "선택 기준 건수", "완료", "일부", "미수거", "취소"),
                    ([row.get(key) for key in ("date", "received", "planned", "done", "partial", "not_collected", "cancelled")] for row in report["days"]))

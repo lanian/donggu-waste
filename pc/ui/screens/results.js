@@ -78,6 +78,8 @@ async function screenResults() {
     const tr = h('tr', { class: 'imp-row' + (err ? ' bad' : ''), 'data-import': r && r.import_id ? r.import_id : '' }, h('td', { class: 'mono' }, name), h('td', {}, isPhoto ? '사진' : '결과'),
       h('td', { class: 'team' }, r && r.import_id ? teamOf(r.import_id) : ''),
       h('td', {}, err ? h('span', { class: 'err' }, err) : [r.duplicate_file ? chip('이미 가져온 파일 (변경 없음)', 'neutral') : null, impSummary(r),
+        r.labels_pending ? h('div', { class: 'notice warn small' }, `가져올 때 배출표 ${r.labels_pending}장 미확정 · 기록 보관 · `,
+          h('a', { href: '#/labels' }, '현재 배정 상태 확인')) : null,
         r.seq_reused ? h('div', { class: 'notice warn small' }, `휴대폰 복원으로 순번이 겹친 기록 ${r.seq_reused}건 — 반영했고 확인만 하면 됩니다.`) : null]),
       h('td', {}, code));
     runBody.prepend(tr);
@@ -271,7 +273,12 @@ function soloCard() {
         if (mine !== generation) throw new Error('파일이나 비밀번호가 바뀌었습니다. 다시 미리보기한 뒤 옮기세요.');
         const r = await send(snap, false);
         toast(r.duplicate_file ? '이미 가져온 파일입니다' : `접수 ${r.requests}건 · 기록 ${r.events}건 · 사진 ${r.photos_recovered}장 · 하차 ${r.unloads_applied}회 옮김${r.renamed ? ` · 접수번호 S 표시 ${r.renamed}건` : ''}${r.invalid ? ` · 못 옮김 ${r.invalid}건` : ''}`);
-        if (mine === generation) invalidate();
+        if (mine === generation) {
+          invalidate();
+          if (r.labels_pending) out.append(h('p', { class: 'notice warn', role: 'status' },
+            `수거 기록과 사진을 보관했습니다. 배출표 ${r.labels_pending}장이 미확정입니다. `,
+            h('a', { href: '#/labels' }, '동별 실물·재고 확인')));
+        }
       }, msg), 'primary')));
   }, msg);
   return h('div', { class: 'card' }, h('h2', {}, '휴대폰 단독 방식 자료 옮기기 (.dgb)'),

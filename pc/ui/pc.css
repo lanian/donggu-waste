@@ -320,9 +320,14 @@ dl.kv dd { margin: 0; font-weight: 600; padding: 6px 12px; border-right: 1px sol
 .notice.warn { background: var(--sticker-tint); }
 .notice.bad { background: var(--red-tint); border-color: var(--bad-line); border-left-color: var(--red); }
 .card.notice { padding: 10px 14px; }
-.toasts { position: fixed; right: 20px; top: calc(var(--top-h) + 12px); z-index: 50; display: flex; flex-direction: column; gap: 8px; align-items: flex-end; }
+.toasts { position: fixed; right: 20px; top: calc(var(--top-h) + 12px); z-index: 50; display: flex; flex-direction: column; gap: 8px; align-items: flex-end; pointer-events: none; }
+.toasts .bad { pointer-events: auto; }
+.dong-workspace :is(button, input, select, textarea, a) { scroll-margin-block-start: calc(var(--top-h) + 12px); }
 .toast { background: var(--toast-bg); color: #fff; padding: 10px 16px; border-radius: var(--r-m); font-weight: 600; z-index: 50; box-shadow: 0 6px 20px rgba(19, 41, 74, .3); cursor: default; border-left: 4px solid #7fa3d6; }
-.toast.bad { background: var(--red); border-left-color: #7a1c12; cursor: pointer; } .toast .x { opacity: .85; }
+.toast.bad { display: flex; gap: 12px; align-items: center; max-width: min(460px, calc(100vw - 40px)); overflow-wrap: anywhere; background: var(--red); border-left-color: #7a1c12; cursor: pointer; }
+.toast.bad .x { background: transparent; color: inherit; border: 1px solid currentColor; min-height: 34px; flex-shrink: 0; padding: 3px 9px; }
+.toast.bad a { display: block; text-decoration: underline; color: inherit; width: fit-content; margin-top: 4px; }
+.toast.bad :focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
 
 /* ------------------------------------------------------------------ 로그인 */
 .login-wrap { min-height: 100vh; display: grid; place-items: center; padding: 16px; background: linear-gradient(180deg, var(--navy) 0 42%, var(--bg) 42%); }

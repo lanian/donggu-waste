@@ -17,6 +17,7 @@ import os
 import re
 import secrets
 import shutil
+import socket
 import time
 import struct
 from pathlib import Path
@@ -30,7 +31,7 @@ from dgpc import core as C, settings as SR, store
 
 MAGIC = b"DGAB1"
 CONF_KEYS = ("backup_auto", "backup_time", "backup_dest2", "backup_keep_daily", "backup_keep_monthly", "backup_retention_days")  # 기본값은 settings.py
-_NAME_RE = re.compile(r"donggu-(?:backup|auto)-(\d{8})-(\d{6})(?:-\d+)?\.(dgbak|dgabk)$")
+_NAME_RE = re.compile(r"donggu-(?:backup|auto)-(\d{8})-(\d{6})(?:-\d+)?(?:-[a-f0-9]{24}-[a-f0-9]{16})?\.(dgbak|dgabk)$")
 AUTO_RETRY_AFTER = dt.timedelta(hours=1)  # 자동 백업이 실패하면 이만큼 뒤에 다시 시도
 
 
@@ -99,7 +100,7 @@ def list_backups(con) -> list[dict]:
              "at": dt.datetime.fromtimestamp(f.stat().st_mtime, C.KST).strftime("%Y-%m-%d %H:%M")} for f in files]
 
 
-BACKUP_NAME_RE = re.compile(r"^donggu-(?:backup|auto)-\d{8}-\d{6}(?:-\d{1,3})?\.(?:dgbak|dgabk)$")
+BACKUP_NAME_RE = re.compile(r"^donggu-(?:backup|auto)-\d{8}-\d{6}(?:-\d{1,3})?(?:-[a-f0-9]{24}-[a-f0-9]{16})?\.(?:dgbak|dgabk)$")
 
 
 def backup_path(con, name: str, ext: str) -> Path:
@@ -239,6 +240,19 @@ def mark_backup(con, ok: bool = True):
         C.set_setting(con, "last_backup_at", C.now())
 
 
+def _copy_location(c, key):
+    """복구키·PC·장부 경로가 같은 사본만 한곳에서 관리한다. 이전 위치나 기존 혼합 폴더는 건드리지 않는다."""
+    root = Path(c["backup_dest2"])
+    if not root.is_absolute() or not key:
+        raise OSError("확인할 수 없는 백업 위치")
+    identity = "\0".join((key["pub"], socket.gethostname(), os.path.normcase(str(store.state_dir().resolve()))))
+    owner = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:24]
+    directory = root / ("donggu-" + owner)
+    if directory.is_symlink() or directory.is_junction() or directory.resolve().parent != root.resolve():
+        raise OSError("연결된 백업 폴더")
+    return directory, owner
+
+
 def make_auto(con, reason: str = "SCHEDULE", lock=None, *, on_record=None) -> dict:
     """공개키로 자동 백업. 실패해도 예외를 밖으로 내지 않고 상태에 남긴다(마감 확인을 막지 않게).
 
@@ -292,20 +306,21 @@ def make_auto(con, reason: str = "SCHEDULE", lock=None, *, on_record=None) -> di
         if c["backup_dest2"]:
             part2 = None
             try:
-                d2 = Path(c["backup_dest2"])
+                d2, owner = _copy_location(c, k)
                 d2.mkdir(parents=True, exist_ok=True)
-                part2 = store.part_path(d2 / dest.name)
+                copy = d2 / f"{dest.stem}-{owner}-{secrets.token_hex(8)}.dgabk"
+                part2 = store.part_path(copy)
                 shutil.copy2(dest, part2)
                 ok2 = _sha(part2) == sha
                 if ok2:
-                    os.replace(part2, d2 / dest.name)
-                res["dest2"] = {"ok": ok2, "path": str(d2), **({} if ok2 else {"error": "복사본 해시가 다릅니다"})}
+                    os.replace(part2, copy)
+                res["dest2"] = {"ok": ok2, "path": str(d2), **({"file": copy.name} if ok2 else {"error": "복사본 해시가 다릅니다"})}
             except OSError as e:
                 res["dest2"] = {"ok": False, "path": c["backup_dest2"], "error": f"복사 실패({e.__class__.__name__})"}
             finally:
                 if part2 is not None:
                     store.discard(part2)
-        res["deleted"] = apply_retention(con, c, bdir)
+        res["deleted"] = apply_retention(con, c, bdir, copy_key=k if res.get("dest2", {}).get("ok") else None)
     except (C.UserError, RoadRulesError) as e:
         res["error"] = str(e)
     except Exception as e:  # 디스크·권한 문제 등: 내용(경로 외)은 남기지 않는다
@@ -376,20 +391,34 @@ def plan_retention(files: list[Path], keep_daily: int, keep_monthly: int, max_da
     return drop
 
 
-def apply_retention(con, c: dict | None = None, bdir: Path | None = None) -> list[str]:
+def apply_retention(con, c: dict | None = None, bdir: Path | None = None, *, copy_key=None) -> list[str]:
+    if c is None and copy_key is None:
+        copy_key = key_info(con)
     c = c or conf(con)
     out = []
-    for d in [bdir or backup_dir(con)] + ([Path(c["backup_dest2"])] if c["backup_dest2"] else []):
+    locations = [(bdir or backup_dir(con), None)]
+    if copy_key and c["backup_dest2"]:
+        try:
+            locations.append(_copy_location(c, copy_key))
+        except OSError:
+            pass  # USB·공유 폴더가 없거나 연결된 폴더라면 원본만 관리한다.
+    for d, owner in locations:
         if not d.exists():
             continue
         # 쓰다가 프로그램·전원이 멈춰 남은 임시 파일(.part, .tmp-*.db): 하루 지난 것만(지금 쓰는 중일 수 있는 것은 두고)
         for f in [*d.glob(".donggu-*.part"), *d.glob("..tmp-*.part"), *d.glob(".tmp-*.db")]:
+            if owner and not re.fullmatch(rf"\.donggu-auto-\d{{8}}-\d{{6}}(?:-\d+)?-{owner}-[a-f0-9]{{16}}\.dgabk\.[a-f0-9]{{8}}\.part", f.name):
+                continue
             try:
                 if time.time() - f.stat().st_mtime > 86400:
                     store.discard(f)
             except OSError:
                 pass
-        files = sorted([*d.glob("donggu-backup-*.dgbak"), *d.glob("donggu-auto-*.dgabk")])
+        if owner:
+            files = [f for f in d.glob(f"donggu-auto-*-{owner}-*.dgabk")
+                     if BACKUP_NAME_RE.fullmatch(f.name) and not f.is_symlink()]
+        else:
+            files = sorted([*d.glob("donggu-backup-*.dgbak"), *d.glob("donggu-auto-*.dgabk")])
         for f in plan_retention(files, int(c["backup_keep_daily"]), int(c["backup_keep_monthly"]), int(c["backup_retention_days"])):
             try:
                 if time.time() - f.stat().st_mtime < 600:  # 방금 만든(또는 아직 봉인·복사 중인) 백업은 지우지 않는다

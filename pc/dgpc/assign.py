@@ -10,7 +10,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 
 import dgproto as P
-from dgpc import privacy as _pv, route_depots as DP
+from dgpc import dispatch_review, privacy as _pv, route_depots as DP
 from dgpc.core import KST, StaleError, UserError, _chunks, _date_ok, _int_clamp, _num, audit, get_setting, now, one, require_current_crew, rows, today_kst, tx
 from dgpc.derive import FINAL, derive, request_round_unit
 from dgpc.devices import device_ready, list_crews, pc_key
@@ -99,6 +99,7 @@ def _waypoints(depot, stops, end, *, via_key):
 def route_histories(result, requests, road_basis, endpoint, road_status):
     """계산 중 로컬 도로 형상과 시간 기준을 함께 캡처한다. 호출자는 최신 입력을 다시 검사한다."""
     from dgpc import routing
+    by_id = {r['id']: r for r in requests}
     locations = {r['id']: {'lat': r.get('lat'), 'lon': r.get('lon')} for r in requests}
     source = result.get('matrix_source')
     routes = [r for r in result['routes'] if r['stops'] or r.get('final_unload')]
@@ -115,11 +116,17 @@ def route_histories(result, requests, road_basis, endpoint, road_status):
             visits.append(detached_unload)
         points = _waypoints(depot, visits, end, via_key='via')
         path = {'source': 'ESTIMATE', 'reason': road_status}
+        limits = route.pop('_road_limits', None)
+        schedule_issue = None
         if endpoint and len(points) >= 2:
             if len(points) > 500:
                 path['reason'] = 'TooBig'
             else:
-                path = routing.road_path(routing.route_points(points), endpoint)
+                path = routing.road_path(routing.route_points(points), endpoint, include_times=bool(limits))
+                if limits and 'leg_minutes' in path:
+                    schedule_issue = routing.check_road_schedule(route, by_id, path.pop('leg_minutes'), *limits)
+                    if detached_unload:
+                        detached_unload.update(route['final_unload'])
         if points and path.get('source') != 'OSRM':
             path['distance_km'] = round(sum(routing.haversine_km((ay, ax), (by, bx))
                                            for (ax, ay), (bx, by) in zip(points, points[1:])), 2)
@@ -131,6 +138,7 @@ def route_histories(result, requests, road_basis, endpoint, road_status):
             'road_basis': road_basis, 'matrix_source': source,
             'matrix_note': result.get('matrix_note', ''), 'start': route.get('start'), 'end_at': route.get('end'),
             'estimated_legs': route.get('estimated_legs', []),
+            **({'schedule_issue': schedule_issue} if schedule_issue else {}),
             **({'final_unload': detached_unload} if detached_unload else {}),
             **({'initial_load': route['initial_load']} if 'initial_load' in route else {}),
         }
@@ -146,6 +154,8 @@ def route_histories(result, requests, road_basis, endpoint, road_status):
         route['road_summary'] = {k: v for k, v in path.items() if k != 'geometry'}
         if path.get('reason') == 'NoRoute':
             blockers.append({'crew_id': cid, 'crew_name': route['crew_name'], 'message': NO_ROAD_CONNECTION})
+        elif issue := histories[cid].get('schedule_issue'):
+            blockers.append({'crew_id': cid, 'crew_name': route['crew_name'], 'message': issue})
     if blockers:
         result['route_blockers'] = blockers
     return histories
@@ -160,6 +170,9 @@ def matching_histories(plan, histories):
         raise StaleError('확정에 필요한 도로 확인 정보가 없습니다. 노선을 다시 계산하세요.')
     if any(h['path'].get('reason') == 'NoRoute' for h in histories.values()):
         raise StaleError(NO_ROAD_CONNECTION, code='ROUTE_CONNECTION_BLOCKED')
+    for history in histories.values():
+        if issue := history.get('schedule_issue'):
+            raise StaleError(issue, code='ROUTE_TIME_BLOCKED')
     trips = {cid for cid, stops in plan.items() if stops or cid in histories}
     if trips != set(histories) or any(_stop_digest(plan[cid]) != h['stop_digest'] for cid, h in histories.items()):
         raise StaleError('계산한 방문 순서·도착 시각·하차 일정과 다릅니다. 노선을 다시 계산하세요.')
@@ -443,7 +456,12 @@ def list_batches(con, work_date: str, *, route_map=False, current_road=None, for
                 WHERE entity='bundle' AND entity_id=? AND action='DISPLAY' ORDER BY rowid DESC LIMIT 1""", (latest["id"],))
             latest["sent_stops"] = bool(json.loads(sent["versions"])) if sent and sent["versions"] is not None else None
         last = b["bundles"][0]["displayed_at"] if b["bundles"] else None
-        b["resend_needed"] = bool(last and any(s["updated_at"] > last for s in b["stops"]))
+        active = b['status'] == 'ACTIVE'
+        b['route_review_needed'] = active and dispatch_review.pending(con, b['id'])
+        replacements, registered = dispatch_review.replacements(con, b) if active else ([], False)
+        b['guest_resend_needed'] = bool(replacements)
+        b['guest_replacements'] = replacements
+        b["resend_needed"] = bool(replacements or registered or last and any(s["updated_at"] > last for s in b["stops"]))
         saved_route = b.pop("route_json", None)
         if show_send:
             b['stops'] = [s for s in b['stops'] if _kept_visit(b['id'], s['active_batch'], s['status'])]
@@ -499,6 +517,9 @@ def list_batches(con, work_date: str, *, route_map=False, current_road=None, for
                 points = _waypoints(m['depot'], [*map_stops, detached] if detached else map_stops, m['end'], via_key='via')
                 m['complete'] = bool(points) and complete
                 m['history'] = history_for_view(history, map_stops, points, current_road)
+                if b['route_review_needed']:
+                    m['history']['state'] = 'VISITS_CHANGED'
+                    m['history'].pop('path', None)
     return out
 
 
@@ -525,6 +546,9 @@ def _read_daylist(con, batch_id: str):
         raise UserError("배정을 찾을 수 없습니다.")
     if b["status"] != "ACTIVE":
         raise UserError("새 배정 버전이 있습니다. 최신 배정으로 전송하세요.")
+    if dispatch_review.pending(con, batch_id):
+        raise StaleError("접수 변경으로 차량 한도·담당 동·방문 시간을 다시 확인해야 합니다. 배정·노선에서 노선을 다시 계산하고 확정하세요.",
+                         code='ROUTE_REVIEW_NEEDED')
     stops = []
     pc_completed = set()
     # 배정 확정 때 저장한 반입지 경유(하차) 위치: 그 지점을 마친 뒤 반입지에 들른다

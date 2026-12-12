@@ -119,6 +119,11 @@ def _item_results(lines, items):
     return results
 
 
+def closed_dates(con, req, day):
+    """실제 수거일과 예정일 중 마감한 날짜만, 중복 없이 실제 날짜부터 반환한다."""
+    return [d for d in dict.fromkeys((day, req.get('planned_date'))) if d and C.close_info(con, d)]
+
+
 def _save(con, req, data, guest_entry):
     from dgpc.intake import _snapshot
     from dgpc.results import _refresh_status
@@ -145,6 +150,9 @@ def _save(con, req, data, guest_entry):
     remaining = sum(item['qty_confirmed'] for item in results) - total
     outcome = 'DONE' if total and remaining == 0 else 'PARTIAL' if total else 'NOT_COLLECTED'
     reason = data.get('reason', '')
+    affected = closed_dates(con, req, day)
+    if affected and not guest_entry and (not isinstance(reason, str) or not reason.strip()):
+        raise C.UserError(f"{', '.join(affected)} 마감 후 수정 사유를 입력해 주세요.")
     if not isinstance(reason, str) or len(reason) > 200 or ((changed or additions or outcome != 'DONE') and not reason.strip()):
         raise C.UserError('현장 변동·일부 수거·미수거 사유를 200자 이내로 입력해 주세요.')
     at = C.now() if day == C.today_kst() else day + 'T03:00:00Z'
@@ -185,8 +193,18 @@ def _save(con, req, data, guest_entry):
                 'labels_assigned': counts['new_assigned'], 'labels_pending': counts['pending']}
     if not guest_entry:
         response['labels_remaining'] = label_auto.stock_for_collection(con, req['dong'], day)['available']
+    if affected:
+        response['closed_dates'] = affected
     origin = {'guest_entry': guest_entry} if guest_entry else {}
     con.execute('UPDATE result_import SET summary_json=? WHERE id=?', (json.dumps({'source': 'PC', 'applied': sequence - first_sequence, **origin, **response}), imp))
+    # 실제 수거는 한 번 기록한다. 두 날짜가 모두 마감됐으면 같은 접수 버전의 예정일 변경 표시만 따로 둔다.
+    # QR 결과는 원본의 사유를 보존하며 입력자가 쓰지 않은 글을 만들지 않는다.
+    detail = {**origin, 'reason': reason.strip()}
+    if guest_entry and affected:
+        detail['source'] = '현장 업무 QR 결과'
     C.audit(con, 'request', rid, 'PC_COLLECTION', {**response, 'batch_id': batch['id'] if batch else None,
-                                                  **origin, 'reason': reason.strip(), **C._after_close(con, rid)})
+                                                  **detail, **({'after_close': affected[0]} if affected else {})})
+    if len(affected) > 1:
+        C.audit(con, 'request', rid, 'COLLECTION_DATE', {**detail, 'req_ver': version, 'collected_on': day,
+                                                        'after_close': affected[1]})
     return response

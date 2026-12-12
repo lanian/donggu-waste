@@ -9,7 +9,7 @@ import json
 import secrets
 import time
 
-from . import area as A, assign as AS, core as C, osrm, routing, route_depots as DP, service as S, users as U
+from . import addresses, area as A, assign as AS, config, core as C, devices, fees, intake, osrm, routing, route_depots as DP, users as U
 
 READ_ROLES = frozenset({"ADMIN", "INTAKE", "LEAD", "DONG"})
 WRITE_ROLES = frozenset({"ADMIN", "INTAKE", "DONG"})
@@ -94,11 +94,11 @@ def detect_dong(con, user: dict, address: str) -> dict:
 
 def safe_crews(con) -> list[dict]:
     keys = ("id", "name", "active", "capacity_m3", "capacity_kg", "shift_start", "shift_end")
-    return [{k: c[k] for k in keys} for c in S.list_crews(con)]
+    return [{k: c[k] for k in keys} for c in devices.list_crews(con)]
 
 
 def safe_settings(con) -> dict:
-    settings = S.settings(con)
+    settings = config.settings(con)
     keys = ("contact_info", "disposal_guide", "payment_guide", "reductions", "reduction_round_unit", "intake_notices")
     return {k: settings[k] for k in keys if k in settings}
 
@@ -157,24 +157,24 @@ def overview(con, user: dict, date=None, selected="all") -> dict:
 def search(con, user: dict, query: dict) -> dict:
     u, date = actor(con, user), _date(query.get("date"))
     ids = _ids(con, u, query.get("dong") or "all", date=date, bucket=query.get("bucket") or "day")
-    return S.search_requests(con, {"q": query.get("q") or "", "page": query.get("page") or 1, "size": 50}, ids, with_counts=False)
+    return intake.search_requests(con, {"q": query.get("q") or "", "page": query.get("page") or 1, "size": 50}, ids, with_counts=False)
 
 
 def detail(con, user: dict, rid: str) -> dict:
     require_request(con, actor(con, user), rid)
-    return S.get_request(con, rid)
+    return intake.get_request(con, rid)
 
 
 def nearby(con, user: dict, rid: str) -> dict:
     u = actor(con, user)
     require_request(con, u, rid)
-    return S.nearby_requests(con, rid, *_selection(con, u))
+    return intake.nearby_requests(con, rid, *_selection(con, u))
 
 
 def duplicates(con, user: dict, query: dict) -> list[dict]:
     u = actor(con, user)
     allowed = _ids(con, u, query.get("dong") or "all")
-    return [r for r in S.find_duplicates(con, query.get("phone") or "", query.get("address") or "", query.get("exclude")) if r["id"] in allowed]
+    return [r for r in intake.find_duplicates(con, query.get("phone") or "", query.get("address") or "", query.get("exclude")) if r["id"] in allowed]
 
 
 def geocode(con, user: dict, query: dict) -> dict:
@@ -183,7 +183,7 @@ def geocode(con, user: dict, query: dict) -> dict:
     if not selected or selected in ("all", "-"):
         raise C.UserError("위치를 찾을 접수의 행정동을 먼저 골라 주세요.")
     _selection(con, u, selected)
-    return S.geocode(con, query.get("address") or "") or {"none": True}
+    return addresses.geocode(con, query.get("address") or "") or {"none": True}
 
 
 def _destination(con, u: dict, data: dict) -> dict:
@@ -201,7 +201,7 @@ def create(con, user: dict, data: dict) -> dict:
     u = actor(con, user, write=True)
     body = _destination(con, u, data)
     with C.tx(con):
-        result = C.idempotent(con, u["username"], "dong-work/requests", data.get("client_req_id"), lambda: S.create_request(con, body))
+        result = C.idempotent(con, u["username"], "dong-work/requests", data.get("client_req_id"), lambda: intake.create_request(con, body))
         require_request(con, u, result["id"])
     return _write_response(con, u, result)
 
@@ -210,7 +210,7 @@ def update(con, user: dict, rid: str, data: dict) -> dict:
     u = actor(con, user, write=True)
     require_request(con, u, rid)
     body = _destination(con, u, data)
-    return _write_response(con, u, S.update_request(con, rid, body, body.get("reason") or ""))
+    return _write_response(con, u, intake.update_request(con, rid, body, body.get("reason") or ""))
 
 
 def _write_response(con, u: dict, result: dict) -> dict:
@@ -218,7 +218,7 @@ def _write_response(con, u: dict, result: dict) -> dict:
     if u["role"] != "DONG":
         return result
     req = C.one(con, "SELECT id,address,planned_date,dong FROM request WHERE id=?", (result["id"],))
-    warnings = S.address_warnings(con, req["address"])
+    warnings = addresses.address_warnings(con, req["address"])
     day = req["planned_date"]
     if day:
         dong = A.get_dong(con, req["dong"])
@@ -242,7 +242,7 @@ def _write_response(con, u: dict, result: dict) -> dict:
 def cancel(con, user: dict, rid: str, data: dict) -> dict:
     u = actor(con, user, write=True)
     require_request(con, u, rid)
-    return S.cancel_request(con, rid, data.get("reason") or "", data.get("code") or None, data.get("req_ver"))
+    return intake.cancel_request(con, rid, data.get("reason") or "", data.get("code") or None, data.get("req_ver"))
 
 
 def collect(con, user: dict, rid: str, data: dict) -> dict:
@@ -256,7 +256,7 @@ def assignments(con, user: dict, date=None, selected="all") -> list[dict]:
     u, date = actor(con, user), _date(date)
     allowed = _ids(con, u, selected or "all")
     out = []
-    for batch in S.current_assignment(con, date):
+    for batch in AS.current_assignment(con, date):
         stops = batch["stops"]
         visible = [s for s in stops if s["request_id"] in allowed]
         if not visible:
@@ -277,7 +277,7 @@ ROAD_RULES_CHANGED = "ROAD_RULES_CHANGED"
 
 def check_road_revision(con, revision, message: str):
     """계산할 때의 적용 도로망과 지금이 다르면 409. 둘 다 동봉 도로망이면 ROAD_RULES_CHANGED, 계산 방식·연결 주소가 바뀐 것이면 일반 409."""
-    current = S.managed_road_revision(con)
+    current = config.managed_road_revision(con)
     if revision == current:
         return
     if revision is not None and current is not None:
@@ -305,13 +305,13 @@ def route_inputs(con, date: str, request_ids, crew_ids) -> dict:
             versions[row['id']] = hashlib.sha256(json.dumps([row, events.get(row['id'], []), active.get(row['id'])],
                                                             sort_keys=True, ensure_ascii=False).encode()).hexdigest()
     profiles = [{k: crew.get(k) for k in ('id', 'name', 'active', 'capacity_m3', 'capacity_kg', 'shift_start', 'shift_end')}
-                for crew in S.list_crews(con) if crew['id'] in crew_ids]
-    st = S.settings(con)
+                for crew in devices.list_crews(con) if crew['id'] in crew_ids]
+    st = config.settings(con)
     options = {k: st.get(k) for k in ('depot', 'end_site', 'osrm_url', 'service_min_base', 'service_min_per_item',
                                       'unload_site', 'unload_min', 'max_unloads', 'unload_hours', 'lunch', 'base_first', 'capacity')}
-    options.update(crews=sorted(profiles, key=lambda c: c['id']), volumes=S.volume_overrides(con),
-                   travel_method=S.travel_method(con), road_revision=S.managed_road_revision(con))
-    weights = S.weight_overrides(con)
+    options.update(crews=sorted(profiles, key=lambda c: c['id']), volumes=fees.volume_overrides(con),
+                   travel_method=config.travel_method(con), road_revision=config.managed_road_revision(con))
+    weights = fees.weight_overrides(con)
     if weights:
         options['weights'] = weights
     signature = hashlib.sha256(json.dumps(options, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
@@ -339,9 +339,9 @@ def _read_proof(value) -> dict:
         raise C.StaleError("노선 계산 정보가 없거나 만료되었습니다. 다시 계산하세요.")
 
 def road_history_basis(con):
-    method = S.travel_method(con)
+    method = config.travel_method(con)
     configured = C.get_setting(con, "osrm_url") if method == "OSRM" else None
-    return {"revision": S.managed_road_revision(con), "method": method,
+    return {"revision": config.managed_road_revision(con), "method": method,
             "fingerprint": getattr(osrm.bundled, "base_fingerprint", None) if method == "OSRM" and not configured else None,
             "configured": hashlib.sha256(configured.encode()).hexdigest() if configured else None}
 
@@ -354,12 +354,12 @@ def prepare_route(con, user: dict, data: dict) -> dict:
     if not isinstance(requested, list) or any(not isinstance(cid, str) for cid in requested):
         raise C.UserError("계산할 수거팀을 골라 주세요.")
     wanted = set(requested)
-    crews = [c for c in S.list_crews(con) if c["id"] in wanted and c["active"]]
+    crews = [c for c in devices.list_crews(con) if c["id"] in wanted and c["active"]]
     if not wanted or {c["id"] for c in crews} != wanted:
         raise C.UserError("사용 중인 수거팀을 하나 이상 골라 주세요.")
     reqs, page = [], 1
     while True:
-        part = S.search_requests(con, {"size": 500, "page": page}, ids, with_counts=False)
+        part = intake.search_requests(con, {"size": 500, "page": page}, ids, with_counts=False)
         reqs.extend(r for r in part["rows"] if r["status"] not in ("DONE", "CANCELLED"))
         if page >= part["pages"]:
             break
@@ -371,21 +371,21 @@ def prepare_route(con, user: dict, data: dict) -> dict:
             r["items"] = [{"name": line["name"], "spec": line["spec"], "qty": line["remaining"], "fee_rate_id": line["fee_rate_id"]}
                           for line in r["state"]["lines"] if line["remaining"]]
     crew_versions = _crew_versions(con, date, sorted(wanted))
-    settings = S.settings(con)
+    settings = config.settings(con)
     dongs = A.list_dongs(con)
     context = DP.resolve(reqs, crews, dongs, settings['depot'], settings['end_site'],
                          keep_dong_crews=settings['capacity']['prefer_dong_crew'])
     basis = {"date": date, "dong": selected, "crew_versions": crew_versions, 'depot_signature': context['signature']}
     signed = {**basis, "scope": fingerprint(u), "requests": versions, "at": time.time(),
-              "road_revision": S.managed_road_revision(con), "inputs": route_inputs(con, date, list(versions), sorted(wanted))}
+              "road_revision": config.managed_road_revision(con), "inputs": route_inputs(con, date, list(versions), sorted(wanted))}
     basis["proof"] = _proof(signed)
-    method = S.travel_method(con)
-    osrm_url, osrm_status = S.local_osrm(con)
+    method = config.travel_method(con)
+    osrm_url, osrm_status = config.local_osrm(con)
     return {"user_scope": fingerprint(u), "basis": basis, "proof": signed, "requests": reqs, "crews": crews,
             "settings": settings, 'route_context': context, "road_basis": road_history_basis(con),
             "osrm_url": osrm_url, "osrm_status": osrm_status,
-            "method": method, "kakao_key": S.secret(con, "kakao_rest_key") if method == "KAKAO" else "",
-            "overrides": S.volume_overrides(con), "weight_overrides": S.weight_overrides(con)}
+            "method": method, "kakao_key": config.secret(con, "kakao_rest_key") if method == "KAKAO" else "",
+            "overrides": fees.volume_overrides(con), "weight_overrides": fees.weight_overrides(con)}
 
 
 def calculate(prepared: dict) -> dict:
@@ -469,10 +469,10 @@ def assign(con, user: dict, data: dict) -> list[dict]:
         # 쓰기 잠금·트랜잭션 안에서 도로망·차고지·차량·작업 조건·현장 결과·활성 배정을 다시 본다.
         # 같은 client_req_id 재전송은 idempotent가 저장된 응답을 돌려주므로 여기까지 오지 않는다.
         _check_depots(con, proof)
-        for batch in S.current_assignment(con, date):
+        for batch in AS.current_assignment(con, date):
             if batch["crew_id"] in plan and any(stop["request_id"] not in allowed for stop in batch["stops"]):
                 raise C.StaleError("다른 동의 접수가 함께 배정된 팀입니다. 전체 업무 담당자에게 배정 조정을 요청하세요.")
-        return S.confirm_plan(con, date, plan, histories=AS.matching_histories(plan, proof.get("histories")))
+        return AS.confirm_plan(con, date, plan, histories=AS.matching_histories(plan, proof.get("histories")))
 
     return C.idempotent(con, u["username"], "dong-work/assign", data.get("client_req_id"), apply)
 

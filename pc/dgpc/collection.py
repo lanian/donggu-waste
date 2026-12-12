@@ -70,6 +70,7 @@ def trace_pure(items: list[dict], events: list[dict], links: list[dict] | None =
     pending = {line: 0 for line in by}
     segments = {line: [] for line in by}
     retirements, source_orders = [], {}
+    checks = {}
     for ordinal, event in enumerate(event_order(events)):
         try:
             body = json.loads(event["body_json"])
@@ -78,7 +79,10 @@ def trace_pure(items: list[dict], events: list[dict], links: list[dict] | None =
         if not isinstance(body, dict):
             continue
         kind, line = event["kind"], body.get("line_id")
-        if kind == "FIELD_ITEM_ADD" and isinstance(line, str) and line and line not in by:
+        stream = (event.get("device_id"), event.get("gen") or "")
+        if kind == "STICKER_CHECK" and isinstance(line, str):
+            checks.setdefault(stream, {})[line] = body.get("result") == "OK"
+        elif kind == "FIELD_ITEM_ADD" and isinstance(line, str) and line and line not in by:
             by[line] = {"line_id": line, "kind": "FIELD", "name": str(body.get("name") or "현장 추가 품목")[:60],
                         "spec": str(body.get("spec") or "")[:60], "unit": str(body.get("unit") or "EA")[:10],
                         "unit_label": str(body.get("unit_label") or "개")[:10], "fee_rate_id": body.get("fee_rate_id"),
@@ -88,12 +92,16 @@ def trace_pure(items: list[dict], events: list[dict], links: list[dict] | None =
             pending[line] = min(C._int_clamp(body.get("qty_confirmed")), C._int_clamp(body.get("qty_collected")))
         elif kind == "ATTEMPT" and isinstance(body.get("outcome"), str) and body["outcome"] in FINAL:
             at = event_time(event)
+            # 이전 방문의 실물 확인이 재방문 추가분까지 승인하지 않도록 방문마다 소진한다.
+            checked = checks.pop(stream, {})
             source_orders[event["event_id"]] = ordinal
             for lid, metadata in by.items():
                 before, after = metadata["qty_collected"], pending[lid]
                 if after > before:
                     segments[lid].append({"line_id": lid, "start": before, "end": after, "qty": after - before,
                                           "at": at, "date": C._kst_date(at), "source_event": event["event_id"], "order": ordinal})
+                    if event.get("mobile") and not checked.get(lid, body.get("labels_checked") is True):
+                        segments[lid][-1]["unchecked"] = True
                 elif after < before:
                     retirements.append({"line_id": lid, "start": after, "end": before, "order": ordinal,
                                         "source_event": event["event_id"], "at": at})
@@ -122,9 +130,10 @@ def read_traces(con, reqs: list[dict]) -> dict:
         items, events, links = ({rid: [] for rid in ids} for _ in range(3))
         for item in C.rows(con, f"SELECT * FROM request_item WHERE request_id IN ({marks}) ORDER BY rowid", ids):
             items[item.pop("request_id")].append(item)
-        for event in C.rows(con, f"""SELECT e.request_id,e.event_id,e.kind,e.body_json,e.device_ts,e.device_id,e.gen,e.device_seq,i.imported_at
+        for event in C.rows(con, f"""SELECT e.request_id,e.event_id,e.kind,e.body_json,e.device_ts,e.device_id,e.gen,e.device_seq,i.imported_at,
+                (i.device_id='SOLO' OR i.release_code IS NOT NULL) AS mobile
                 FROM result_event e JOIN result_import i ON i.id=e.import_id
-                WHERE e.request_id IN ({marks}) AND e.apply_status='APPLIED' AND e.kind IN ('FIELD_ITEM_ADD','ITEM_RESULT','ATTEMPT')
+                WHERE e.request_id IN ({marks}) AND e.apply_status='APPLIED' AND e.kind IN ('FIELD_ITEM_ADD','ITEM_RESULT','ATTEMPT','STICKER_CHECK')
                 ORDER BY i.imported_at,i.rowid,e.device_seq,e.rowid""", ids):
             events[event.pop("request_id")].append(event)
         for link in C.rows(con, f"SELECT request_id,line_id,unit_price,fee_rate_id FROM item_link WHERE request_id IN ({marks}) AND void_reason IS NULL ORDER BY at", ids):

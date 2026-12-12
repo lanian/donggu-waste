@@ -2,6 +2,7 @@
 import http.client
 import json
 import unittest
+from contextlib import contextmanager
 from copy import deepcopy
 from unittest.mock import patch
 from concurrent.futures import ThreadPoolExecutor
@@ -10,11 +11,18 @@ from urllib.parse import parse_qs, urlsplit
 
 from test_pc_session_revocation import SessionHTTPTestCase
 from test_osrm_runtime import loopback
-from dgpc import area, privacy, server, service as S
+from dgpc import area, config, privacy, server, service as S
 
 DEPOT = {'lat': 35.147, 'lon': 126.919, 'label': '가상 동 차고지'}
 UNLOAD = {'lat': 35.154, 'lon': 126.929, 'label': '가상 반입지'}
 END = {'lat': 35.149, 'lon': 126.933, 'label': '가상 종료지'}
+
+
+@contextmanager
+def road_setting(name, value):
+    """본청은 service, 동별 화면은 config에서 도로 설정을 읽는다."""
+    with patch.object(S, name, return_value=value), patch.object(config, name, return_value=value):
+        yield
 
 
 def point(location):
@@ -35,7 +43,7 @@ class RouteMapHTTPTest(SessionHTTPTestCase):
                                    'unload_after': {'label': UNLOAD['label'], 'eta': '10:20', 'final': True}}]}],
                    'unassigned': [], 'matrix_source': 'OSRM', 'unload_site': UNLOAD}
         with loopback(lambda _: (400, {}, {'code': 'NoRoute'})) as (url, cuts), \
-                patch.object(S, 'local_osrm', return_value=(url, 'CONFIGURED')), \
+                road_setting('local_osrm', (url, 'CONFIGURED')), \
                 patch.object(server.routing, 'plan', side_effect=lambda *args, **kwargs: deepcopy(outcome)):
             for endpoint, confirm_endpoint in (('route', 'assign'), ('dong-work/route', 'dong-work/assign')):
                 with self.subTest(endpoint=endpoint):
@@ -67,7 +75,7 @@ class RouteMapHTTPTest(SessionHTTPTestCase):
         crew = S.save_crew(self.con, {'name': '가상 추정팀', 'shift_end': '23:00'})
         S.save_settings(self.con, {'depot': DEPOT, 'end_site': END, 'external': {'travel_method': 'OSRM'}})
         S.create_request(self.con, {**self.request_body(), 'planned_date': day, 'lat': 35.15, 'lon': 126.925})
-        with loopback(lambda _: (503, {}, {})) as (url, _), patch.object(S, 'local_osrm', return_value=(url, 'CONFIGURED')):
+        with loopback(lambda _: (503, {}, {})) as (url, _), road_setting('local_osrm', (url, 'CONFIGURED')):
             status, result, _ = self.post('route', {'date': day, 'crew_ids': [crew], 'time_limit': 2}, self.admin_cookie)
             self.assertEqual(status, 200, result)
             route, = result['routes']
@@ -92,7 +100,7 @@ class RouteMapHTTPTest(SessionHTTPTestCase):
         shape = {'type': 'LineString', 'coordinates': points}
         path = {'source': 'OSRM', 'distance_km': 4.23, 'geometry': shape, 'toll_excluded': True}
         S.save_settings(self.con, {'external': {'travel_method': 'OSRM'}})
-        with patch.object(S, 'managed_road_revision', return_value='trial-a'), patch.object(S, 'local_osrm', return_value=('http://127.0.0.1:9', 'READY')), \
+        with road_setting('managed_road_revision', 'trial-a'), road_setting('local_osrm', ('http://127.0.0.1:9', 'READY')), \
                 patch.object(server.routing, 'build_matrix', return_value=([[0, 5, 7], [5, 0, 6], [8, 6, 0]], 'OSRM',
                              {'_osrm_estimate_mask': bytes([2, 0]), 'fallback_pairs': 1})), \
                 patch.object(server.routing, 'road_path', return_value=path) as lookup:
@@ -109,7 +117,7 @@ class RouteMapHTTPTest(SessionHTTPTestCase):
             self.assertEqual(batch['map_route']['history']['estimated_legs'], ['출발 → 1번'])
             self.assertEqual(batch['stops'][0]['eta'], plan[crew][0]['eta'])
             lookup.assert_called_once()
-        with patch.object(S, 'managed_road_revision', return_value='trial-b'), patch.object(server.routing, 'road_path') as lookup:
+        with road_setting('managed_road_revision', 'trial-b'), patch.object(server.routing, 'road_path') as lookup:
             batch, = self.batches(day, route_map=True)
             self.assertEqual(batch['map_route']['history']['state'], 'ROAD_CHANGED')
             self.assertEqual(batch['map_route']['history']['path']['geometry'], shape)

@@ -436,14 +436,40 @@ def review_recon_exception(con, case_id: str, data: dict) -> dict:
 
 
 # ------------------------------------------------------------------ 환불
-def _partial_due(con, r: dict, ps: dict) -> int:
-    """일부 수거: 실제로 실은 수량 기준 부과 금액보다 더 낸 돈(재방문 없이 끝낼 때 돌려줄 차액)."""
-    st = D.derive(con, r)
-    if any(l["price"] is None and l["qty_collected"] for l in st["lines"]):
-        return 0
-    collected = sum(l["price"] * l["qty_collected"] for l in st["lines"] if l["price"] is not None)
-    lev = fee_summary(r, collected)["levied"]
-    return max(0, ps["paid"] - lev)
+def _partial_quotes(con, rid=None) -> dict:
+    """실제 수거 금액을 기준으로 신청·결재·지급과 목록에 같은 차액을 적용한다."""
+    sql = """SELECT id, receipt_no, levy_no, dong, status, reduction_code, reduction_label, reduction_rate,
+        reduction_round_unit, EXISTS (SELECT 1 FROM refund_case f WHERE f.request_id=r.id
+            AND f.status IN ('DRAFT','REQUESTED','APPROVED')) AS has_case
+        FROM request r WHERE r.status='PARTIAL'
+        AND EXISTS (SELECT 1 FROM payment p WHERE p.request_id=r.id AND p.void_reason IS NULL)"""
+    reqs = C.rows(con, sql + " AND r.id=?", (rid,)) if rid is not None else C.rows(con, sql)
+    quotes = {}
+    for chunk in C._chunks(reqs):
+        pre = D.prefetch(con, [r["id"] for r in chunk], ("items", "events", "links", "payments", "partial"))
+        for r in chunk:
+            key = r["id"]
+            state = D.derive(con, r, pre)
+            ps = D.payment_core(r, state["fee"]["final"], pre["payments"][key], pre["partial"][key], state=state)
+            due = ps["partial_due"]
+            if due > 0:
+                quotes[key] = {"request_id": key, "receipt_no": r["receipt_no"], "levy_no": r["levy_no"], "dong": r["dong"],
+                               "paid": ps["paid"], "levied": ps["levied"], "due": due, "has_case": r["has_case"]}
+    return quotes
+
+
+def _partial_warning(quote, amount):
+    if not quote:
+        return "현재 일부 수거 차액이 없습니다. 수거 결과와 수납 기록을 확인하고 기존 신청은 취소해 주세요."
+    if quote["due"] != amount:
+        return f"일부 수거 차액이 {quote['due']:,}원으로 바뀌었습니다. 기존 신청은 취소하고 현재 차액으로 다시 신청하세요."
+    return ""
+
+
+def _check_partial(con, rid, amount):
+    message = _partial_warning(_partial_quotes(con, rid).get(rid), amount)
+    if message:
+        raise C.UserError(message)
 
 
 def sync_refunds(con, rids=None, progress=None) -> dict:
@@ -472,7 +498,8 @@ def sync_refunds(con, rids=None, progress=None) -> dict:
             reqs = {r["id"]: r for r in C.rows(con, f"SELECT * FROM request WHERE id IN ({','.join('?' * len(todo))})", todo)}
             pre = D.prefetch(con, list(reqs), ("items", "events", "links", "payments", "partial"))
             for rid, r in reqs.items():
-                ps = D.payment_core(r, D.derive(con, r, pre)["fee"]["final"], pre["payments"][rid], pre["partial"][rid])
+                state = D.derive(con, r, pre)
+                ps = D.payment_core(r, state["fee"]["final"], pre["payments"][rid], pre["partial"][rid], state=state)
                 need, cause = 0, None
                 if ps["status"] == "REFUND_NEEDED":
                     need, cause = ps["paid"], "CANCELLED"
@@ -497,20 +524,14 @@ def sync_refunds(con, rids=None, progress=None) -> dict:
     return {"created": made, "closed": closed}
 
 
-def partial_candidates(con) -> list[dict]:
-    out = []
-    for r in C.rows(con, "SELECT * FROM request WHERE status='PARTIAL' AND EXISTS (SELECT 1 FROM payment p WHERE p.request_id=request.id AND p.void_reason IS NULL)"):
-        if C.one(con, "SELECT 1 AS x FROM refund_case WHERE request_id=? AND status IN ('DRAFT','REQUESTED','APPROVED')", (r["id"],)):
-            continue
-        ps = D.payment_status(con, r["id"])
-        due = _partial_due(con, r, ps)
-        if due > 0:
-            out.append({"request_id": r["id"], "receipt_no": r["receipt_no"], "levy_no": r["levy_no"], "dong": r["dong"], "paid": ps["paid"], "levied": ps["levied"], "due": due})
-    return out
+def partial_candidates(con, *, quotes=None) -> list[dict]:
+    if quotes is None:
+        quotes = _partial_quotes(con)
+    return [{k: v for k, v in q.items() if k != "has_case"} for q in quotes.values() if not q["has_case"]]
 
 
 def list_refunds(con, status: str = "") -> dict:
-    sql = """SELECT f.*, r.receipt_no, r.levy_no, r.dong, r.status AS request_status FROM refund_case f JOIN request r ON r.id=f.request_id"""
+    sql = f"""SELECT f.*, r.receipt_no, r.levy_no, r.dong, r.status AS request_status FROM {D.REFUND_LEDGER} f JOIN request r ON r.id=f.request_id"""
     args: list = []
     if status == "OPEN":
         sql += " WHERE f.status IN ('DRAFT','REQUESTED','APPROVED')"
@@ -518,9 +539,13 @@ def list_refunds(con, status: str = "") -> dict:
         sql += " WHERE f.status=?"; args.append(status)
     out = C.rows(con, sql + " ORDER BY f.created_at DESC LIMIT 1000", args)
     counts = {k: 0 for k in REFUND_STATUS}
-    for c in C.rows(con, "SELECT status, COUNT(*) AS n FROM refund_case GROUP BY status"):
+    for c in C.rows(con, f"SELECT status, COUNT(*) AS n FROM {D.REFUND_LEDGER} GROUP BY status"):
         counts[c["status"]] = c["n"]
-    return {"rows": out, "counts": counts, "partial": partial_candidates(con)}
+    quotes = _partial_quotes(con)
+    for c in out:
+        if c["cause"] == "PARTIAL" and c["status"] in ("REQUESTED", "APPROVED"):
+            c["review_required"] = _partial_warning(quotes.get(c["request_id"]), c["amount"])
+    return {"rows": out, "counts": counts, "partial": partial_candidates(con, quotes=quotes)}
 
 
 def request_refund(con, data: dict) -> str:
@@ -545,19 +570,22 @@ def request_refund(con, data: dict) -> str:
     cause = data.get("cause") or "MANUAL"
     if cause not in ("PARTIAL", "MANUAL"):
         raise C.UserError("환불 사유를 골라 주세요.")
-    if C.one(con, "SELECT 1 AS x FROM refund_case WHERE request_id=? AND status IN ('DRAFT','REQUESTED','APPROVED')", (rid,)):
-        raise C.UserError("이미 진행 중인 환불 건이 있습니다. 환불 목록에서 확인하세요.")
-    ps = D.payment_status(con, rid)
     try:
         amt = int(data.get("amount") or 0)
     except (TypeError, ValueError):
         amt = 0
-    if amt <= 0 or amt > ps["paid"]:
-        raise C.UserError(f"환불 금액은 1원 이상, 납부 확인 금액({ps['paid']:,}원) 이하로 적어 주세요.")
-    if cause == "MANUAL" and not note:
-        raise C.UserError("환불 사유(메모)를 적어 주세요.")
     cid = str(uuid.uuid4())
     with C.tx(con):
+        if C.one(con, "SELECT 1 AS x FROM refund_case WHERE request_id=? AND status IN ('DRAFT','REQUESTED','APPROVED')", (rid,)):
+            raise C.UserError("이미 진행 중인 환불 건이 있습니다. 환불 목록에서 확인하세요.")
+        if cause == "PARTIAL":
+            _check_partial(con, rid, amt)
+        else:
+            ps = D.payment_status(con, rid)
+            if amt <= 0 or amt > ps["paid"]:
+                raise C.UserError(f"환불 금액은 1원 이상, 납부 확인 금액({ps['paid']:,}원) 이하로 적어 주세요.")
+            if not note:
+                raise C.UserError("환불 사유(메모)를 적어 주세요.")
         con.execute("""INSERT INTO refund_case (id, request_id, cause, amount, status, auto, created_at, requested_by, requested_at, note)
             VALUES (?,?,?,?,'REQUESTED',0,?,?,?,?)""", (cid, rid, cause, amt, C.now(), C.ACTOR.get(), C.now(), note))
         C.audit(con, "refund", cid, "REQUEST", {"request": rid, "amount": amt, "cause": cause})
@@ -565,14 +593,16 @@ def request_refund(con, data: dict) -> str:
 
 
 def approve_refund(con, cid: str, approve: bool, note: str = ""):
-    c = C.one(con, "SELECT * FROM refund_case WHERE id=?", (cid,))
-    if not c or c["status"] != "REQUESTED":
-        raise C.UserError("결재할 환불 신청이 없습니다.")
-    if c["requested_by"] == C.ACTOR.get():
-        raise C.UserError("신청한 사람은 결재할 수 없습니다. 팀장(검토자)·관리자 중 다른 사람이 결재하세요.")
-    if not approve and not (note or "").strip():
-        raise C.UserError("반려 사유를 적어 주세요.")
     with C.tx(con):
+        c = C.one(con, "SELECT * FROM refund_case WHERE id=?", (cid,))
+        if not c or c["status"] != "REQUESTED":
+            raise C.UserError("결재할 환불 신청이 없습니다.")
+        if c["requested_by"] == C.ACTOR.get():
+            raise C.UserError("신청한 사람은 결재할 수 없습니다. 팀장(검토자)·관리자 중 다른 사람이 결재하세요.")
+        if not approve and not (note or "").strip():
+            raise C.UserError("반려 사유를 적어 주세요.")
+        if approve and c["cause"] == "PARTIAL":
+            _check_partial(con, c["request_id"], c["amount"])
         con.execute("UPDATE refund_case SET status=?, approved_by=?, approved_at=?, approve_note=? WHERE id=?",
                     ("APPROVED" if approve else "REJECTED", C.ACTOR.get(), C.now(), (note or "").strip()[:200], cid))
         C.audit(con, "refund", cid, "APPROVE" if approve else "REJECT", {"request": c["request_id"], "amount": c["amount"]})
@@ -580,30 +610,35 @@ def approve_refund(con, cid: str, approve: bool, note: str = ""):
 
 def pay_refund(con, cid: str, data: dict) -> dict:
     """지급 기록: 지급일·방법. 계좌번호는 받지 않는다(계좌 확인 여부와 끝 4자리만)."""
-    c = C.one(con, "SELECT * FROM refund_case WHERE id=?", (cid,))
-    if not c or c["status"] != "APPROVED":
-        raise C.UserError("결재가 끝난 환불 건만 지급 기록을 남길 수 있습니다.")
-    paid_on = data.get("paid_on") or C.today_kst()
-    method = data.get("method") or ""
-    if not re.fullmatch(r"\d{4}-\d\d-\d\d", paid_on):
-        raise C.UserError("지급일을 날짜로 골라 주세요.")
-    if method not in REFUND_METHODS:
-        raise C.UserError("지급 방법을 골라 주세요.")
-    checked = bool(data.get("account_checked"))
-    last4 = (data.get("account_last4") or "").strip()
-    if last4 and not re.fullmatch(r"\d{4}", last4):
-        raise C.UserError("계좌 끝 4자리만 숫자로 적어 주세요 (전체 계좌번호는 저장하지 않습니다).")
-    if method == "계좌 이체" and not checked:
-        raise C.UserError("계좌 이체는 예금주·계좌를 확인했는지 '계좌 확인함'을 표시해 주세요.")
-    left = D.payment_status(con, c["request_id"])["paid"]
-    if c["amount"] > left:  # 결재 뒤 원 납부가 정정됐을 수 있다: 남은 납부액보다 많이 돌려주지 않는다
-        raise C.UserError(f"남은 납부 확인 금액({left:,}원)이 결재된 환불액({c['amount']:,}원)보다 적습니다(수납 기록이 바뀜). 이 환불 건을 취소하고 다시 신청하세요.")
-    pid = str(uuid.uuid4())
     with C.tx(con):
+        c = C.one(con, "SELECT * FROM refund_case WHERE id=?", (cid,))
+        if not c or c["status"] != "APPROVED":
+            raise C.UserError("결재가 끝난 환불 건만 지급 기록을 남길 수 있습니다.")
+        paid_on = data.get("paid_on") or C.today_kst()
+        method = data.get("method") or ""
+        if not re.fullmatch(r"\d{4}-\d\d-\d\d", paid_on):
+            raise C.UserError("지급일을 날짜로 골라 주세요.")
+        if method not in REFUND_METHODS:
+            raise C.UserError("지급 방법을 골라 주세요.")
+        checked = bool(data.get("account_checked"))
+        last4 = (data.get("account_last4") or "").strip()
+        if last4 and not re.fullmatch(r"\d{4}", last4):
+            raise C.UserError("계좌 끝 4자리만 숫자로 적어 주세요 (전체 계좌번호는 저장하지 않습니다).")
+        if method == "계좌 이체" and not checked:
+            raise C.UserError("계좌 이체는 예금주·계좌를 확인했는지 '계좌 확인함'을 표시해 주세요.")
+        if c["cause"] == "PARTIAL":
+            _check_partial(con, c["request_id"], c["amount"])
+        else:
+            left = D.payment_status(con, c["request_id"])["paid"]
+            if c["amount"] > left:
+                raise C.UserError(f"남은 납부 확인 금액({left:,}원)이 결재된 환불액({c['amount']:,}원)보다 적습니다(수납 기록이 바뀜). 이 환불 건을 취소하고 다시 신청하세요.")
+        pid = str(uuid.uuid4())
         con.execute("""INSERT INTO payment (id, request_id, kind, amount, method, paid_on, note, recorded_at, source) VALUES (?,?,?,?,?,?,?,?,'환불 결재')""",
                     (pid, c["request_id"], "REFUND", c["amount"], method, paid_on, "환불 결재 지급", C.now()))
         con.execute("""UPDATE refund_case SET status='PAID', paid_on=?, pay_method=?, account_checked=?, account_last4=?, paid_by=?, paid_at=?, payment_id=? WHERE id=?""",
                     (paid_on, method, 1 if checked else 0, last4 or None, C.ACTOR.get(), C.now(), pid, cid))
+        if c["cause"] == "PARTIAL" and "settled_visit_id" in c:
+            con.execute("UPDATE refund_case SET settled_visit_id=? WHERE id=?", (D.latest_applied_visit(con, c["request_id"]), cid))
         C.audit(con, "refund", cid, "PAY", {"request": c["request_id"], "amount": c["amount"], "method": method, "account_checked": checked,
                                             **C._after_close(con, c["request_id"])})  # 마감한 날 접수면 마감 화면 '마감 후 수정'에
     return D.payment_status(con, c["request_id"])

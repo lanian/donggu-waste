@@ -368,7 +368,12 @@ async function screenDongs(arg = null) {
     const save = readonly ? null : btn(isNew ? '접수 저장' : '수정 저장', wrap(async () => {
       if (form.querySelector('.collection-entry[data-collection-submitted]')) throw new Error('수거 결과 저장 여부를 먼저 확인하세요.');
       const result = await saveForm();
-      if (result && current()) { toast(isNew ? `${savedResult.receipt_no || ''} 접수를 등록했습니다` : '접수를 수정했습니다'); (savedResult.warnings || []).forEach((w) => toast(w, true)); go('/dongs'); }
+      if (result && current()) {
+        toast(isNew ? `${savedResult.receipt_no || ''} 접수를 등록했습니다`
+          : savedResult.route_review_needed ? '접수를 수정했습니다. 수거팀에 알리고 노선을 다시 계산해 확정하세요.' : '접수를 수정했습니다');
+        (savedResult.warnings || []).forEach((w) => toast(w, true));
+        go('/dongs');
+      }
     }, error), 'primary', { 'data-save': '1' });
     const title = isNew ? '동별 접수 등록' : '동별 접수 상세';
     const heading = h('h1', { tabindex: -1 }, title);

@@ -1,8 +1,9 @@
 // 자동 배정과 실물 재고의 동별 현황. 읽기만으로 번호를 소모하지 않는다.
-import { api, boot, btn, canWork, grid, h, postOnce, toast } from '../core.js';
+import { api, boot, btn, canWork, confirmDlg, grid, h, postOnce, toast } from '../core.js';
 
 const number = (v) => Number(v || 0).toLocaleString('ko-KR');
 const REASONS = {
+  PHYSICAL: '실물 확인 대기 · 확인 전에는 번호를 사용하지 않습니다.',
   MISSING_DONG: '접수의 행정동을 확인하세요.',
   MISSING_DATE: '수거 기록의 실제 수거일을 확인하세요.',
   NO_STOCK: '재고 부족 · 해당 동의 실물 재고를 확인하세요.',
@@ -26,6 +27,27 @@ function labelStock(parentCurrent, onSync, showLedger) {
   const contents = h('div'), inventory = h('div');
   const issues = h('section', { 'aria-label': '미배정 수거 내역' }, h('h3', {}, '미배정 수거 내역'), contents);
 
+  async function confirmLabels(row) {
+    if (!current() || busy || !loaded) return;
+    const my = sequence;
+    if (!await confirmDlg('실물 배출표 대조', `${row.date} · ${row.dong_name} · ${row.receipt_no} 수거분의 실물 배출표 ${number(row.unchecked)}장을 확인하셨습니까? 해당 수거일까지 입고된 번호만 배정됩니다.`,
+      { ok: '확인하고 배정' }) || !current() || my !== sequence || busy) return;
+    busy = true; scope.disabled = query.disabled = retry.disabled = true;
+    try {
+      const d = await postOnce('label-auto:confirm:' + row.basis, 'label-auto/confirm', {
+        request_id: row.request_id, date: row.date, checked: true, basis: row.basis,
+      });
+      if (current()) {
+        toast(`실물 대조 완료 · 새 번호 ${number(d.new_assigned)}장 배정 · 이 접수의 미배정 ${number(d.pending)}장`);
+        await Promise.all([load(), onSync()]);
+      }
+    } catch (error) { if (current()) message.textContent = error.message; }
+    finally {
+      busy = false;
+      if (current()) { scope.disabled = query.disabled = false; retry.disabled = !loaded; }
+    }
+  }
+
   const drawIssues = (data) => {
     state.page = data.page;
     if (!data.rows.length) {
@@ -35,7 +57,9 @@ function labelStock(parentCurrent, onSync, showLedger) {
     const table = grid(['접수번호', '행정동', '수거일', '미배정', '확인할 내용'], data.rows.map((row) => [
       h('a', { href: '#/request/' + encodeURIComponent(row.request_id) }, row.receipt_no),
       row.dong_name || '동 미지정', row.date || '일자 미확인', number(row.pending) + '장',
-      h('div', {}, ...row.reasons.map((code) => h('p', { class: 'small' }, REASONS[code] || '접수와 재고 이력을 확인하세요.'))),
+      h('div', {}, ...row.reasons.map((code) => h('p', { class: 'small' }, REASONS[code] || '접수와 재고 이력을 확인하세요.')),
+        canWork() && row.unchecked && row.basis && row.date && !row.reasons.includes('MISSING_DONG')
+          ? btn(`실물 ${number(row.unchecked)}장 확인`, () => confirmLabels(row), 'small') : null),
     ]), { num: [3] });
     contents.replaceChildren(table);
     if (data.pages > 1) contents.append(h('div', { class: 'pager' },
@@ -96,7 +120,7 @@ function labelStock(parentCurrent, onSync, showLedger) {
   scope.addEventListener('change', () => { state.dong = scope.value; state.page = 1; load(); });
   panel = h('section', { class: 'card', 'aria-label': '동별 번호 자동 배정' },
     h('h2', {}, '동별 번호 자동 배정'),
-    h('p', { class: 'muted' }, '확정 수거 1개당 해당 행정동 재고의 번호 1개를 배정합니다. 수거 결과 반영과 입고·배부 시 자동으로 맞춥니다.'),
+    h('p', { class: 'muted' }, '실물 확인을 마친 수거 1개당 해당 동의 수거일 기준 재고에서 번호를 1개씩 배정합니다. 실물 확인이 빠진 경우에는 아래에서 먼저 대조하세요.'),
     h('div', { class: 'row' }, h('label', { class: 'f' }, '자동 배정 행정동', scope), query, canWork() ? retry : null),
     message, summary, issues, h('h3', {}, '동별 번호 재고'), inventory);
   panel.refresh = load;

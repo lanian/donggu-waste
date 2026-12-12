@@ -127,6 +127,7 @@
 | `dong-work/assign` | ✓ | ✓ |  |  | ✓ | write |  |  | 최신 계정·동·예정일·계산 기준·혼합 배정을 검사한 명시적 확정. |
 | `reports/forms/download` | ✓ | ✓ |  |  |  | write |  |  | 개인정보를 포함한 원본 XLSX 월보·ODT 일일 대장 내려받기. |
 | `label-auto/sync` | ✓ | ✓ |  |  |  | write |  |  | 확정 수거량을 동별 입고 번호에 자동 배정. |
+| `label-auto/confirm` | ✓ | ✓ |  |  |  | write |  |  | 접수·수거일의 실물 배출표 확인 후 같은 수거 기록에 번호를 배정. |
 | `numbered-labels/stock-dong` | ✓ | ✓ |  |  |  | write |  |  | 기존 번호 구간의 재고 동·수령일 지정. |
 | `numbered-labels/receive` | ✓ | ✓ |  |  |  | write |  |  | 숫자 배출표 구간 입고. |
 | `numbered-labels/distribute` | ✓ | ✓ |  |  |  | write |  |  | 숫자 배출표 구간 배부. |
@@ -241,4 +242,4 @@
 | `road-rules/apply` | ✓ |  |  |  |  | none |  |  | 검증한 도로망으로 전환하는 작업. |
 | `road-rules/rollback` | ✓ |  |  |  |  | none |  |  | 이전에 사용한 도로망으로 복원하는 작업. |
 
-경로 212개 (로그인 전 4개 제외).
+경로 213개 (로그인 전 4개 제외).

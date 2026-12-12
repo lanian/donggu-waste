@@ -97,7 +97,10 @@ def main():
     # 접수
     fee = {r["name"] + "|" + r["spec"]: r["id"] for r in S.FEE_TABLE["rows"]}
     day = "2026-11-03"
-    base = dict(planned_date=day, spot_note="1층 현관 앞")
+    from dgpc import area, numbered_labels
+    with S.tx(con):
+        stock_dong = area.save_dong(con, {"name": "가상수거동"})
+    base = dict(planned_date=day, spot_note="1층 현관 앞", dong="가상수거동")
     r1 = S.create_request(con, {**base, "name": "가상일", "phone": "010-0000-1111", "address": "가상시 동구 예시로 1",
                                "lat": 35.1470, "lon": 126.9250, "items": [{"fee_rate_id": fee["의자|고정식 의자"], "qty": 3}]})
     ok(r1["receipt_no"].startswith("DG-"), f"전화 접수 등록 {r1['receipt_no']}")
@@ -170,11 +173,11 @@ def main():
         phone.ev(s1, "ITEM_RESULT", {"line_id": s1["items"][0]["line_id"], "line_kind": "RECEIVED", "qty_confirmed": 3, "qty_collected": 2, "reason": "NOT_PUT_OUT"}),
         phone.ev(s1, "ITEM_RESULT", {"line_id": add_line, "line_kind": "FIELD", "qty_confirmed": 2, "qty_collected": 2, "reason": ""}),
         phone.ev(s1, "PHOTO_META", {"photo_id": photo_id, "phase": "AFTER", "sha256": hashlib.sha256(photo_raw).hexdigest(), "bytes": len(photo_raw)}),
-        phone.ev(s1, "ATTEMPT", {"outcome": "PARTIAL"}),
+        phone.ev(s1, "ATTEMPT", {"outcome": "PARTIAL", "labels_checked": True}),
         phone.ev(s1, "REVISIT_APPT", {"date": "2026-11-05", "start": "14:00", "end": "16:00"}),
         phone.ev(s2, "CONTACT", {"result": "NO_ANSWER"}),
         phone.ev(s4, "ITEM_RESULT", {"line_id": s4["items"][0]["line_id"], "line_kind": "RECEIVED", "qty_confirmed": 1, "qty_collected": 1, "reason": ""}),
-        phone.ev(s4, "ATTEMPT", {"outcome": "DONE"}),
+        phone.ev(s4, "ATTEMPT", {"outcome": "DONE", "labels_checked": True}),
     ]
     file1 = phone.seal({"schema": "dg.result/1", "work_date": day, "events": events, "photos": []}, P.TYPE_RESULT)
     rep = S.import_result(con, file1)
@@ -302,6 +305,10 @@ def main():
     ok(any(x["status"] == "AMOUNT_PENDING" for x in sm["payments"]), "마감: 금액 확인 대기 수납 건 표시")
     sm2 = S.day_summary(con, day2)
     ok([x["receipt_no"] for x in sm2["no_result"]] == [g1["receipt_no"]], f"마감 {day2}: 재배정했으나 결과 미회수 건 표시")
+    ok(sm["labels_pending"] == 5, "다른 날로 이월한 일부 수거 4장과 완료 1장은 실제 수거일에 대조")
+    raises(lambda: S.close_day(con, day), "배출표", "실물 확인을 했어도 동 재고가 없으면 마감 보류")
+    numbered_labels.receive_range(con, "0301", "0305", dong_id=stock_dong, received_on=day)
+    ok(S.day_summary(con, day)["labels_pending"] == 0, "입고한 5장과 일치하면 마감 가능")
     S.close_day(con, day, "시험 마감")
     ok(S.day_summary(con, day)["closed"], "일일 마감 기록")
 
@@ -1139,7 +1146,8 @@ def v11():
     ab = BK.make_auto(con, "TEST")
     f_ = S.backup_dir(con) / ab["file"]
     rawb = f_.read_bytes()
-    ok(ab["ok"] and rawb[:5] == b"DGAB1" and b"SQLite format 3" not in rawb[:200] and "가상".encode() not in rawb and ab["dest2"]["ok"] and (dest2 / ab["file"]).exists(),
+    ok(ab["ok"] and rawb[:5] == b"DGAB1" and b"SQLite format 3" not in rawb[:200] and "가상".encode() not in rawb and ab["dest2"]["ok"]
+       and Path(ab["dest2"]["path"]).parent == dest2 and (Path(ab["dest2"]["path"]) / ab["dest2"]["file"]).read_bytes() == rawb,
        "자동 백업(.dgabk): 암호화됨, 두 번째 위치 복사·해시 대조")
     ok(not BK.due(con) and BK.status(con)["stale"] is False, "자동 백업 뒤 오늘은 다시 실행 안 함, 최근 백업 26시간 이내")
     raises(lambda: BK.verify_auto(con, ab["file"], pem, "wrong-pass-000"), "비밀번호", "틀린 개인키 비밀번호 거부")
@@ -2689,7 +2697,8 @@ def v13_refactor():
                  "numbered-labels", "numbered-labels/{id}/history", "label-usage", "label-auto", "reports/forms",
                  "imports/{id}/field-review"), ("ADMIN", "INTAKE", "LEAD")),
         ("POST", ("numbered-labels/receive", "numbered-labels/distribute", "numbered-labels/{id}/use",
-                  "numbered-labels/{id}/void", "numbered-labels/stock-dong", "label-auto/sync", "reports/forms/download", "requests/{id}/collection"), ("ADMIN", "INTAKE")),
+                  "numbered-labels/{id}/void", "numbered-labels/stock-dong", "label-auto/sync", "label-auto/confirm",
+                  "reports/forms/download", "requests/{id}/collection"), ("ADMIN", "INTAKE")),
         ("POST", ("numbered-labels/{id}/print", "reports/print"), ("ADMIN", "INTAKE", "LEAD")),
         ("GET", ("dong-work", "dong-work/requests", "dong-work/requests/{id}", "dong-work/duplicates",
                  "dong-work/performance", "dong-work/requests/{id}/nearby",
@@ -3048,9 +3057,10 @@ def review_p2():
         r2 = BK.make_auto(con, "TEST")
     finally:
         BK.shutil.copy2 = real_c2
-    ok(r2["ok"] and r2["dest2"]["ok"] is False and names(d2) == [], f"두 번째 위치 사본이 잘리면 실패로 알리고 잘린 파일은 지움 ({names(d2)})")
+    ok(r2["ok"] and r2["dest2"]["ok"] is False and not any(f.is_file() for f in d2.rglob("*")), f"두 번째 위치 사본이 잘리면 실패로 알리고 잘린 파일은 지움 ({names(d2)})")
     r3 = BK.make_auto(con, "TEST")
-    ok(r3["ok"] and r3["dest2"]["ok"] and names(d2) == [r3["file"]], "두 번째 위치 정상 복사")
+    ok(r3["ok"] and r3["dest2"]["ok"] and Path(r3["dest2"]["path"]).parent == d2
+       and names(r3["dest2"]["path"]) == [r3["dest2"]["file"]], "두 번째 위치 정상 복사")
     # 수동 백업: 내보내기 도중 실패해도 정식 이름의 파일이 생기지 않음
     before = names(bdir)
 

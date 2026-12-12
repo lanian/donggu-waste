@@ -103,7 +103,9 @@ async function screenRequests() {
     tbody.replaceChildren(...(res.rows.length ? res.rows.map((r, ri) => h('tr', { class: 'click' + (sel.has(r.id) ? ' sel' : ''), onclick: (e) => { if (!['A', 'INPUT', 'LABEL'].includes(e.target.tagName)) go(`#/request/${r.id}`); } },
       h('td', { class: 'chk' }, work ? h('input', { type: 'checkbox', 'aria-label': `${r.receipt_no} 고르기`, checked: sel.has(r.id), onchange: (e) => { if (!ready || !current() || !e.currentTarget.isConnected) return; e.target.checked ? sel.add(r.id) : sel.delete(r.id); draw(); } }) : null),
       h('td', { class: 'num rn' }, base + ri + 1), h('td', { class: 'code' }, h('a', { href: `#/request/${r.id}`, title: r.receipt_no }, r.receipt_no.replace(/^DG-\d{4}/, ''))), h('td', { class: 'code' }, shortDate(r.planned_date), showRcv ? h('span', { class: 'rcv', title: '접수일' }, '접수 ' + shortDate(rcvDay(r.received_at))) : null),
-      h('td', { class: 'nowrap' }, r.dong || h('span', { class: 'muted' }, '-')), h('td', { class: 'nowrap' }, r.name), h('td', { class: 'code' }, fmtPhone(r.phone)),
+      h('td', { class: 'nowrap' }, r.dong || (work && r.status !== 'CANCELLED' && boot.dongs.some((d) => d.active)
+        ? h('a', { href: `#/request/${r.id}?focus=dong`, class: 'chip warn', 'aria-label': r.receipt_no + ' 행정동 확인' }, '동 확인')
+        : h('span', { class: 'muted' }, '미지정'))), h('td', { class: 'nowrap' }, r.name), h('td', { class: 'code' }, fmtPhone(r.phone)),
       h('td', {}, h('span', { class: 'clamp' }, r.address)),
       h('td', {}, h('span', { class: 'clamp' }, r.items.map((i) => `${i.name} ${i.spec} ${i.qty}${i.unit_label}`).join(', '))),
       h('td', {}, progressCell(r), r.state.contact !== 'NOT_CONTACTED' ? chip(CONTACT[r.state.contact]) : null, r.must_today ? chip('오늘 필수', 'warn') : null,
@@ -175,14 +177,14 @@ async function screenRequests() {
     const why = h('input', { placeholder: '마감한 날의 접수가 있으면 필수', class: 'fill' });
     const r = await modal({ title: `동 지정 · ${sel.size}건`, ok: '지정', body: [h('label', { class: 'f' }, '행정동', ds), h('label', { class: 'f' }, '사유', why)],
       onOk: () => post('requests/bulk', { action: 'dong', ids: ids(), dong: ds.value, reason: why.value }) });
-    if (r) done(`${r.changed}건 동을 지정했습니다`);
+    if (r) done(`${r.changed}건 동을 지정했습니다` + (r.route_review_needed ? '. 수거팀에 알리고 배정·노선에서 노선을 다시 계산하세요.' : ''));
   });
   const bulkCancel = wrap(async () => {
     const r = await reasonDlg(`접수 취소 · ${sel.size}건`, boot.cancel_codes, { ok: '취소 기록', danger: true, label: '취소 사유',
       lead: [h('p', {}, '기록은 지워지지 않습니다. 이미 휴대폰에 보낸 건은 수거팀에 전화로 알리세요.')], submit: (v) => post('requests/bulk', { action: 'cancel', ids: ids(), ...v }) });
     if (!r) return;
     if (r.refund_needed.length) toast(`납부 기록이 있는 ${r.refund_needed.length}건은 '환불 필요'입니다: ${r.refund_needed.join(', ')}`, true);
-    if (r.field_notice_needed) toast(`휴대폰에 보낸 ${r.field_notice_needed}건은 수거팀에 전화로 알리세요.`, true);
+    if (r.field_notice_needed) toast(`목록을 발급한 ${r.field_notice_needed}건은 수거팀에 전화로 알리고 목록 전송에서 새 QR을 전달하세요.`, true);
     done(`${r.cancelled}건 취소했습니다` + (r.skipped ? ` (이미 취소 ${r.skipped}건 제외)` : ''));
   });
   const bulkPrint = wrap(async () => {

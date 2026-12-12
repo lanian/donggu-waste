@@ -66,10 +66,12 @@ function workflowCard(sum, batches, unassigned, pd, date) {
   const active = batches.filter((b) => b.status === 'ACTIVE');
   const receiptByBatch = new Map((sum.result_recovery || []).map((r) => [r.batch_id, r.receipt_status]));
   const receipt = (b) => receiptByBatch.get(b.id) || (!b.bundles[0] ? 'UNSENT' : b.bundles[0].receipt_confirmed_at ? 'CONFIRMED' : 'UNCONFIRMED');
-  const unsent = active.filter((b) => !b.guest_work_issued && receipt(b) === 'UNSENT').length;
-  const resend = active.filter((b) => receipt(b) !== 'UNSENT' && b.resend_needed).length;
-  const unreceived = active.filter((b) => receipt(b) === 'UNCONFIRMED' && !b.resend_needed).length;
-  const workIssued = active.filter((b) => b.guest_work_issued).length;
+  const ready = active.filter((b) => !b.route_review_needed);
+  const review = active.length - ready.length;
+  const unsent = ready.filter((b) => !b.guest_work_issued && !b.guest_resend_needed && receipt(b) === 'UNSENT').length;
+  const resend = ready.filter((b) => b.guest_resend_needed || (receipt(b) !== 'UNSENT' && b.resend_needed)).length;
+  const unreceived = ready.filter((b) => receipt(b) === 'UNCONFIRMED' && !b.resend_needed).length;
+  const workIssued = ready.filter((b) => b.guest_work_issued && !b.guest_resend_needed).length;
   const ended = afterWork(date), future = date > boot.today, closed = sum.closed;
   const approvalRequired = (sum.close_approval_required ?? boot.settings.close_approval_required) !== false;
   const awaitsReview = approvalRequired && closed?.approval_required !== false && closed?.status === 'RECORDED';
@@ -83,7 +85,7 @@ function workflowCard(sum, batches, unassigned, pd, date) {
   const steps = [
     { key: 'intake', title: '접수', status: sum.total ? `접수 ${sum.total}건` : '접수 없음', detail: '전화·현장 접수를 확인합니다.', href: office ? '#/request/new' : '#/requests', link: office ? '접수 등록' : '접수 보기' },
     { key: 'dispatch', title: '배정', status: office && unassigned === null ? '미배정 확인 필요' : office && unassigned ? `미배정 ${unassigned}건` : active.length ? `${active.length}팀 배정` : '확정 배정 없음', detail: office ? '미배정 사유·방문 순서를 확인합니다.' : '접수 담당자가 배정합니다.', href: office ? dispatchHref : null, link: '배정·노선 보기' },
-    { key: 'send', title: '목록 전달', status: [...sendCounts, workIssued && `현장 업무 QR 발급 ${workIssued}팀`].filter(Boolean).join(' · ') || (active.length ? `수신 확인 ${active.length}팀` : '배정 후 전달'),
+    { key: 'send', title: '목록 전달', status: [review && `재계산 대기 ${review}팀`, ...sendCounts, workIssued && `현장 업무 QR 발급 ${workIssued}팀`].filter(Boolean).join(' · ') || (active.length ? `수신 확인 ${active.length}팀` : '배정 후 전달'),
       detail: '수거팀에 현장 업무 QR을 보여 주세요. 등록 기기로 전달한 경우에는 수신 코드를 확인합니다.',
       href: office ? sendHref : null, link: '목록 전송 보기' },
     { key: 'results', title: '결과 확인', status: resultStatus, detail: '수거팀의 현장 업무 결과 파일을 열어 내역을 확인하고 반영합니다.', href: resultsAllowed ? '#/results' : null, link: '결과 가져오기' },
@@ -104,6 +106,8 @@ function workflowCard(sum, batches, unassigned, pd, date) {
     next = { key: 'close', label: '마감 내역 보기', href: closeHref, why: `${closeStatus}. 마감 뒤 수정이 있었다면 변경 내역도 확인하세요.` };
   } else if (sum.conflicts) {
     next = { key: 'results', label: '충돌 검토하기', href: '#/results?focus=conflicts', why: `선택일의 충돌 ${sum.conflicts}건을 확인하고 반영할 결과를 결정하세요.` };
+  } else if (review) {
+    next = { key: 'dispatch', label: '노선 다시 계산', href: dispatchHref, why: `접수 변경으로 ${review}팀의 인쇄·전송을 보류했습니다. 수거팀에 알리고 새 노선을 확정하세요.` };
   } else if (unassigned === null) {
     next = { key: 'dispatch', label: '미배정 현황 확인', href: dispatchHref, why: '미배정 건수를 불러오지 못했습니다. 배정 화면에서 선택일의 접수를 확인하세요.' };
   } else if (unassigned) {
@@ -209,7 +213,8 @@ async function screenHome() {
       const n = b.stops.length, d = b.stops.filter((x) => x.status === 'DONE').length, w = b.stops.filter((x) => ['PARTIAL', 'NOT_COLLECTED', 'ON_HOLD'].includes(x.status)).length;
       const r = recovery.get(b.id);
       return h('div', { class: `crew route c${(bi % 4) + 1}` }, h('div', { class: 'row crew-h' }, h('span', { class: 'swatch', 'aria-hidden': 'true' }), h('b', {}, b.crew_name), h('span', { class: 'muted small' }, `갱신본 ${b.assign_ver}`), h('span', { class: 'grow' }),
-          r ? recoveryTags(r) : null, b.resend_needed && r?.receipt_status !== 'UNSENT' ? chip('재전송 필요', 'bad') : null),
+          r ? recoveryTags(r) : null, b.route_review_needed ? chip('노선 재계산 필요', 'bad')
+            : b.guest_resend_needed || (b.resend_needed && r?.receipt_status !== 'UNSENT') ? chip('재전송 필요', 'bad') : null),
         r ? recoveryCounts(r) : null,
         h('div', { class: 'seg' }, h('i', { class: 'ok', style: `flex:${d}` }), h('i', { class: 'warn', style: `flex:${w}` }), h('i', { class: 'rest', style: `flex:${Math.max(0, n - d - w)}` })),
         h('div', { class: 'row small' }, `${n}곳 중 완료 ${d} · 재방문 ${w}`),

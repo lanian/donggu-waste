@@ -19,14 +19,15 @@ async function screenRefunds() {
       toast('환불을 신청했습니다. 팀장(검토자)·관리자의 결재가 필요합니다.'); render();
     }, msg), 'small primary'));
     if (lead && c.status === 'REQUESTED') {
-      out.push(btn('결재', wrap(async () => {
+      if (!c.review_required) out.push(btn('결재', wrap(async () => {
         const note = h('input', { class: 'fill', id: 'rf-note' });
         if (!(await modal({ title: `환불 결재 · ${c.receipt_no}`, ok: '승인', body: [h('p', {}, `${REFUND_CAUSE[c.cause]} ${won(c.amount)} · 신청 ${c.requested_by} ${kst(c.requested_at)}${c.note ? ' · ' + c.note : ''}`), h('label', { class: 'f' }, '메모', note)],
           onOk: () => post(`refunds/${c.id}/approve`, { note: note.value }) }))) return;
         toast('결재했습니다'); render();
-      }, msg), 'small primary'), btn('반려', wrap(async () => { const why = await promptDlg('환불 반려', '반려 사유', { ok: '반려', danger: true }); if (!why) return; await post(`refunds/${c.id}/reject`, { note: why }); render(); }, msg), 'small danger'));
+      }, msg), 'small primary'));
+      out.push(btn('반려', wrap(async () => { const why = await promptDlg('환불 반려', '반려 사유', { ok: '반려', danger: true }); if (!why) return; await post(`refunds/${c.id}/reject`, { note: why }); render(); }, msg), 'small danger'));
     }
-    if (work && c.status === 'APPROVED') out.push(btn('지급 기록', wrap(async () => {
+    if (work && c.status === 'APPROVED' && !c.review_required) out.push(btn('지급 기록', wrap(async () => {
       const day = h('input', { type: 'date', value: boot.today }), meth = h('select', {}, ...(boot.settings.refund_methods || []).map((m) => h('option', { value: m }, m)));
       const chk = h('input', { type: 'checkbox' }), last4 = h('input', { inputmode: 'numeric', maxlength: 4, placeholder: '끝 4자리 (선택)', class: 'w-s' });
       if (!(await modal({ title: `환불 지급 기록 · ${c.receipt_no}`, ok: '지급 기록', body: [h('p', {}, `${won(c.amount)} · 결재 ${c.approved_by}`), h('label', { class: 'f' }, '지급일', day), h('label', { class: 'f' }, '지급 방법', meth),
@@ -38,6 +39,13 @@ async function screenRefunds() {
     if (work && ['DRAFT', 'REQUESTED', 'APPROVED'].includes(c.status)) out.push(btn('취소', wrap(async () => { const why = await promptDlg('환불 건 취소', '취소 사유', { ok: '취소 기록', danger: true }); if (!why) return; await post(`refunds/${c.id}/void`, { reason: why }); render(); }, msg), 'small'));
     return out;
   };
+  const payout = (c) => {
+    if (c.review_required) return h('span', { role: 'alert', class: 'small warn' }, c.review_required);
+    if (!c.paid_on) return c.void_reason || '';
+    const when = `${c.paid_on} · ${c.pay_method}`;
+    if (c.status === 'VOID') return h('div', {}, h('s', {}, when), h('div', { class: 'small' }, '지급 정정 · ', c.void_reason || '정정됨'));
+    return when + (c.account_checked ? ' · 계좌 확인' : '') + (c.account_last4 ? ' ·· ' + c.account_last4 : '');
+  };
   const stCls = (st) => (st === 'PAID' ? 'ok' : ['REJECTED', 'VOID'].includes(st) ? 'neutral' : st === 'REQUESTED' ? 'info' : 'warn');
   return h('div', {}, pagehead('환불', role === 'ADMIN' ? btn('환불 전체 점검', wrap(async () => {
       const r = await runJob('refunds/sync', {}, '환불 전체 점검'); toast(`환불 전체 점검: ${r.checked}건 확인 · 새로 생김 ${r.created} · 해소 ${r.closed}`); render();
@@ -46,10 +54,10 @@ async function screenRefunds() {
     gridbar(d.rows.length), msg,
     h('div', { class: 'card tablecard' }, grid(['접수번호', '부과번호', '동', '사유', '금액', '상태', '신청', '결재', '지급', '처리'], d.rows.map((c) => [h('a', { href: `#/request/${c.request_id}` }, c.receipt_no), c.levy_no || '', c.dong || '',
       REFUND_CAUSE[c.cause] || c.cause, won(c.amount), chip(REFUND_ST[c.status] || c.status, stCls(c.status)), c.requested_by ? `${c.requested_by} ${kst(c.requested_at)}` : (c.auto ? '자동 생성' : ''),
-      c.approved_by ? `${c.approved_by} ${kst(c.approved_at)}${c.approve_note ? ' · ' + c.approve_note : ''}` : '', c.paid_on ? `${c.paid_on} · ${c.pay_method}${c.account_checked ? ' · 계좌 확인' : ''}${c.account_last4 ? ' ·· ' + c.account_last4 : ''}` : (c.void_reason || ''),
+      c.approved_by ? `${c.approved_by} ${kst(c.approved_at)}${c.approve_note ? ' · ' + c.approve_note : ''}` : '', payout(c),
       h('span', { class: 'row' }, ...act(c))]), { num: [4], empty: '해당하는 환불 건이 없습니다.', sort: { key: 'refunds', cols: ['text', 'text', 'text', 'text', 'num', 'text', null, null, null, null] } })),
     d.partial.length ? h('div', { class: 'card' }, h('h2', {}, `일부 수거 차액 환불 후보 ${d.partial.length}건`),
-      h('p', { class: 'muted small' }, '일부 수거로 끝나 실제로 실은 수량 기준 부과 금액보다 더 낸 경우입니다. 재방문하지 않기로 했을 때만 신청하세요(자동으로 신청하지 않음).'),
+      h('p', { class: 'muted small' }, '재방문하지 않기로 했을 때만 신청하세요. 지급을 기록하면 남은 물품은 자동 이월에서 빠집니다. 이후 추가로 수거하면 그 수량만큼 부과 금액을 다시 계산합니다.'),
       grid(['접수번호', '부과번호', '동', '부과 금액', '납부', '차액', ''], d.partial.map((x) => [h('a', { href: `#/request/${x.request_id}` }, x.receipt_no), x.levy_no || '', x.dong || '', won(x.levied), won(x.paid), won(x.due),
         work ? btn('차액 환불 신청', wrap(async () => { await postOnce(`refund-partial:${x.request_id}`, 'refunds/request', { request_id: x.request_id, cause: 'PARTIAL', amount: x.due, note: '일부 수거 차액' }); toast('신청했습니다'); render(); }, msg), 'small') : '']), { num: [3, 4, 5] })) : null,
     h('p', { class: 'muted' }, '납부 뒤 취소(환불 필요)·과납은 자동으로 "신청 전" 건이 생깁니다. 접수 담당자가 신청하고, 팀장(검토자)·관리자 중 신청하지 않은 사람이 결재한 뒤, 지급일·방법을 기록합니다. 계좌번호는 저장하지 않습니다.'));

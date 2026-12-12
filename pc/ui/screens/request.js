@@ -27,7 +27,7 @@ const requestSessionTasks = (owner) => {
 };
 const FORM_LABEL = { name: '이름', phone: '연락처', address: '배출 주소', spot_note: '상세 배출 위치', memo: '요청 메모', planned_date: '수거 예정일', appt_start: '방문 약속 시작', appt_end: '방문 약속 끝', extra_work_min: '추가 현장시간(분)', dong: '행정동', channel: '접수 경로' };
 const digitsOnly = (v) => String(v || '').replace(/\D/g, '');
-async function screenRequest(id) {
+async function screenRequest(id, focusField = '') {
   const isNew = id === 'new';
   if (isNew) { if (!intakeT0 || Date.now() - intakeSeen > IDLE_RESET_MS) intakeT0 = Date.now(); intakeSeen = Date.now(); }
   const blank = { name: '', phone: '', address: '', spot_note: '', memo: '', planned_date: '', appt_start: '', appt_end: '', must_today: 0, urgent: 0, priority: 0, lat: null, lon: null,
@@ -51,6 +51,18 @@ async function screenRequest(id) {
     channel: h('select', {}, ...boot.channels.map((c) => h('option', { value: c, selected: c === (r.channel || '전화') }, c))),
     dong: h('select', { 'aria-label': '행정동' }, ...dongOpts(r.dong || '')) };
   const dongMsg = h('span', { class: 'muted small', 'aria-live': 'polite' });
+  const dongWarning = h('p', { class: 'notice warn small', id: 'request-dong-warning', role: 'status', hidden: true },
+    '행정동을 정하지 못했습니다. 주소를 확인하고 동을 골라 주세요.');
+  const syncDongWarning = () => {
+    dongWarning.hidden = isNew || !editable || !!F.dong.value || !(boot.dongs || []).some((x) => x.active);
+    if (dongWarning.hidden) F.dong.removeAttribute('aria-describedby');
+    else F.dong.setAttribute('aria-describedby', dongWarning.id);
+  };
+  const showWarnings = (res) => {
+    for (const w of res.warnings || []) {
+      if (!w.startsWith('행정동을 정하지 못했습니다')) toast(w, true);
+    }
+  };
   const addrWarn = h('div', { class: 'addr-warn', 'aria-live': 'polite' });
   let dongResult = fromDraft?.dongResult || null;
   const selection = addressDongSelection({
@@ -59,7 +71,7 @@ async function screenRequest(id) {
     isCurrent: () => sameReview() && can('dongDetect'),
     lookup: (address) => api('dong-detect?address=' + encodeURIComponent(address)),
     valueOf: (d) => d.dong,
-    onUpdate: () => { loadCal(); saveDraft(); },
+    onUpdate: () => { syncDongWarning(); loadCal(); saveDraft(); },
     onResult: (d) => {
       dongResult = d;
       addrWarn.replaceChildren(...(d?.warnings || []).map((w) => h('div', { class: 'notice warn small' }, w)));
@@ -348,13 +360,18 @@ async function screenRequest(id) {
         if (addressChanged() || F.dong.value !== dong) { if (sameReview()) msg.textContent = '배출 위치가 바뀌었습니다. 주소와 행정동을 확인한 뒤 다시 저장하세요.'; return; }
         const res = await postOnce('intake', 'requests', { ...data(), intake_secs: intakeT0 ? Math.round((Date.now() - intakeT0) / 1000) : null });
         intakeDraft = null; dupAckKey = null; intakeT0 = null; justSaved = res.id;
-        toast(`${res.receipt_no} 등록했습니다`); (res.warnings || []).forEach((w) => toast(w, true)); go(`#/request/${res.id}`);
+        go(`#/request/${res.id}`); toast(`${res.receipt_no} 등록했습니다`); showWarnings(res);
       } else {
         let res;
         try { res = await post('requests/' + id, { ...data(), reason: reason.value, req_ver: baseVer }); } catch (e) { if (isStale(e)) { if (sameReview()) showStale(); throw new Error('다른 곳에서 바뀌어 저장하지 않았습니다.'); } throw e; }
         if (sessionOwner() === reviewSession) staleMine.delete(id);
         requestSaveFailures.delete(id);
-        if (sameReview()) { toast(res.resend_needed ? '수정했습니다. 이미 배정된 건이라 목록 재전송이 필요합니다.' : '수정했습니다'); (res.warnings || []).forEach((w) => toast(w, true)); render(); }
+        if (sameReview()) {
+          toast(res.route_review_needed ? '수정했습니다. 수거팀에 알리고 배정·노선에서 노선을 다시 계산해 확정하세요.'
+            : res.resend_needed ? '수정했습니다. 이미 배정된 건이라 목록 재전송이 필요합니다.' : '수정했습니다');
+          showWarnings(res);
+          render();
+        }
       }
     } catch (e) {
       saveOutcome = { ok: false, ...saveSnapshot, error: e.message };
@@ -372,10 +389,11 @@ async function screenRequest(id) {
         r.closed ? h('div', { class: 'notice warn' }, `마감한 날(${r.closed.work_date})의 접수입니다. '마감 후 수정'으로 기록됩니다.`) : null],
       submit: async (v) => { try { return await post(`requests/${id}/cancel`, { code: v.code, reason: v.text, req_ver: baseVer }); } catch (e) { if (isStale(e)) { showStale(); return 'STALE'; } throw e; } } });
     if (!res || res === 'STALE') return;
-    if (res.refund_needed) toast(`환불 필요: 납부 기록 ${won(res.paid)}을 돌려주고 수납 기록에 환불을 남기세요.`, true);
-    toast(res.field_notice_needed ? '취소했습니다. 이미 휴대폰에 전달된 건이니 수거팀에 전화로 알리세요.' : '취소했습니다'); render();
+    if (res.refund_needed) toast(`납부 기록 ${won(res.paid)} 환불이 필요합니다. 지급 후 수납 기록에 반영하세요.`, true, r);
+    toast(res.field_notice_needed ? '취소했습니다. 발급한 목록이 있으니 수거팀에 전화로 알리고 목록 전송에서 새 QR을 전달하세요.' : '취소했습니다'); render();
   }, msg);
   const editable = r.status !== 'CANCELLED' && canWork();
+  syncDongWarning();
   // 작성 중인 새 접수는 메모리에 담아 둔다
   saveDraft = () => { if (isNew) intakeDraft = { r: { ...data(), must_today: F.must_today.checked ? 1 : 0, urgent: F.urgent.checked ? 1 : 0 }, items: items.map((i) => ({ ...i })), dongManual: selection.isManual(), dongResult }; syncFieldReview(); };
 
@@ -580,6 +598,7 @@ async function screenRequest(id) {
   setTimeout(() => {
     if (!sameReview()) return;
     loadCal();
+    if (!isNew && editable && focusField === 'dong') F.dong.focus();
     if (!isNew || !F.address.value || selection.isManual() || !can('dongDetect')) return;
     if (fromDraft?.dongResult?.dong && fromDraft.dongResult.dong === F.dong.value && fromDraft.r.address === F.address.value) selection.choose(fromDraft.dongResult);
     else selection.settle();
@@ -614,7 +633,7 @@ async function screenRequest(id) {
             noAddrSource() ? (isNew ? h('details', { class: 'intake-address-help' }, h('summary', {}, '주소 검색 미설정 · 직접 입력 가능'), addrSetupNote()) : addrSetupNote()) : null) : null,
           lab('배출 주소', F.address), addrWarn,
           h('div', { class: 'grid2' }, lab('행정동', F.dong), lab('접수 경로', F.channel)),
-          h('div', { class: 'row dongmsg' }, dongMsg, editable && can('dongDetect') ? btn('주소로 동 다시 선택', () => selection.reset(), 'small') : null),
+          h('div', { class: 'row dongmsg' }, dongMsg, editable && can('dongDetect') ? btn('주소로 동 다시 선택', () => selection.reset(), 'small') : null), dongWarning,
           isNew ? h('div', { class: 'grid2 intake-notes' }, lab('상세 배출 위치', F.spot_note), lab('요청 메모', F.memo))
             : [lab('상세 배출 위치', F.spot_note), lab('요청 메모', F.memo)], dupBox),
         h('div', { class: 'card' + (isNew ? ' intake-items' : '') }, h('h2', {}, isNew ? h('span', { class: 'intake-section-number', 'aria-hidden': 'true' }, '02') : null, '버릴 물건'), noticeBox, itemsBox, total,
@@ -776,7 +795,8 @@ function paymentCard(r, ctx = {}) {
     p.status === 'REFUND_NEEDED' ? h('div', { class: 'notice bad' }, `취소된 접수에 납부 기록 ${won(p.paid)}이 남아 있습니다. `, h('a', { href: '#/refunds' }, '환불 목록'), '에서 신청 → 결재 → 지급 기록을 남기세요.') : null,
     (r.refunds || []).length ? h('div', { class: 'notice info' }, h('strong', {}, '환불 '), ...(r.refunds || []).map((f) => h('span', { class: 'block' }, chip(REFUND_ST[f.status] || f.status, f.status === 'PAID' ? 'ok' : f.status === 'REJECTED' || f.status === 'VOID' ? 'neutral' : 'warn'),
       ` ${REFUND_CAUSE[f.cause] || f.cause} ${won(f.amount)}${f.approved_by ? ' · 결재 ' + f.approved_by : ''}${f.paid_on ? ' · 지급 ' + f.paid_on : ''}`)), ' ', h('a', { href: '#/refunds' }, '환불 목록 →')) : null,
-    canWork() && !openRefund && r.status === 'PARTIAL' && p.paid > 0 ? h('div', { class: 'row' }, h('span', { class: 'muted small' }, '일부 수거로 끝났고 납부 기록이 있습니다. 재방문하지 않기로 했으면 '),
+    p.partial_refund ? h('p', { class: 'small' }, `일부 수거 차액 ${won(p.partial_refund)}을 지급했습니다. 부과 금액은 실제로 수거한 물품을 기준으로 계산합니다.`) : null,
+    canWork() && !openRefund && r.status === 'PARTIAL' && p.partial_due > 0 ? h('div', { class: 'row' }, h('span', { class: 'muted small' }, `실제 수거 금액보다 ${won(p.partial_due)} 더 납부했습니다. 재방문하지 않기로 했으면 `),
       h('a', { href: '#/refunds', class: 'small', onclick: () => { screenRefunds.s = { status: 'OPEN' }; } }, '환불 화면에서 차액 신청 →')) : null,
     canWork() ? h('div', { class: 'row' }, h('span', { class: 'chip' }, '납부'), amount, method, ref, paidOn, note, why, btn('수납 기록', wrap(async () => {
       await postOnce(`pay:${r.id}`, `requests/${r.id}/payments`, { kind: 'PAY', amount: amount.value, method: method.value, receipt_ref: ref.value, paid_on: paidOn.value, note: note.value, reason: why ? why.value : '' }); toast('수납을 기록했습니다'); await after();

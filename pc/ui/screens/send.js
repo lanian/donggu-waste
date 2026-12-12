@@ -35,6 +35,7 @@ async function screenSend(batchArg) {
       // 같은 메뉴를 다시 열어도 이전 화면의 QR은 닫는다.
       watchScreen.observe(document.getElementById('app'), { childList: true, subtree: true });
       await showGuestQr(pack, request.signal, issueTime, !!workBadge);
+      if (current() && batch.guest_resend_needed) await load();
     } catch (error) {
       if (current()) throw error;
     } finally {
@@ -53,7 +54,7 @@ async function screenSend(batchArg) {
     // 이전 QR이 휴대폰에 남아 있으면 배차가 0곳이어도 새 목록으로 교체해야 한다.
     function needsCard(batch) {
       if (batch.crew_archived || batch.status !== 'ACTIVE') return false;
-      if (batch.stops.length || batch.final_unload) return true;
+      if (batch.stops.length || batch.final_unload || (batch.guest_resend_needed && date.value >= boot.today)) return true;
       const sent = lastSent.get(batch.crew_id);
       const bundle = sent?.bundles[0];
       return !!bundle && (!bundle.receipt_confirmed_at || bundle.sent_stops !== false || !!sent.final_unload);
@@ -64,8 +65,11 @@ async function screenSend(batchArg) {
       : includeOther.checked ? all : current;
     body.replaceChildren(...(batches.length ? batches.map((b) => {
       const last = b.bundles[0];
-      const canSend = b.status === 'ACTIVE' && !b.crew_archived;
+      const review = b.status === 'ACTIVE' && b.route_review_needed;
+      const canSend = b.status === 'ACTIVE' && !b.crew_archived && !review;
       const past = b.previous_day || date.value < boot.today;
+      const replaceGuest = canSend && !past && b.guest_resend_needed;
+      const guestKinds = (b.guest_replacements || []).map(k => k === 'guest_list' ? '미등록폰 조회용 QR' : '현장 업무 QR').join('·');
       const previousDay = canSend && b.previous_day;
       const previousStops = previousDay ? b.stops.filter(x => x.planned_date === b.work_date && !['DONE','CANCELLED'].includes(x.status)) : [];
       const lateEntry = !b.previous_day_closed && previousStops.length > 0;
@@ -81,21 +85,28 @@ async function screenSend(batchArg) {
           lateEntry ? btn('전일 수거 결과 QR', wrap((e) => showGuest(b, e.currentTarget, workBadge, true), msg), 'primary') : null,
           canSend && !past ? btn('팀 목록 QR 인쇄', () => window.open('/print/batch/' + b.id.slice(0, 8) + '?mode=team', 'dg-print')) : null,
           canSend && !past ? btn('미등록폰 조회용 QR', wrap((e) => showGuest(b, e.currentTarget), msg)) : null,
-          b.status === 'ACTIVE' ? btn('배차표 인쇄', () => window.open('/print/batch/' + b.id.slice(0, 8), 'dg-print'), 'small') : null,
+          b.status === 'ACTIVE' && !review ? btn('배차표 인쇄', () => window.open('/print/batch/' + b.id.slice(0, 8), 'dg-print'), 'small') : null,
           canSend && b.device_id ? h('span', { class: 'row' }, '등록폰', btn('QR 표시', wrap(async () => {
             const r = await post('bundles', { batch_id: b.id });
             window.open('/bundle/' + r.bundle_id.slice(0, 8), 'dg-qr', 'width=760,height=900');
             toast(`QR ${r.frames}장 (${r.count}건) 표시`); load();
           }, msg))) : null)),
         workBadge,
+        review ? h('div', { class: 'notice bad', role: 'alert' },
+          '접수 변경으로 배차표 인쇄와 QR 발급을 보류했습니다. 수거팀에 먼저 알리고 담당 동과 차량 한도를 확인한 뒤 노선을 다시 계산하고 확정하세요. ',
+          h('a', { href: '#/dispatch?date=' + date.value }, '배정·노선 열기')) : null,
         canSend && past ? h('p', { class: 'muted small' }, '일반 현장 업무 QR과 조회용 QR은 오늘 이후 배차에서 발급할 수 있습니다.') : null,
         previousDay ? h('div', { class: 'notice info' },
           h('p', {}, lateEntry ? '어제 실제 수거한 건은 [전일 수거 결과 QR]로 입력해 PC에서 반영하세요. 오늘 방문할 건은 미수거 접수만 골라 일정을 옮기세요.' :
             b.previous_day_closed ? '전일 마감이 완료되었습니다. 수거 실적을 정정할 때에는 PC 접수 상세의 수거 처리를 확인하세요.' : '전일 배차에 입력할 수거지가 없습니다.'),
           h('a', { href: '#/dispatch?date=' + moveDay(b.work_date, 1) }, '오늘 배정·노선 열기')) : null,
-        b.resend_needed && canSend ? h('div', { class: 'notice' }, '전송 뒤에 수정된 접수가 있습니다. QR을 다시 표시해 새 목록을 전달하세요. 급한 변경은 수거팀에 전화로 먼저 알리세요.') : null,
+        replaceGuest ? h('div', { class: 'notice', role: 'alert' },
+          '이전에 발급한 목록이 바뀌었습니다. 수거팀에 전화로 변경을 알리고 ',
+          guestKinds, '을 다시 발급해 ', b.stops.length || b.final_unload ? '새 목록' : '빈 목록',
+          '으로 교체했는지 확인하세요.') : null,
+        b.resend_needed && canSend && !replaceGuest ? h('div', { class: 'notice' }, '전송 뒤에 수정된 접수가 있습니다. QR을 다시 표시해 새 목록을 전달하세요. 급한 변경은 수거팀에 전화로 먼저 알리세요.') : null,
         b.final_unload ? h('p', { class: 'notice info small' }, [b.final_unload.eta, b.final_unload.label, '최종 하차 후 차고지 복귀'].filter(Boolean).join(' · ')) : null,
-        b.status === 'ACTIVE' && !b.stops.length && !b.final_unload && needsCard(b)
+        b.status === 'ACTIVE' && !b.stops.length && !b.final_unload && needsCard(b) && !replaceGuest
           ? h('p', { class: 'notice info small' }, last?.sent_stops === false
             ? '빈 목록 QR을 표시했습니다. 휴대폰의 수신 코드를 확인하세요.'
             : '배차가 0곳입니다. 휴대폰에 이전 배차가 남지 않도록 빈 목록을 전달하세요.') : null,

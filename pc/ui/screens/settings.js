@@ -818,7 +818,7 @@ function autoBackupCard() {
     stat.replaceChildren(h('dl', { class: 'kv' },
       h('dt', {}, '최근 백업'), h('dd', {}, b.last_at ? [chip(b.stale ? '26시간 넘음' : '정상', b.stale ? 'bad' : 'ok'), ` ${kst(b.last_at)} (${b.age_hours}시간 전)`] : chip('없음', 'bad')),
       h('dt', {}, '최근 자동 백업'), h('dd', {}, b.auto && b.auto.at ? [chip(b.auto.ok ? '성공' : '실패', b.auto.ok ? 'ok' : 'bad'), ` ${kst(b.auto.at)} · ${b.auto.ok ? b.auto.file : b.auto.error}`,
-        b.auto.dest2 ? h('span', { class: 'block small' }, `두 번째 위치: ${b.auto.dest2.ok ? '복사·해시 확인' : '실패 — ' + (b.auto.dest2.error || '')}`) : null] : '아직 없음'),
+        b.auto.dest2 ? h('span', { class: 'block small' }, `두 번째 위치: ${b.auto.dest2.ok ? '복사·해시 확인 · ' + b.auto.dest2.path + (b.auto.dest2.file ? ' / ' + b.auto.dest2.file : '') : '실패 — ' + (b.auto.dest2.error || '')}`) : null] : '아직 없음'),
       h('dt', {}, '백업 키'), h('dd', {}, b.key ? `지문 ${b.key.fpr} · ${kst(b.key.created_at)} 생성` : chip('없음 — 자동 백업 안 함', 'warn'))));
   }, msg);
   load();
@@ -839,7 +839,7 @@ function autoBackupCard() {
       btn('보관 기간 지난 백업 정리', wrap(async () => { const r = await runJob('backup/retention', {}, '백업 보관 정리'); toast(`${(r.deleted || []).length}개 지웠습니다`); }, msg), 'small')),
     h('div', { class: 'ftable' },
       h('div', { class: 'ft-row' }, h('span', { class: 'ft-l' }, '자동 백업'), h('div', { class: 'ft-v' }, h('label', { class: 'row' }, auto, '서버가 켜져 있는 동안 매일'), time, h('span', { class: 'muted small' }, '(늦게 켜면 켜자마자) · 일일 마감 완료 때도 백업'))),
-      h('div', { class: 'ft-row' }, h('span', { class: 'ft-l' }, '두 번째 보관 위치'), h('div', { class: 'ft-v' }, dest2, h('span', { class: 'muted small' }, '복사 뒤 해시로 확인'))),
+      h('div', { class: 'ft-row' }, h('span', { class: 'ft-l' }, '두 번째 보관 위치'), h('div', { class: 'ft-v' }, dest2, h('span', { class: 'muted small' }, '장부 전용 폴더에 복사한 뒤 해시를 확인합니다. 다른 지점과 기존 공용 폴더의 파일은 정리하지 않습니다.'))),
       h('div', { class: 'ft-row' }, h('span', { class: 'ft-l' }, '보관'), h('div', { class: 'ft-v' }, '자동 백업 최근', kd, '일(하루 1개) + 최근', km, '개월(달마다 1개) · 모든 백업', rd, '일 지나면 삭제'))),
     h('div', { class: 'row' }, btn('자동 백업 설정 저장', wrap(async () => { await post('settings', { backup_auto: auto.checked, backup_time: time.value, backup_dest2: dest2.value, backup_keep_daily: kd.value, backup_keep_monthly: km.value, backup_retention_days: rd.value }); toast('저장했습니다'); setBoot(null); render(); }, msg), 'primary')),
     h('p', { class: 'small muted' }, '복원: 업무 화면을 끄고 ', h('code', {}, 'python pc/pc_tool.py restore-auto <파일.dgabk> --key <개인키.pem>'), ' (개인키 보호 비밀번호 필요). 백업 비밀번호를 PC에 저장하지 않습니다.'),

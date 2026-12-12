@@ -187,9 +187,13 @@ def _headquarters(con, entry, copies, conflicts, day, source, work_date, current
     legacy = bool(latest and inv and not _contains(inv, latest))
     pending = {latest} if latest and not legacy else set()
     _compare(entry, copies, pending, missing, conflicts, legacy=legacy, supported=supported)
+    # 동에서 먼저 동기화하면 서명은 오지만 본청의 집계 목록은 아직 이전 회차이다.
+    # 이미 대조한 과거 누락이나 구버전 지점의 확인증 부재와 구분한다.
+    if supported and entry["confirmed_round"] > latest and not (missing or conflicts):
+        entry["state"] = "AWAITING_FIGURES"
 
 
-def status(con, work_date, home, partners, sources, days):
+def status(con, work_date, home, partners, sources, days, *, by_node=None):
     own = proof.identity(con)
     local_round = _local_round(con, work_date, home)
     bindings = {b["node_id"]: b for b in wire.bindings(con)}
@@ -218,6 +222,8 @@ def status(con, work_date, home, partners, sources, days):
         latest = received_seq if headquarters else local_round
         entry = _entry(p["label"], dong, latest)
         entries.append(entry)
+        if by_node is not None and binding and binding["supported"]:
+            by_node[node] = entry  # 표시명이 같은 지점도 내부 연결 ID로만 대조한다.
         if not headquarters and evidence is None:
             entry["state"] = "INVALID"
             continue

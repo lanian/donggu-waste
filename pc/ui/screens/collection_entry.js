@@ -77,12 +77,15 @@ function collectionForm(request, path, parentAlive, owner, before, collapse, aft
   const info = request.collection;
   const day = h('input', { type: 'date', value: boot.today, max: boot.today, 'aria-label': '실제 수거일' });
   const stockText = h('p', { role: 'status', 'aria-label': '배출표 잔여 재고' });
+  const closedNotice = h('p', { role: 'status', class: 'notice warn', hidden: true });
+  let closedDates = info.closed_dates || [];
   const confirmedLabels = h('input', { type: 'checkbox' });
   const confirmation = h('label', { class: 'row' }, confirmedLabels, '이번 수거 수량만큼 실물 배출표를 확인했습니다');
   let stock = info.stock, stockRevision = 0, stockMessage = '', confirmationBasis = '';
   async function refreshStock() {
     const revision = ++stockRevision, date = day.value;
     stock = null;
+    closedDates = [];
     stockMessage = date ? '재고 조회 중…' : '실제 수거일을 입력하세요.';
     draw();
     if (!date) return;
@@ -90,6 +93,7 @@ function collectionForm(request, path, parentAlive, owner, before, collapse, aft
       const detail = await api(`${path}/${request.id}?collection_stock=${encodeURIComponent(date)}`, { _prefsOwner: owner });
       if (!parentAlive() || !box.isConnected || revision !== stockRevision) return;
       stock = detail.collection.stock;
+      closedDates = detail.collection.closed_dates || [];
       stockMessage = '';
     } catch (error) {
       if (!parentAlive() || !box.isConnected || revision !== stockRevision) return;
@@ -187,7 +191,9 @@ function collectionForm(request, path, parentAlive, owner, before, collapse, aft
       r.projectedText.textContent = invalid ? '입력 후 누적 확인 필요' : `입력 후 누적 ${v.previous + v.qty}${v.unit}`;
     });
     const changed = values.some((v) => v.changed);
-    reasonLabel.textContent = changed ? '품목·수량 변경 사유' : '일부 수거·미수거 사유';
+    closedNotice.hidden = !closedDates.length;
+    closedNotice.textContent = closedDates.length ? `${closedDates.join(' · ')} 마감 후 수정입니다. 저장 후 해당 날짜의 일일 마감을 다시 확인하세요.` : '';
+    reasonLabel.textContent = closedDates.length ? '마감 후 수정 사유' : changed ? '품목·수량 변경 사유' : '일부 수거·미수거 사유';
     reason.setAttribute('aria-label', reasonLabel.textContent);
     const invalid = values.some((v) => v.badConfirmed || v.badQty);
     const needed = values.reduce((sum, v) => sum + v.qty, 0);
@@ -237,7 +243,7 @@ function collectionForm(request, path, parentAlive, owner, before, collapse, aft
     h('div', { class: 'row' }, stockText, btn('재고 다시 조회', refreshStock, 'small')), h('div', { class: 'row' }, all, zero),
     h('div', { class: 'tablewrap' }, h('table', { class: 'grid' }, h('thead', {}, h('tr', {}, ...['품목', '이전 수거', '이번 수거 개수', '남음'].map((v) => h('th', {}, v)))), tbody)),
     h('p', { class: 'muted small' }, '현장에서 품목이 바뀌면 기존 품목의 현장 확인 수량을 줄이고 실제 품목을 추가하세요. 이번 수거에는 해당 수거일에 실은 수량만 입력합니다.'),
-    pickerDetails, summary, fees, confirmation, h('label', { class: 'f' }, reasonLabel, reason),
+    pickerDetails, summary, fees, confirmation, closedNotice, h('label', { class: 'f' }, reasonLabel, reason),
     h('p', { class: 'muted small' }, '실제 수거일과 개수로 배출표를 자동 배정하고 월보·대장에 반영합니다. 수납은 별도로 기록합니다.'));
   draw();
   const save = btn('수거 결과 저장', wrap(async () => {
@@ -256,7 +262,10 @@ function collectionForm(request, path, parentAlive, owner, before, collapse, aft
         else items.push({ line_id: row.line.line_id, qty: v.qty, ...(v.changed ? { confirmed_qty: v.confirmed } : {}) });
         changed ||= v.changed; collected += v.previous + v.qty; remaining += v.room - v.qty;
       }
-      if (!reason.value.trim() && (changed || remaining || collected === 0)) throw new Error(reasonLabel.textContent + '를 입력하세요.');
+      if (!reason.value.trim() && (closedDates.length || changed || remaining || collected === 0)) {
+        reason.focus();
+        throw new Error(reasonLabel.textContent + '를 입력하세요.');
+      }
       const needsLabels = collected > info.previous_total;
       if (needsLabels && !confirmedLabels.checked) throw new Error('이번 수거 수량만큼 실물 배출표를 확인해 주세요.');
       submitted = { req_ver: request.req_ver, basis: info.basis, collected_on: day.value, items, reason: reason.value.trim(), client_req_id: id };
@@ -269,7 +278,7 @@ function collectionForm(request, path, parentAlive, owner, before, collapse, aft
     catch (error) {
       if (error.status >= 400 && error.status < 500 && error.status !== 408) {
         submitted = null; id = uuid(); editors.disabled = false; box.removeAttribute('data-collection-submitted'); draw(); save.textContent = '수거 결과 저장';
-        if (error.message.includes('배출표') && parentAlive() && box.isConnected) void refreshStock();
+        if (/배출표|마감 후 수정/.test(error.message) && parentAlive() && box.isConnected) void refreshStock();
       }
       else { save.textContent = '저장 여부 다시 확인'; error.message += ' 같은 저장 버튼을 누르면 동일한 요청의 반영 여부를 확인합니다.'; }
       throw error;

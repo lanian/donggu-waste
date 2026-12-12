@@ -6,7 +6,7 @@ import re
 import uuid
 
 from dgpc import settings as SR
-from dgpc.core import UserError, _after_close, _date_ok, audit, now, one, today_kst, tx
+from dgpc.core import UserError, _after_close, _date_ok, audit, now, one, rows, today_kst, tx
 from dgpc.derive import payment_status
 
 # ------------------------------------------------------------------ 수납 (담당자 확인 기록) — 계산 금액·납부 금액·상태를 분리
@@ -58,14 +58,19 @@ def add_payment(con, rid: str, data: dict) -> dict:
 
 
 def void_payment(con, pid: str, reason: str) -> dict:
-    p = one(con, "SELECT * FROM payment WHERE id=?", (pid,))
-    if not p or p["void_reason"]:
-        raise UserError("정정할 수납 기록이 없습니다.")
     if not (reason or "").strip():
         raise UserError("정정 사유를 적어 주세요.")
     with tx(con):
+        p = one(con, "SELECT * FROM payment WHERE id=?", (pid,))
+        if not p or p["void_reason"]:
+            raise UserError("정정할 수납 기록이 없습니다.")
         con.execute("UPDATE payment SET void_reason=?, voided_at=? WHERE id=?", (reason.strip(), now(), pid))
         audit(con, "payment", pid, "VOID", {"request": p["request_id"], "reason": reason.strip(), **_after_close(con, p["request_id"])})
+        if p["kind"] == "REFUND":
+            # 지급 정정과 환불 결재 건의 해소가 함께 반영되어야 한다. 지급·결재 원본과 연결은 보존한다.
+            for case in rows(con, "SELECT id FROM refund_case WHERE request_id=? AND payment_id=? AND status='PAID'", (p["request_id"], pid)):
+                con.execute("UPDATE refund_case SET status='VOID', void_reason=? WHERE id=?", (reason.strip()[:200], case["id"]))
+                audit(con, "refund", case["id"], "VOID", {"request": p["request_id"], "payment": pid, "reason": reason.strip()[:200]})
     return payment_status(con, p["request_id"])
 
 

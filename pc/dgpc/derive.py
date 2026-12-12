@@ -13,6 +13,62 @@ from dgpc.fees import FEE_ROWS
 
 FINAL = {"DONE", "PARTIAL", "NOT_COLLECTED", "ON_HOLD"}
 
+# 이전 장부에는 지급을 정정해도 환불 건은 PAID로 남은 경우가 있다.
+# 지급일과 결재 내역은 지우지 않고, 목록·접수 상세·공유 집계 모두 같은 상태로 읽는다.
+REFUND_LEDGER = """(SELECT f.id, f.request_id, f.cause, f.amount,
+    CASE WHEN f.status='PAID' AND p.void_reason IS NOT NULL THEN 'VOID' ELSE f.status END AS status,
+    f.auto, f.created_at, f.requested_by, f.requested_at, f.note, f.approved_by, f.approved_at, f.approve_note,
+    f.paid_on, f.pay_method, f.account_checked, f.account_last4, f.paid_by, f.paid_at, f.payment_id,
+    COALESCE(f.void_reason, p.void_reason) AS void_reason
+    FROM refund_case f LEFT JOIN payment p ON p.id=f.payment_id AND p.request_id=f.request_id AND p.kind='REFUND')"""
+
+
+def _paid_partials(con, ids) -> dict[str, int]:
+    result = {}
+    for ch in _chunks(ids):
+        q = ",".join("?" * len(ch))
+        for rid, amount in con.execute(f"""SELECT f.request_id, SUM(p.amount)
+            FROM refund_case f JOIN payment p ON p.id=f.payment_id AND p.request_id=f.request_id
+            WHERE f.request_id IN ({q}) AND f.status='PAID' AND f.cause='PARTIAL'
+              AND p.kind='REFUND' AND p.void_reason IS NULL GROUP BY f.request_id""", ch):
+            result[rid] = amount
+    return result
+
+
+def latest_applied_visit(con, rid, *, through=None, legacy_refund=None):
+    """지급 때 확정된 방문을 찾는다. 구버전 지급과 재방문의 시각이 같은 초면 변경 순번으로 대조한다."""
+    row = one(con, """SELECT e.event_id, e.import_id, COALESCE(e.resolved_at, i.imported_at) AS applied_at
+        FROM result_event e JOIN result_import i ON i.id=e.import_id
+        WHERE e.request_id=? AND e.kind='ATTEMPT' AND e.apply_status='APPLIED'
+        AND (? IS NULL OR COALESCE(e.resolved_at, i.imported_at)<=?)
+        ORDER BY COALESCE(e.resolved_at, i.imported_at) DESC, i.rowid DESC, e.rowid DESC LIMIT 1""", (rid, through, through))
+    if not row:
+        return None
+    if legacy_refund and row["applied_at"] == through:
+        later = one(con, """SELECT 1 AS found FROM audit_log pay JOIN audit_log visit ON visit.id>pay.id
+            WHERE pay.entity='refund' AND pay.entity_id=? AND pay.action='PAY'
+            AND ((visit.entity='request' AND visit.entity_id=? AND visit.action='PC_COLLECTION')
+              OR (visit.entity='import' AND visit.entity_id=? AND visit.action='RESULT')
+              OR (visit.entity='event' AND visit.entity_id=? AND visit.action='RESOLVE_APPLY'))
+            LIMIT 1""", (legacy_refund, rid, row["import_id"], row["event_id"]))
+        if later:
+            return None
+    return row["event_id"]
+
+
+def settled_partial_ids(con, request_ids) -> set[str]:
+    """차액 지급 당시의 방문만 종결한다. 지급 정정이나 재방문 후에는 다시 이월 대상이다."""
+    settled = set()
+    for ch in _chunks(dict.fromkeys(request_ids)):
+        for rid, visit in con.execute(f"""SELECT f.request_id, f.settled_visit_id
+            FROM refund_case f JOIN payment p ON p.id=f.payment_id AND p.request_id=f.request_id
+            JOIN request r ON r.id=f.request_id AND r.status='PARTIAL'
+            WHERE f.request_id IN ({','.join('?' * len(ch))}) AND f.cause='PARTIAL' AND f.status='PAID'
+            AND f.settled_visit_id IS NOT NULL AND p.kind='REFUND' AND p.void_reason IS NULL""", ch):
+            if visit == latest_applied_visit(con, rid):
+                settled.add(rid)
+    return settled
+
 
 # ------------------------------------------------------------------ 현장 결과로 현재 상태 계산
 def _events_for(con, rid):
@@ -44,9 +100,7 @@ def prefetch(con, ids, what=("items", "events", "links", "payments", "partial", 
             for r in rows(con, f"SELECT * FROM payment WHERE request_id IN ({q}) ORDER BY recorded_at", ch):
                 out["payments"][r["request_id"]].append(r)
         if "partial" in what:
-            for r in rows(con, f"""SELECT request_id, COALESCE(SUM(amount),0) AS n FROM refund_case WHERE request_id IN ({q}) AND status='PAID' AND cause='PARTIAL'
-                    GROUP BY request_id""", ch):
-                out["partial"][r["request_id"]] = r["n"] or 0
+            out["partial"].update(_paid_partials(con, ch))
         if "active" in what:
             for r in rows(con, f"SELECT a.request_id, b.crew_id FROM active_assignment a JOIN assignment_batch b ON b.id=a.batch_id WHERE a.request_id IN ({q})", ch):
                 out["active"][r["request_id"]] = r["crew_id"]
@@ -179,8 +233,9 @@ def refresh_request_summary(con, rids) -> int:
         reqs = rows(con, f"SELECT * FROM request WHERE id IN ({','.join('?' * len(ch))})", ch)
         pre = prefetch(con, [r["id"] for r in reqs])
         for r in reqs:
-            final = derive(con, r, pre)["fee"]["final"]
-            ps = payment_core(r, final, pre["payments"][r["id"]], pre["partial"][r["id"]])
+            state = derive(con, r, pre)
+            final = state["fee"]["final"]
+            ps = payment_core(r, final, pre["payments"][r["id"]], pre["partial"][r["id"]], state=state)
             con.execute("UPDATE request SET fee_final=?, levied=?, paid_total=?, pay_status=?, active_crew_id=?, chosung=? WHERE id=?",
                         (final, ps["levied"], ps["paid"], ps["status"], pre["active"][r["id"]], chosung_key(r["name"], r["address"]), r["id"]))
             n += 1
@@ -216,17 +271,30 @@ def fee_summary(r: dict, final: int | None, unit: int | None = None) -> dict:
             "reduction_round_unit": unit}
 
 
-def payment_core(r: dict, final, recs: list[dict], partial_adj: int = 0, unit: int | None = None) -> dict:
+def collected_amount(state: dict) -> int | None:
+    """실제로 수거한 품목의 감면 전 금액. 실은 물건의 단가가 하나라도 없으면 확정하지 않는다."""
+    lines = [line for line in state["lines"] if line["qty_collected"]]
+    if any(line["price"] is None for line in lines):
+        return None
+    return sum(line["price"] * line["qty_collected"] for line in lines)
+
+
+def payment_core(r: dict, final, recs: list[dict], partial_adj: int = 0, unit: int | None = None, *, state: dict | None = None) -> dict:
     """DB 없이 수납 상태 계산(계산 금액 → 감면 → 부과 금액, 납부 기록, 일부 수거 환불 지급액)."""
-    fs = fee_summary(r, final, unit)
+    # 유효한 일부 수거 차액 지급은 실제 수거량 기준으로 정산했다는 표시다.
+    # 지급액 자체는 수납에서만 빼고, 이후 재수거분까지 포함해 감면과 부과액을 다시 계산한다.
+    settled = state is not None and partial_adj > 0
+    partial = state is not None and r["status"] == "PARTIAL"
+    collected = collected_amount(state) if settled or partial else None
+    fs = fee_summary(r, collected if settled else final, unit)
     owed = fs["levied"]
     live = [x for x in recs if not x["void_reason"]]
     paid = sum(x["amount"] for x in live if x["kind"] == "PAY") - sum(x["amount"] for x in live if x["kind"] == "REFUND")
-    # 결재를 거쳐 지급한 '일부 수거 차액' 환불은 부과 금액을 그만큼 줄인 것으로 본다(차액을 돌려준 뒤 '부족'으로 남지 않게)
-    adj = partial_adj or 0
-    if owed is not None and adj:
-        owed = max(0, owed - adj)
-        fs = {**fs, "partial_refund": adj, "levied_after_partial": owed}
+    if partial_adj:
+        fs.update(partial_refund=partial_adj, levied_after_partial=owed)
+    if partial:
+        actual = owed if settled else fee_summary(r, collected, unit)["levied"]
+        fs["partial_due"] = max(0, paid - actual) if actual is not None and state["remaining_total"] else 0
     if r["status"] == "CANCELLED" and paid == 0:
         status = "NONE"
     elif r["status"] == "CANCELLED":  # 납부 뒤 취소: 돌려줄 돈이 남아 있음 (마감 수납 확인·'환불 필요' 목록)
@@ -250,8 +318,8 @@ def payment_status(con, rid: str, pre: dict | None = None, r: dict | None = None
     r = r or one(con, "SELECT * FROM request WHERE id=?", (rid,))
     if pre is None:
         pre = prefetch(con, [rid], ("items", "events", "links", "payments", "partial"))
-    final = derive(con, r, pre)["fee"]["final"]
-    return payment_core(r, final, pre["payments"].get(rid, []), pre["partial"].get(rid, 0))
+    state = derive(con, r, pre)
+    return payment_core(r, state["fee"]["final"], pre["payments"].get(rid, []), pre["partial"].get(rid, 0), state=state)
 
 
 on_dirty("summary", refresh_request_summary)

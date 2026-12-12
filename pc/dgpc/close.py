@@ -6,10 +6,11 @@ import datetime as dt
 import json
 import uuid
 
-from dgpc import area, backup as _bk, close_receipt_store, close_receipt_view, peer_close as _peer, peer_records, privacy as _pv
+from dgpc import area, backup as _bk, close_receipt_store, close_receipt_view, label_auto, peer_close as _peer, peer_records, privacy as _pv
 from dgpc.assign import list_unloads
+from dgpc.auditlog import _with_note
 from dgpc.core import ACTOR, KST, LABELS, UserError, _date_ok, _secs, audit, close_info, get_setting, idempotent, now, one, rows, today_kst, tx
-from dgpc.derive import derive, payment_core, payment_status, prefetch
+from dgpc.derive import derive, payment_core, payment_status, prefetch, settled_partial_ids
 from dgpc.devices import crew_request_ids
 from dgpc.intake import _snapshot
 from dgpc.results import field_intakes, list_conflicts
@@ -23,8 +24,12 @@ def carry_candidates(con, work_date: str, dong=None) -> list[dict]:
     """마감 때 다음 업무일로 넘길 접수: 그날 예정인데 끝나지 않은 건(미배정, 결과 없음, 재방문 약속 없는 일부·미수거·보류).
     재방문 약속이 있는 건은 이미 그 날짜로 옮겨져 있어 여기에 나오지 않는다."""
     out = []
-    for r in rows(con, """SELECT id, receipt_no, name, status, dong FROM request WHERE planned_date=?
-            AND (? IS NULL OR dong=?) AND status NOT IN ('DONE','CANCELLED') ORDER BY receipt_no""", (work_date, dong, dong)):
+    candidates = rows(con, """SELECT id, receipt_no, name, status, dong FROM request WHERE planned_date=?
+            AND (? IS NULL OR dong=?) AND status NOT IN ('DONE','CANCELLED') ORDER BY receipt_no""", (work_date, dong, dong))
+    settled = settled_partial_ids(con, [r["id"] for r in candidates if r["status"] == "PARTIAL"])
+    for r in candidates:
+        if r["id"] in settled:
+            continue
         out.append({"id": r["id"], "receipt_no": r["receipt_no"], "name": r["name"], "status": r["status"], "dong": r["dong"],
                     "kind": CARRY_KIND.get(r["status"], r["status"]), "to": area.next_working_day(con, work_date, r["dong"])})
     return out
@@ -46,7 +51,7 @@ def _post_close_edits(con, work_date: str, dong=None) -> list[dict]:
     out = []
     for a in rows(con, """SELECT id, entity, entity_id, action, detail, at, actor FROM audit_log
             WHERE after_close=? AND entity IN ('request','payment','refund') ORDER BY id""", (work_date,)):
-        d = json.loads(a["detail"] or "{}")
+        d = json.loads(_with_note(con, a)["detail"] or "{}")
         rid = a["entity_id"] if a["entity"] == "request" else d.get("request")
         rq = one(con, "SELECT receipt_no, dong FROM request WHERE id=?", (rid,)) if rid else None
         if dong and (not rq or rq["dong"] != dong):
@@ -199,17 +204,19 @@ def day_summary(con, work_date: str, crew_id: str | None = None) -> dict:
     if scoped:
         mine = crew_request_ids(con, crew_id)
         reqs = [r for r in reqs if r["id"] in mine]
+    holds = label_auto.day_holds(con, work_date, dong=dong, allowed=mine if scoped else None)
     by_status: dict[str, int] = {}
     pending_fee, revisit = [], []
     result_recovery, no_result = _team_recovery(con, work_date, crew_id, dong)
     pre = prefetch(con, [r["id"] for r in reqs], ("items", "events", "links", "payments", "partial"))
     derived = {}
+    settled = settled_partial_ids(con, [r["id"] for r in reqs if r["status"] == "PARTIAL"])
     for r in reqs:
         by_status[r["status"]] = by_status.get(r["status"], 0) + 1
         st = derived[r["id"]] = derive(con, r, pre)
         if st["fee"]["pending_count"] and r["status"] != "CANCELLED":
             pending_fee.append({"id": r["id"], "receipt_no": r["receipt_no"], "name": r["name"], "count": st["fee"]["pending_count"]})
-        if r["status"] in ("PARTIAL", "NOT_COLLECTED", "ON_HOLD"):
+        if r["status"] in ("PARTIAL", "NOT_COLLECTED", "ON_HOLD") and r["id"] not in settled:
             revisit.append({"id": r["id"], "receipt_no": r["receipt_no"], "name": r["name"], "status": r["status"], "remaining": st["remaining_total"],
                             "next_date": r["planned_date"] if r["planned_date"] != work_date else None, "appt": [r["appt_start"], r["appt_end"]] if r["appt_start"] else None})
     # 휴대폰 v0.10 기록 확인: 스티커 없음·불일치, 추가 금액 고지 거부, 미수거인데 사진도 사진 없는 사유도 없음
@@ -235,7 +242,8 @@ def day_summary(con, work_date: str, crew_id: str | None = None) -> dict:
     unpaid = []
     for r in reqs:
         if r["status"] in ("DONE", "PARTIAL", "NOT_COLLECTED", "ON_HOLD", "CANCELLED"):
-            ps = payment_core(r, derived[r["id"]]["fee"]["final"], pre["payments"][r["id"]], pre["partial"][r["id"]])
+            ps = payment_core(r, derived[r["id"]]["fee"]["final"], pre["payments"][r["id"]], pre["partial"][r["id"]],
+                              state=derived[r["id"]])
             if ps["status"] in ("UNPAID", "UNDERPAID", "OVERPAID_REVIEW", "AMOUNT_PENDING", "PAID_AMOUNT_PENDING", "REFUND_NEEDED", "OVERREFUNDED_REVIEW"):
                 unpaid.append({"id": r["id"], "receipt_no": r["receipt_no"], "name": r["name"], "status": ps["status"], "calculated": ps["calculated"],
                                "levied": ps["levied"], "paid": ps["paid"]})
@@ -279,6 +287,7 @@ def day_summary(con, work_date: str, crew_id: str | None = None) -> dict:
     crews_nr = _missing_teams(result_recovery)
     archive = close_receipt_view.archive(con, work_date) if not office and not scoped else None
     return {"work_date": work_date, "total": len(reqs), "by_status": by_status, "no_result": no_result, "pending_fee": pending_fee,
+            "label_holds": holds, "labels_pending": sum(h["pending"] for h in holds),
             "crews_no_result": crews_nr, "result_recovery": result_recovery,
             "revisit": revisit, "photos_missing": len(photos), "conflicts": len(conflicts),
             "unconfirmed_bundles": sum(b["receipt_status"] == "UNCONFIRMED" for b in result_recovery),
@@ -318,12 +327,20 @@ def _set_completion(con, round_key, completion):
         WHERE work_date=? AND seq=?""", (json.dumps(completion, ensure_ascii=False), *round_key))
 
 
+def _require_labels(holds):
+    if holds:
+        count = sum(h["pending"] for h in holds)
+        raise UserError(f"마감 보류 · 수거 기록 {len(holds)}건의 배출표 {count}장이 미확정입니다. "
+                        "배출표 관리에서 실물 확인과 수거일 당시 행정동 재고를 대조하세요.")
+
+
 def _record_day(con, work_date, note, close_secs):
     if not _date_ok(work_date or ""):
         raise UserError("마감할 날짜를 골라 주세요.")
     if work_date > today_kst():  # 미래 날짜를 마감하면 배정이 풀리고 예정일이 옮겨진다
         raise UserError("아직 오지 않은 날은 마감할 수 없습니다.")
     s = day_summary(con, work_date)
+    _require_labels(s["label_holds"])
     peer = s.pop("peer")
     _peer.require_ready(peer)
     carry = s["carry"]
@@ -365,6 +382,9 @@ def approve_close(con, work_date: str, note: str = "") -> dict:
         if c["closed_by"] and c["closed_by"] == ACTOR.get():
             raise UserError("마감을 기록한 사람은 확인할 수 없습니다. 팀장(검토자)이 확인해 주세요.")
         _peer.require_ready(_peer_view(con, work_date), approving=True)
+        office = _peer.local(con)
+        dong = office["scope"] if office and office["scope"] != "*" else None
+        _require_labels(label_auto.day_holds(con, work_date, dong=dong))
         con.execute("UPDATE day_close_log SET status='APPROVED', approved_by=?, approved_at=?, approve_note=? WHERE id=?",
                     (ACTOR.get(), now(), (note or "")[:300], c["id"]))
         audit(con, "day", work_date, "APPROVE", {"seq": c["seq"]})

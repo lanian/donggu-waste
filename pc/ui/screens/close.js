@@ -9,6 +9,7 @@ const closeT0 = {}, closeSeen = {};
 
 const receiptStates = {
   PENDING: ['본청 수신 대기', 'info'],
+  AWAITING_FIGURES: ['집계 수신 중', 'warn'],
   CONFIRMED: ['양쪽 서명 확인', 'ok'],
   LOCAL_ONLY: ['동 보관 중', 'neutral'],
   MISSING: ['복구 누락 확인 필요', 'warn'],
@@ -59,7 +60,7 @@ function closeReceiptPanel(peer, archived = false) {
     h('h2', {}, '마감 확인증'),
     h('p', {}, `수거일 ${peer.work_date} · ${note}`),
     rows.length ? h('div', { class: 'tablewrap' }, h('table', { class: 'grid' },
-      h('thead', {}, h('tr', {}, ...[archived ? '확인 지점' : '상대 지점', '동 장부 최근 회차', '본청 수신 서명', '확인 상태'].map((name) => h('th', { scope: 'col' }, name)))),
+      h('thead', {}, h('tr', {}, ...[archived ? '확인 지점' : '상대 지점', peer.hq ? '본청이 받은 동 집계' : '동 장부 최근 회차', '본청 수신 서명', '확인 상태'].map((name) => h('th', { scope: 'col' }, name)))),
       h('tbody', {}, ...rows))) : h('p', { class: 'empty' }, emptyText));
 }
 
@@ -161,7 +162,7 @@ async function screenClose() {
     const awaitsReview = (c) => approvalRequired && c.approval_required !== false && c.status === 'RECORDED';
     const peerSlot = h('div');
     const updatePeer = (peer, archive) => {
-      const hold = Boolean(peer?.hq && (peer.blockers.length || peer.duplicates));
+      const hold = Boolean(d.labels_pending || (peer?.hq && (peer.blockers.length || peer.duplicates)));
       const record = body.querySelector('[data-close-record]');
       const approve = body.querySelector('[data-close-approve]');
       if (record) record.disabled = hold;
@@ -203,6 +204,13 @@ async function screenClose() {
     body.replaceChildren(...[
       h('div', { class: 'card' }, h('h2', {}, `${s.date} 접수 ${d.total}건`), h('div', { class: 'row' }, ...Object.entries(d.by_status).map(([k, v]) => { const el = statusChip(k); el.textContent = `${STATUS[k] || k} ${v}`; return el; })),
         h('p', {}, `충돌 미처리 ${d.conflicts}건 · 사진 미회수 ${d.photos_missing}장 · 수신 미확인 전송 ${d.unconfirmed_bundles}건`),
+        d.labels_pending ? h('section', { class: 'notice warn', 'aria-label': '배출표 마감 보류' },
+          h('strong', {}, `마감 보류 · 수거 ${d.label_holds.length}건의 배출표 ${d.labels_pending}장 미확정`),
+          h('p', {}, '수거 기록과 사진은 보관됩니다. 실제 수거일의 실물 확인과 행정동 재고를 대조하세요. ',
+            canOpen('labels') ? h('a', { href: '#/labels' }, '배출표 관리 열기') : null),
+          h('ul', {}, ...d.label_holds.map((x) => h('li', {},
+            canOpen('requests') ? h('a', { href: '#/request/' + encodeURIComponent(x.id) + (x.dong ? '' : '?focus=dong') }, x.receipt_no) : x.receipt_no,
+            ` · ${x.dong || '동 미지정'} · 미배정 ${x.pending}장${x.unchecked ? ' (실물 확인 대기 ' + x.unchecked + '장)' : ''}`)))) : null,
         missing.length ? h('div', { class: 'notice bad' }, h('strong', {}, '결과 미회수 팀 '), missing.map(teamMissing).join(', '),
           afterWork(s.date) ? ' — 수거팀에 [결과 보내기]를 요청하세요. ' : ` — 근무 끝(${workEnd()}) 전이면 아직 수거 중일 수 있습니다. `, canOpen('results') ? h('a', { href: '#/results' }, '결과 가져오기 →') : null) : null,
         d.working ? h('p', { class: 'notice warn small' }, `${s.date}은(는) ${d.working}입니다.`) : null,

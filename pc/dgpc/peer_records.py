@@ -262,11 +262,11 @@ def _snapshot(con, rid, scope):
     pre = derive.prefetch(con, [rid], ("items", "events", "links", "payments", "partial"))
     state = derive.derive(con, row, pre)
     final = state["fee"]["final"]
-    payment = derive.payment_core(row, final, pre["payments"][rid], pre["partial"][rid])
+    payment = derive.payment_core(row, final, pre["payments"][rid], pre["partial"][rid], state=state)
     record = {k: row[k] for k in (*_REQUEST_FIELDS, "dong_id", "dong_code", "crew_id", "crew_name")}
     record.update(fee_final=final, levied=payment["levied"], paid_total=payment["paid"], pay_status=payment["status"])
     record["items"] = [{k: line[k] for k in _ITEM_FIELDS} for line in state["lines"]]
-    record["refunds"] = core.rows(con, """SELECT status, COUNT(*) AS count, SUM(amount) AS amount FROM refund_case
+    record["refunds"] = core.rows(con, f"""SELECT status, COUNT(*) AS count, SUM(amount) AS amount FROM {derive.REFUND_LEDGER}
         WHERE request_id=? GROUP BY status ORDER BY status""", (rid,))
     return record
 

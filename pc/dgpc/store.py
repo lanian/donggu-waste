@@ -596,6 +596,31 @@ def _m22_close_receipts(con):
     close_receipt_sync.setup_schema(con)
 
 
+def _m23_integrity(con):
+    """구버전의 배차 변경 이력과 정정한 지급, 일부 수거 후 지급한 건을 한 번 대조한다."""
+    from dgpc import dispatch_review
+    dispatch_review.review_existing(con)
+    if "settled_visit_id" not in _cols(con, "refund_case"):
+        con.execute("ALTER TABLE refund_case ADD COLUMN settled_visit_id TEXT")
+    affected = con.execute("""SELECT f.id, f.request_id, f.payment_id, p.void_reason, f.paid_at
+        FROM refund_case f JOIN payment p ON p.id=f.payment_id AND p.request_id=f.request_id
+        WHERE f.status='PAID' AND p.kind='REFUND' AND (p.void_reason IS NOT NULL OR f.cause='PARTIAL')""").fetchall()
+    if not affected:
+        return
+    # 단계 전체가 run_migrations의 트랜잭션 안이다. 지급·결재 내역과 마감 서명 원본은 그대로 둔다.
+    from dgpc import core, derive, finance
+    for cid, rid, pid, reason, paid_at in affected:
+        if reason is not None:
+            con.execute("UPDATE refund_case SET status='VOID', void_reason=? WHERE id=?", (reason[:200], cid))
+            core.audit(con, "refund", cid, "VOID", {"request": rid, "payment": pid, "source": "v23"})
+        elif paid_at:
+            visit = derive.latest_applied_visit(con, rid, through=paid_at, legacy_refund=cid)
+            con.execute("UPDATE refund_case SET settled_visit_id=? WHERE id=?", (visit, cid))
+    ids = list(dict.fromkeys(row[1] for row in affected))
+    derive.refresh_request_summary(con, ids)
+    finance.sync_refunds(con, ids)
+
+
 MIGRATIONS = [(1, "v0.12 이하 구조", _m1_legacy), (2, "v0.13 요약 열·색인·재전송 방지", _m2_v13), (3, "감면액 끝수 단위 접수별 저장", _m3_round_unit),
               (4, "휴대폰 기록 세대(복원 구분)", _m4_device_gen), (5, "주소 위치 자료 행안부 식별 번호(도로명코드·법정동코드·지하여부)", _m5_addr_codes),
               (6, "카카오 이동시간 보관 중단(travel_cache 삭제)", _m6_drop_travel_cache),
@@ -611,7 +636,8 @@ MIGRATIONS = [(1, "v0.12 이하 구조", _m1_legacy), (2, "v0.13 요약 열·색
               (19, "연결 PC와 동별 접수 조회 사본", _m19_peer_records),
               (20, "직접 연결할 지점 소개", _m20_peer_introductions),
               (21, "지점별 자동 소개 선택과 제외", _m21_peer_auto_introductions),
-              (22, "동별 마감 회차의 원본·수신 서명과 복원 대조", _m22_close_receipts)]
+              (22, "동별 마감 회차의 원본·수신 서명과 복원 대조", _m22_close_receipts),
+              (23, "기존 배차 변경 이력 대조와 환불·일부 수거 차액 재계산", _m23_integrity)]
 LATEST = MIGRATIONS[-1][0]
 
 

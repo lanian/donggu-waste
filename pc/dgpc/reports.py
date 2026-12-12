@@ -34,7 +34,7 @@ def _export_rows(con, reqs: list[dict]):
             ver.setdefault(x["request_id"], x["fee_version_id"])
         for r in ch:
             st = derive(con, r, pre)
-            ps = payment_core(r, st["fee"]["final"], pre["payments"][r["id"]], pre["partial"][r["id"]])
+            ps = payment_core(r, st["fee"]["final"], pre["payments"][r["id"]], pre["partial"][r["id"]], state=st)
             yield r, _export_line(r, st, ps, ver.get(r["id"]), crew_of.get(r["id"]))
 
 
@@ -184,7 +184,7 @@ def stats(con, start: str, end: str, basis: str = "planned") -> dict:
             continue
         st = derive(con, r, pre)
         if r["status"] in ("DONE", "PARTIAL", "NOT_COLLECTED", "ON_HOLD"):
-            ps = payment_core(r, st["fee"]["final"], pre["payments"][r["id"]], pre["partial"][r["id"]])
+            ps = payment_core(r, st["fee"]["final"], pre["payments"][r["id"]], pre["partial"][r["id"]], state=st)
             if ps["calculated"] is None:
                 totals["amount_pending"] += 1
             else:

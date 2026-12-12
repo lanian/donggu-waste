@@ -1106,6 +1106,12 @@ class Handler(BaseHTTPRequestHandler):
             NL._stock_dong(self.c, dong_id)
         return self.idem("label-auto/sync", lambda: LA.sync(self.c, dong_id=dong_id))
 
+    @endpoint("POST", "label-auto/confirm", WORK)
+    def ep_label_confirm(self, qs):
+        """접수·수거일의 실물 배출표 확인 후 같은 수거 기록에 번호를 배정."""
+        data = self.json_body()
+        return self.idem("label-auto/confirm", lambda: LA.confirm_physical(self.c, data))
+
     @endpoint("POST", "numbered-labels/stock-dong", WORK)
     def ep_numbered_label_stock_dong(self, qs):
         """기존 번호 구간의 재고 동·수령일 지정."""
@@ -1382,6 +1388,7 @@ class Handler(BaseHTTPRequestHandler):
     def with_collection_stock(self, detail, qs):
         if 'collection_stock' in qs and self.user['role'] in DW.WRITE_ROLES:
             detail['collection']['stock'] = LA.stock_for_collection(self.c, detail['dong'], qs['collection_stock'])
+            detail['collection']['closed_dates'] = PC.closed_dates(self.c, detail, qs['collection_stock'])
         return detail
 
     @endpoint("GET", "duplicates", VIEW, access=("SEARCH", lambda h, out, qs: ("", len(out), "중복 후보 조회") if out else None))

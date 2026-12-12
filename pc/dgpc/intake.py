@@ -9,13 +9,13 @@ import json
 import re
 import uuid
 
-from dgpc import store as _store, area, finance, geo, peer_numbers
+from dgpc import store as _store, area, dispatch_review, finance, geo, label_auto, peer_numbers
 from dgpc.addresses import address_warnings
 from dgpc.core import (
     ACTOR, KST, StaleError, UserError, _after_close, _date_ok, _secs, audit, check_req_ver, close_info, get_setting, is_chosung, norm_addr, norm_phone, now, one,
     require_request_pii_writable, rows, safe_csv_writer, today_kst, tx,
 )
-from dgpc.derive import FINAL, derive, payment_status, prefetch
+from dgpc.derive import FINAL, REFUND_LEDGER, derive, payment_status, prefetch
 from dgpc.fees import FEE_ROWS, FEE_TABLE, fee_rows, fee_state
 from dgpc.routing import haversine_km
 
@@ -236,16 +236,25 @@ def update_request(con, rid: str, data: dict, reason: str) -> dict:
                                  it["spec"], it["unit"], it["unit_label"], it["line_id"]))
             else:
                 _insert_item(con, rid, it)
-        released = False
+        act = one(con, "SELECT batch_id FROM active_assignment WHERE request_id=?", (rid,))
+        released = review = False
         if (d["planned_date"] or None) != cur["planned_date"]:  # 예정일을 바꾸면 옛 날짜 배정을 푼다(일괄 예정일 변경과 같게)
             released = bool(con.execute("DELETE FROM active_assignment WHERE request_id=?", (rid,)).rowcount)
+            if released:
+                dispatch_review.flag(con, act['batch_id'], rid, 'VISIT_REMOVED')
             if released and cur["status"] == "ASSIGNED":
                 con.execute("UPDATE request SET status='RECEIVED' WHERE id=?", (rid,))
+        elif act:
+            updated = one(con, "SELECT * FROM request WHERE id=?", (rid,))
+            current_items = rows(con, "SELECT * FROM request_item WHERE request_id=? AND removed=0", (rid,))
+            changed = dispatch_review.affects_route(cur, updated, old_items.values(), current_items)
+            dispatch_review.flag(con, act['batch_id'], rid, 'ROUTE_REVIEW' if changed else 'LIST_CHANGED')
+            review = dispatch_review.pending(con, act['batch_id'])
         audit(con, "request", rid, "UPDATE", {"reason": reason.strip(), "from_ver": cur["req_ver"], **({"released": True} if released else {}), **flag})
     warn = address_warnings(con, d["address"]) + dwarn
     if (d["planned_date"] or None) != cur["planned_date"] or dong != cur["dong"]:
         warn += area.capacity_warnings(con, d["planned_date"] or None, dong, rid, area.request_volume(con, rid))
-    return {"id": rid, "resend_needed": released or bool(one(con, "SELECT 1 AS x FROM active_assignment WHERE request_id=?", (rid,))),
+    return {"id": rid, "resend_needed": bool(act), "route_review_needed": review,
             "warnings": warn, "after_close": bool(flag), "req_ver": cur["req_ver"] + 1}
 
 
@@ -271,8 +280,10 @@ def _cancel(con, rid: str, code: str, text: str, full: str) -> dict:
         raise UserError("접수를 찾을 수 없습니다.")
     if cur["status"] == "CANCELLED":
         raise UserError("이미 취소된 접수입니다.")
-    act = one(con, "SELECT a.batch_id, b.crew_id FROM active_assignment a JOIN assignment_batch b ON b.id=a.batch_id WHERE a.request_id=?", (rid,))
-    sent = act and one(con, "SELECT 1 AS x FROM transfer_bundle WHERE batch_id=?", (act["batch_id"],))
+    act = one(con, "SELECT a.batch_id, b.crew_id, b.work_date FROM active_assignment a JOIN assignment_batch b ON b.id=a.batch_id WHERE a.request_id=?", (rid,))
+    sent = dispatch_review.notice_needed(con, act)
+    if act:
+        dispatch_review.flag(con, act['batch_id'], rid, 'VISIT_REMOVED')
     flag = _after_close(con, rid)
     paid = payment_status(con, rid)["paid"]
     con.execute("UPDATE request SET status='CANCELLED', cancel_code=?, cancel_reason=?, cancelled_at=?, updated_at=? WHERE id=?",
@@ -397,6 +408,8 @@ def _enrich(con, requests, *, list_view=False):
         return
     pre = prefetch(con, [r["id"] for r in requests], ("items", "events", "links", "assigned_to"))
     appointments = revisit_appointments(con, requests)
+    pending = label_auto.pending_by_request(con, [r["id"] for r in requests if any(
+        ev["kind"] == "ATTEMPT" for ev in pre["events"][r["id"]])])
     jurisdiction = (get_setting(con, "jurisdiction") or "") if list_view else None
     for r in requests:
         rid = r["id"]
@@ -404,6 +417,8 @@ def _enrich(con, requests, *, list_view=False):
         r["state"] = derive(con, r, pre)
         assignment = pre["assigned_to"].get(rid)
         r["progress"] = _request_progress(r, assignment, appointments[rid]["confirmed"])
+        if pending.get(rid):
+            r["progress"]["labels_pending"] = pending[rid]
         if list_view:
             r["assigned_to"] = assignment
             r["warnings"] = address_warnings(con, r["address"], jurisdiction=jurisdiction)
@@ -544,7 +559,7 @@ def get_request(con, rid: str) -> dict:
     r["events"] = rows(con, """SELECT event_id, kind, body_json, apply_status, conflict_reason, device_ts FROM result_event
         WHERE request_id=? ORDER BY device_ts""", (rid,))
     r["photos"] = rows(con, "SELECT photo_id, phase, recovery_status, purged_at, line_id, taken_at, acc, (lat IS NOT NULL) AS has_gps FROM photo WHERE request_id=?", (rid,))
-    r["refunds"] = rows(con, "SELECT * FROM refund_case WHERE request_id=? ORDER BY created_at DESC", (rid,))
+    r["refunds"] = rows(con, f"SELECT * FROM {REFUND_LEDGER} WHERE request_id=? ORDER BY created_at DESC", (rid,))
     r["payment"] = payment_status(con, rid)
     r["contacts"] = list_contacts(con, rid)
     r["cancel_label"] = (CANCEL_CODES.get(r["cancel_code"] or "", "") + (": " if r["cancel_code"] and r["cancel_reason"] else "") + (r["cancel_reason"] or "")) if r["status"] == "CANCELLED" else None
@@ -600,9 +615,10 @@ def _reschedule(con, rid: str, to: str, full: str, code: str):
     flag = _after_close(con, rid)
     con.execute("INSERT INTO request_version VALUES (?,?,?,?,?)",
                 (rid, r["req_ver"], json.dumps(_snapshot(con, rid), ensure_ascii=False), f"예정일 변경 · {full}", now()))
-    act = one(con, "SELECT b.work_date FROM active_assignment a JOIN assignment_batch b ON b.id=a.batch_id WHERE a.request_id=?", (rid,))
+    act = one(con, "SELECT a.batch_id,b.work_date FROM active_assignment a JOIN assignment_batch b ON b.id=a.batch_id WHERE a.request_id=?", (rid,))
     released = False
     if act and act["work_date"] != to:  # 다른 날 배정에 들어 있으면 풀어서 새 날짜에 다시 배정하게
+        dispatch_review.flag(con, act['batch_id'], rid, 'VISIT_REMOVED')
         con.execute("DELETE FROM active_assignment WHERE request_id=?", (rid,))
         released = True
     con.execute("UPDATE request SET req_ver=req_ver+1, planned_date=?, status=CASE WHEN status='ASSIGNED' AND ? THEN 'RECEIVED' ELSE status END, updated_at=? WHERE id=?",
@@ -654,7 +670,7 @@ def set_requests_dong(con, ids, dong: str, reason: str = "") -> dict:
     ids = _ids(con, ids)
     if any(_after_close(con, i) for i in ids) and not (reason or "").strip():
         raise UserError("마감한 날의 접수가 섞여 있습니다. 동 지정 사유를 적어 주세요.")
-    n = 0
+    n, review = 0, False
     with tx(con):
         for rid in ids:
             r = one(con, "SELECT * FROM request WHERE id=?", (rid,))
@@ -663,9 +679,13 @@ def set_requests_dong(con, ids, dong: str, reason: str = "") -> dict:
             why = "동 지정" + (f" · {reason.strip()[:200]}" if (reason or "").strip() else "")
             con.execute("INSERT INTO request_version VALUES (?,?,?,?,?)", (rid, r["req_ver"], json.dumps(_snapshot(con, rid), ensure_ascii=False), why, now()))
             con.execute("UPDATE request SET req_ver=req_ver+1, dong=?, updated_at=? WHERE id=?", (dong, now(), rid))
+            act = one(con, "SELECT batch_id FROM active_assignment WHERE request_id=?", (rid,))
+            if act:
+                dispatch_review.flag(con, act['batch_id'], rid, 'ROUTE_REVIEW')
+                review = True
             audit(con, "request", rid, "SET_DONG", {"from": r["dong"], "to": dong, **({"reason": reason.strip()[:200]} if (reason or "").strip() else {}), **_after_close(con, rid)})
             n += 1
-    return {"changed": n}
+    return {"changed": n, "route_review_needed": review}
 
 
 # ------------------------------------------------------------------ 접수 일괄 등록 (CSV·엑셀에서 저장한 CSV)

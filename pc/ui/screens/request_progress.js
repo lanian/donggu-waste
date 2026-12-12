@@ -1,4 +1,4 @@
-import { PAY, STATUS, boot, h, statusChip } from '../core.js';
+import { PAY, STATUS, boot, canOpen, chip, h, statusChip } from '../core.js';
 
 const paymentTasks = {
   AMOUNT_PENDING: '품목 단가 확인', PAID_AMOUNT_PENDING: '품목 단가와 납부액 대조',
@@ -9,6 +9,7 @@ const paymentTasks = {
 
 function nextStep(request) {
   const p = request.progress;
+  if (p.labels_pending) return `배출표 ${p.labels_pending}장 · 실물 및 수거일 재고 확인`;
   if (p.revisit_confirmed && ['RECEIVED', 'PARTIAL', 'NOT_COLLECTED', 'ON_HOLD'].includes(p.status)) {
     if (boot?.today && p.planned_date < boot.today) return '지난 재방문 결과와 일정 확인';
     if (p.last_outcome && p.planned_date === recordedDay(request.state?.outcome_ts)) return '재방문 결과와 다음 일정 확인';
@@ -39,7 +40,8 @@ export function progressCell(request) {
   const p = request.progress;
   const prior = p && previousResult(p);
   return h('div', { class: 'request-progress-cell' },
-    statusChip(request.status), p ? h('span', { class: 'progress-next' }, nextStep(request)) : null,
+    p?.labels_pending ? chip('수거 기록 · 마감 보류', 'warn') : statusChip(request.status),
+    p ? h('span', { class: 'progress-next' }, nextStep(request)) : null,
     prior ? h('small', {}, '직전 수거 결과 · ' + prior) : null);
 }
 
@@ -57,7 +59,7 @@ function recordedDay(timestamp) {
 
 export function progressPanel(request, action = null) {
   const p = request.progress;
-  const header = h('h2', {}, '접수 진행 상황', statusChip(request.status));
+  const header = h('h2', {}, '접수 진행 상황', p?.labels_pending ? chip('수거 기록 · 마감 보류', 'warn') : statusChip(request.status));
   const card = h('section', { class: 'card request-progress', 'aria-label': '접수 진행 상황' }, header);
   if (!p) {
     card.append(h('p', { class: 'muted' }, '진행 세부정보를 확인할 수 없습니다.'));
@@ -78,7 +80,8 @@ export function progressPanel(request, action = null) {
     : `누적 ${quantities(p.collected)} / 남음 ${quantities(p.remaining)}`;
   const scheduledRevisit = p.revisit_confirmed && !['CANCELLED', 'DONE'].includes(p.status);
   card.append(
-    h('p', { class: 'request-next-action' }, h('span', {}, '다음 할 일'), h('strong', {}, nextStep(request)), action),
+    h('p', { class: 'request-next-action' }, h('span', {}, '다음 할 일'), h('strong', {}, nextStep(request)),
+      p.labels_pending && canOpen('labels') ? h('a', { href: '#/labels' }, '배출표 관리') : null, action),
     h('dl', { class: 'request-progress-facts' },
       fact('수거 예정일', scheduledRevisit ? `${p.planned_date} · 재방문 약속 확정` : p.planned_date || '미정'),
       fact('배정 팀', p.assigned_to || '현재 배정 없음'),

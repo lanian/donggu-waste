@@ -49,6 +49,55 @@ class CloseReceiptFreshness(unittest.TestCase):
         self.hq_pulls()
         self.assertEqual((self.entry()["local_round"], self.entry()["state"]), (2, "CONFIRMED"))
 
+    def test_later_witness_blocks_old_figures_for_both_close_and_approval(self):
+        from dgpc import service
+        self.addCleanup(core.ACTOR.reset, core.ACTOR.set("접수 담당"))
+        self.start_day()
+        self.hq_pulls()
+        close.close_day(self.hq, DAY)
+        service.create_request(self.dong, {"name": "가상", "phone": "01000000000", "address": "가상로 1",
+                                           "dong": DONG, "planned_date": DAY, "items": [{"name": "시험", "qty": 1}]})
+        self.assertEqual(len(close.close_day(self.dong, DAY)["carried"]), 1)
+        self.dong_pulls()
+        core.ACTOR.set("팀장")
+        for fn in (close.close_day, close.approve_close):
+            with self.subTest(fn=fn.__name__), self.assertRaisesRegex(core.UserError, "집계 수신 중"):
+                fn(self.hq, DAY)
+        data = close.day_summary(self.hq, DAY)
+        self.assertEqual([(c["seq"], c["status"]) for c in data["closes"]], [(1, "RECORDED")])
+        self.assertEqual(self.entry()["state"], "AWAITING_FIGURES")
+        self.assertIn("2회차", data["peer"]["blockers"][0]["reason"])
+        self.hq_pulls()
+        peer = close.day_summary(self.hq, DAY)["peer"]
+        self.assertFalse(peer["blockers"])
+        self.assertEqual(peer["combined"]["carried"], 1)
+        with self.assertRaisesRegex(core.UserError, "다시 기록"):
+            close.approve_close(self.hq, DAY)
+        core.ACTOR.set("접수 담당")
+        self.assertEqual(close.close_day(self.hq, DAY)["seq"], 2)
+        core.ACTOR.set("팀장")
+        self.assertEqual(close.approve_close(self.hq, DAY)["status"], "APPROVED")
+
+    def test_empty_manifest_cannot_finalize_a_newly_signed_round_or_affect_other_days(self):
+        self.hq_pulls()
+        close.close_day(self.dong, DAY)
+        self.dong_pulls()
+        with self.assertRaisesRegex(core.UserError, "집계 수신 중"):
+            close.close_day(self.hq, DAY)
+        other = (dt.date.fromisoformat(DAY) - dt.timedelta(days=1)).isoformat()
+        self.assertFalse(close.day_summary(self.hq, other)["peer"]["blockers"])
+        self.hq_pulls()
+        self.assertEqual(close.close_day(self.hq, DAY)["seq"], 1)
+
+    def test_confirmed_latest_round_with_different_totals_requires_reconciliation(self):
+        self.start_day()
+        self.hq_pulls()
+        self.hq.execute("""UPDATE peer_close_day SET closed_at=? WHERE peer_id=? AND work_date=?""",
+                        (YESTERDAY, self.dong_node, DAY))
+        self.assertEqual(self.entry()["conflict_rounds"], [1])
+        with self.assertRaisesRegex(core.UserError, "불일치"):
+            close.close_day(self.hq, DAY)
+
     def test_first_receipt_after_an_empty_window_and_incomplete_or_duplicate_list(self):
         with patch.object(peer_close, "now", return_value=YESTERDAY):
             empty = peer_close.outbound(self.dong, DONG)

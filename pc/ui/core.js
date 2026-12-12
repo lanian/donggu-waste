@@ -60,16 +60,32 @@ function h(tag, attrs = {}, ...kids) {
   return el;
 }
 const btn = (label, onclick, cls = '', extra = {}) => h('button', { type: 'button', class: cls, onclick, ...extra }, label);
-// 알림: 오른쪽 위. 오류는 누를 때까지 남기고, 보통 알림은 3초 뒤·화면을 옮기면 사라진다.
-const toast = (m, bad) => {
+// 입력 오류는 해당 화면에서만 유지한다. 화면을 넘어가는 업무 알림은 접수번호와 열기 링크가 있어야 한다.
+const toast = (m, bad, request = null) => {
   let box = document.querySelector('.toasts');
   if (!box) { box = h('div', { class: 'toasts', 'aria-live': 'polite' }); document.body.append(box); }
-  const t = h('div', { class: 'toast' + (bad ? ' bad' : ''), role: bad ? 'alert' : 'status', onclick: () => t.remove(), title: bad ? '눌러서 닫기' : null }, m, bad ? h('span', { class: 'x', 'aria-hidden': 'true' }, ' ✕') : null);
+  const target = bad && request?.id && request.receipt_no ? '#/request/' + encodeURIComponent(request.id) : '';
+  const previous = document.activeElement;
+  const dismiss = () => {
+    const restore = t.contains(document.activeElement);
+    t.remove();
+    if (restore) (previous?.isConnected && previous !== document.body ? previous : document.querySelector('main h1'))?.focus({ preventScroll: true });
+  };
+  const t = h('div', { class: 'toast' + (bad ? ' bad' : ''), role: bad ? 'alert' : 'status',
+    onclick: (e) => { if (!e.target.closest('a,button')) dismiss(); } },
+    h('span', {}, target ? h('strong', {}, request.receipt_no + ' · ') : null, m,
+      target ? h('a', { href: target, onclick: () => t.remove() }, '해당 건 열기') : null),
+    bad ? btn('닫기', dismiss, 'x', { 'aria-label': '알림 닫기' }) : null);
+  t.dataset.route = location.hash;
+  if (target) t.dataset.target = target;
   t.dataset.at = Date.now();
   box.append(t); while (box.children.length > 2) box.firstChild.remove();
   if (!bad) setTimeout(() => t.remove(), 3000);
 };
-addEventListener('hashchange', () => document.querySelectorAll('.toasts .toast:not(.bad)').forEach((t) => { if (Date.now() - +t.dataset.at > 1500) t.remove(); }));
+addEventListener('hashchange', () => document.querySelectorAll('.toasts .toast').forEach((t) => {
+  if (t.dataset.target ? location.hash === t.dataset.target :
+    t.classList.contains('bad') ? t.dataset.route !== location.hash : Date.now() - +t.dataset.at > 1500) t.remove();
+}));
 const fmtPhone = (p) => (p && p.length === 11 ? `${p.slice(0, 3)}-${p.slice(3, 7)}-${p.slice(7)}` : p || '');
 const go = (hash) => { if (location.hash === hash) render(true); else location.hash = hash; };  // 같은 주소면 다시 그린다
 const chip = (text, cls = '') => h('span', { class: 'chip ' + cls }, text);
@@ -480,6 +496,8 @@ const wrap = (fn, msgEl) => async (...a) => {
 
 // ------------------------------------------------------------ 로그인
 const ACTION = { CREATE: '등록', UPDATE: '수정', REORDER: '순서 변경', CANCEL: '취소', LOCATION: '위치 지정', ASSIGN: '배정', LOGIN: '로그인', LOGIN_FAIL: '로그인 실패', PASSWORD: '비밀번호 변경',
+  PC_COLLECTION: '수거 결과 저장', COLLECTION_DATE: '수거로 예정일 실적 변경',
+  CHECK_LABELS: '실물 배출표 확인',
   ACTIVE: '사용', DEACTIVATE: '중지', IMPORT: '가져오기', RESOLVE: '충돌 처리', VOID: '정정', CLOSE: '마감', RECEIPT: '수신 확인', BACKUP: '백업', RESTORE: '복원', PURGE: '사진 정리',
   CONFIRM: '배정 확정', PRINT: '배차표 인쇄', DISPLAY: 'QR 표시', SAVE: '저장', REGISTER: '휴대폰 등록', STATUS: '상태 변경', RESOLVE_APPLY: '충돌 반영', RESOLVE_REJECT: '충돌 거부',
   APPROVE: '승인', REJECT: '반려', DRAFT: '개정안 작성', RESULT: '결과 반영', SOLO: '단독 자료 옮김', EXPORT: '내보내기', LINK_SIMILAR: '유사 품목 적용', UNLINK_SIMILAR: '유사 품목 해제',
@@ -584,6 +602,7 @@ const render = (...a) => renderFn(...a);
 let authReset = false;
 const takeAuthReset = () => { const v = authReset; authReset = false; return v; };
 const setBoot = (b, { sessionChanged = false } = {}) => {
+  if (sessionChanged || (b?.me && boot?.me && b.me.username !== boot.me.username)) document.querySelector('.toasts')?.replaceChildren();
   if (!b && sessionChanged) authReset = true;
   else if (b) authReset = false;
   const identity = b?.me ? `${b.me.username}|${b.me.role}` : '';

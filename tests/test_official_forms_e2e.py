@@ -87,6 +87,20 @@ def main(exe=None):
             dialog.get_by_label('수령일', exact=True).fill('2026-11-01')
             dialog.get_by_role('button', name='입고 기록', exact=True).click()
             expect(dialog).to_have_count(0)
+            # 구버전 단독 백업은 실물 확인을 담지 않았다. 재고가 있어도 해당 수거분을 대조하기 전에는 출고하지 않는다.
+            expect(stock.get_by_label('미배정 장수', exact=True)).to_have_text('4장')
+            assert get('close?date=2026-11-12')['labels_pending'] == 4
+            assert get('label-auto?dong_id=' + dong['id'])['assigned'] == 0
+            for qty, remaining in ((3, 1), (1, 0)):
+                issues.get_by_role('button', name=f'실물 {qty}장 확인', exact=True).click()
+                dialog = page.get_by_role('dialog', name='실물 배출표 대조', exact=True)
+                expect(dialog).to_contain_text('2026-11-12')
+                dialog.get_by_role('button', name='확인하고 배정', exact=True).click()
+                expect(stock.get_by_label('미배정 장수', exact=True)).to_have_text(f'{remaining}장')
+                assert get('close?date=2026-11-12')['labels_pending'] == remaining
+            repeated = context.request.post(url + 'api/import/solo', headers={'X-DG-CSRF': '1', 'X-DG-Pass': password,
+                'Content-Type': 'application/octet-stream'}, data=backup)
+            assert repeated.ok and repeated.json()['duplicate_file']
             expect(stock.get_by_label('미배정 장수', exact=True)).to_have_text('0장')
             expect(issues).to_contain_text('미배정 수거분이 없습니다.')
             assert get('numbered-labels?destination=' + other['name'])['counts']['USED'] == 4  # counts are whole-ledger totals
@@ -121,7 +135,7 @@ def main(exe=None):
             expect(forms.get_by_label('월보 수거 수량', exact=True)).to_have_text('4개')
             page.screenshot(path=str(shots / 'official-forms.png'), full_page=True)
             assert not errors, errors
-            print('실제 서버: 암호화 백업 4개 수거 → 다른 동 재고 제외 → 해당 동 입고 즉시 4장 배정 → XLSX/ODT/ZIP → 재다운로드 재고 불변 → 실제 일/월 구분 통과')
+            print('실제 서버: 암호화 백업 4개 수거 → 다른 동 재고 제외 → 해당 동 입고 후 실물 확인 4장 배정 → XLSX/ODT/ZIP → 재다운로드 재고 불변 → 실제 일/월 구분 통과')
             print('검증 파일: ' + str(output))
         except Exception:
             page.screenshot(path=str(shots / 'failure.png'), full_page=True)

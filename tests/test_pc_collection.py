@@ -57,6 +57,47 @@ class PCCollectionTests(unittest.TestCase):
         self.assertEqual(self.con.execute('SELECT COUNT(*) FROM result_event').fetchone()[0], count)
         self.assertEqual(len(self.active(r)), 1)
 
+    def closed_carry(self):
+        from dgpc import area
+        self.dongs['가상이월동'] = area.save_dong(self.con, {'name': '가상이월동'})
+        self.stock(day='2026-05-01', dong='가상이월동')
+        day = '2026-05-29'  # 금요일 → 다음 근무일, 월 경계
+        r = S.create_request(self.con, {'name': '가상', 'phone': '01000000000', 'address': '가상로 2',
+            'planned_date': day, 'dong': '가상이월동', 'items': [{'fee_rate_id': self.fee, 'qty': 1}]})
+        carried, = S.close_day(self.con, day)['carried']
+        self.assertGreater(carried['to'], day)
+        return r, day, carried['to']
+
+    def test_closed_collection_date_requires_reason_even_after_carry(self):
+        r, day, later = self.closed_carry()
+        data = self.body(r, 1, day, reason='  ')
+        with self.assertRaisesRegex(C.UserError, '마감 후 수정 사유'):
+            self.P.save(self.con, r['id'], data)
+        self.assertFalse(self.active(r))
+        self.assertFalse(S.day_summary(self.con, day)['post_close_edits'])
+        data['reason'] = '금요일 수거 내역을 월요일에 대조'
+        result = self.P.save(self.con, r['id'], data)
+        self.assertEqual(self.P.save(self.con, r['id'], data), result)
+        self.assertEqual(result['closed_dates'], [day])
+        edit, = S.day_summary(self.con, day)['post_close_edits']
+        self.assertEqual((edit['reason'], edit['request_id'], edit['action']), (data['reason'], r['id'], 'PC_COLLECTION'))
+        self.assertFalse(S.day_summary(self.con, later)['post_close_edits'])
+        self.assertEqual(len(self.active(r)), 1)
+
+    def test_both_closed_dates_link_to_one_collection_and_a_single_usage(self):
+        r, day, later = self.closed_carry()
+        # 사후 입력은 수거일과 예정일 각각에 한 번씩 보인다.
+        other = '2026-05-28'
+        S.close_day(self.con, other)
+        self.con.execute("UPDATE request SET planned_date=? WHERE id=?", (day, r['id']))
+        result = self.P.save(self.con, r['id'], self.body(r, 1, other))
+        self.assertEqual(result['closed_dates'], [other, day])
+        for d in (day, other):
+            row, = S.day_summary(self.con, d)['post_close_edits']
+            self.assertEqual((row['request_id'], row['reason']), (r['id'], '가상 현장 확인'))
+        self.assertEqual(len(self.active(r)), 1)
+        self.assertEqual(self.con.execute("SELECT count(*) FROM result_event WHERE kind='ATTEMPT'").fetchone()[0], 1)
+
     def test_replace_uncollected_item_preserves_original_fee_and_uses_official_new_price(self):
         self.stock()
         r, line = self.request()
