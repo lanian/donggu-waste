@@ -52,6 +52,8 @@ export function fieldIntakeFileCard(active, afterApply) {
       const result = await send(raw, pass);
       if (!current(version)) return;
       status.textContent = `${result.work_date} · 새 접수 ${result.new}건 · 이미 반영 ${result.already}건`;
+      const checkDong = result.rows.filter(row => row.check_dong).length;
+      if (checkDong) status.textContent += ` · 행정동 확인 ${checkDong}건. 반영 후 ‘현장 접수 확인’에서 담당 동을 확인하세요.`;
       const apply = btn('확인한 접수 반영', async () => {
         if (!current(version)) return;
         apply.disabled = picker.disabled = password.disabled = preview.disabled = true;
@@ -70,8 +72,8 @@ export function fieldIntakeFileCard(active, afterApply) {
           picker.disabled = password.disabled = preview.disabled = false;
         }
       }, 'primary');
-      details.replaceChildren(grid(['접수 시각', '처리', '접수 내용'], result.rows.map(row =>
-        [kst(row.received_at), row.duplicate ? '이미 반영' : '미배정으로 접수', row.detail])),
+      details.replaceChildren(grid(['순번', '접수 시각', '처리', '접수 내용'], result.rows.map((row, i) =>
+        [i + 1, kst(row.received_at), row.duplicate ? '이미 반영' : row.check_dong ? '행정동 확인 필요' : '미배정으로 접수', row.detail])),
       result.new ? apply : h('p', {}, '파일의 모든 접수가 이미 PC에 있습니다.'));
     } catch (err) {
       if (current(version)) { status.textContent = ''; error.textContent = err.message; }

@@ -32,6 +32,8 @@ from dgpc import (
 
 TICKET_TYPE = b"dg.guest-work-ticket/1"
 ACK_MAGIC = b"DGACKKEY"
+VISIT_MAGIC = b"DGVISIT1"
+VISIT_BYTES = 4 + 16  # 방문 순번과 해당 접수 버전의 128비트 대조값
 ACK_DOMAIN = b"dg.guest-work-applied/1\0"
 RETURN_SCHEMA = "dg.guest-return/1"
 MAX_WIRE = 2 * 1024 * 1024
@@ -65,7 +67,19 @@ def _ticket_header(con):
     return ACK_MAGIC + devices.P.pub_raw(devices.pc_key(con, "sign"))
 
 
-def _work_fields(con, daylist, batch, issue_no, *, entry_until=None):
+def _visit_header(con, ticket, visits):
+    """같은 배차·방문·잔여 수량일 때만 같은 값이다. QR에 접수 ID나 개인정보를 추가하지 않는다."""
+    key = _pc_secret(con, b"dg.guest-visit/1")
+    parts = [VISIT_MAGIC, len(visits).to_bytes(4, "big")]
+    for visit in visits:
+        seq = visit["seq"]
+        ref = ticket["stops"][str(seq)]
+        binding = _json([ticket["batch"], ticket["crew"], ticket["date"], ref, visit])
+        parts.extend((seq.to_bytes(4, "big"), hmac.digest(key, binding, "sha256")[:16]))
+    return b"".join(parts)
+
+
+def _work_fields(con, daylist, batch, issue_no, *, visits, entry_until=None):
     if core.close_info(con, batch["work_date"]):
         raise core.UserError("이미 마감한 날짜의 현장 업무는 발급할 수 없습니다.")
     stops = {}
@@ -92,6 +106,10 @@ def _work_fields(con, daylist, batch, issue_no, *, entry_until=None):
         ticket["entry_until"] = entry_until
     iv = os.urandom(12)
     header = _ticket_header(con)
+    # 예전 수거폰도 발급표는 그대로 돌려주고 첫 공개키로 반영 확인을 검증한다.
+    # 대조값도 발급표의 AES-GCM 인증 범위에 넣는다. 회신 열쇠와 IV는 매번 새로 만든다.
+    if header:
+        header += _visit_header(con, ticket, visits)
     sealed = AESGCM(_pc_secret(con, TICKET_TYPE)).encrypt(iv, zlib.compress(_json(ticket)), TICKET_TYPE + header)
     return {"ticket": _encode(header + iv + sealed), "return_key": key}
 
@@ -114,6 +132,12 @@ def _open_file(con, file):
             raise ValueError("schema")
         sealed = _decode(file["ticket"])
         header = sealed[:len(ACK_MAGIC) + 65] if sealed.startswith(ACK_MAGIC) else b""
+        if header and sealed.startswith(VISIT_MAGIC, len(header)):
+            offset = len(header) + len(VISIT_MAGIC)
+            end = offset + 4 + int.from_bytes(sealed[offset:offset + 4], "big") * VISIT_BYTES
+            if end + 12 + 16 > len(sealed):
+                raise ValueError("visit header")
+            header = sealed[:end]
         sealed = sealed[len(header):]
         data = AESGCM(_pc_secret(con, TICKET_TYPE)).decrypt(sealed[:12], sealed[12:], TICKET_TYPE + header)
         ticket = json.loads(zlib.decompress(data))
@@ -310,7 +334,8 @@ def _prepare(con, ticket, entry, pc_checked=False):
             raise core.UserError("하차 중량은 0보다 크고 1,000,000kg 이하로 입력해 주세요.")
         data = {"crew_id": ticket["crew"], "work_date": ticket["date"], "place": site, "weight_kg": kg}
         return "하차", f"{site} · {kg:g} kg", lambda: assign.add_unload(con, data)
-    return prepare_intake(con, entry, ticket["date"], "GUEST-WORK:" + ticket["crew"])
+    check_dong, detail, save = prepare_intake(con, entry, ticket["date"], "GUEST-WORK:" + ticket["crew"])
+    return ("현장 접수 · 행정동 확인" if check_dong else "현장 접수"), detail, save
 
 
 def prepare_intake(con, entry, work_date, origin, *, request_id=None, received_at=None):
@@ -320,10 +345,11 @@ def prepare_intake(con, entry, work_date, origin, *, request_id=None, received_a
     if not re.fullmatch(r"0[0-9]{8,10}", phone):
         raise core.UserError("현장 접수 연락처를 확인해 주세요.")
     address = _text(entry["address"], "배출 주소", 300)
-    dong = _text(entry["dong"], "행정동", 20, optional=True)
-    if dong and not area.get_dong(con, dong):
-        raise core.UserError("현장 접수의 행정동을 확인해 주세요.")
-    dong = results.field_intake_dong(con, address, dong)
+    entered = _text(entry["dong"], "행정동", 20, optional=True)
+    # 종전 휴대폰의 법정동·오타는 담당 동으로 확정하지 않는다. 주소 판정과 실제 반영은 같은 규칙을 쓴다.
+    chosen = entered if entered and area.get_dong(con, entered) else ""
+    dong = results.field_intake_dong(con, address, chosen)
+    check_dong = not dong or bool(entered and not chosen)
     items, descriptions = _items(con, entry["items"])
     data = {
         "name": name,
@@ -340,7 +366,10 @@ def prepare_intake(con, entry, work_date, origin, *, request_id=None, received_a
         results._field_request(con, rid, data, origin, device_ts=received_at)
         return rid
 
-    return "현장 접수", f"{name} · {phone} · {address} {dong} · {description}", save
+    detail = f"{name} · {phone} · {address} {dong} · {description}"
+    if check_dong:
+        detail += f" · 행정동 확인 필요 (휴대폰 입력 {entered or '없음'} · PC 판정 {dong or '미지정'})"
+    return check_dong, detail, save
 
 
 _FIELDS = {

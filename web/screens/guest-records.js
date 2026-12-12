@@ -1,6 +1,6 @@
 import { btn, go, h } from '../core.js';
 import { unb64 } from '../backup.js';
-import { workDrafts } from '../guest-work.js';
+import { draftForKind, workDrafts } from '../guest-work.js';
 import { viewPhoto } from '../widgets.js';
 
 export const recordsRoute = '#/guest-list/records';
@@ -22,8 +22,8 @@ export function frozenDraft(group, draft) {
 }
 
 const canResumeDraft = (group, draft) => !group.closed && !group.delivery && !frozenDraft(group, draft);
-const draftName = draft => draft.kind === 'collection' ? draft.seq + '번 수거 결과' :
-  draft.kind === 'intake' ? '현장 접수' : '하차 기록';
+export const draftName = (group, draft) => draft.kind === 'collection' ? draft.seq + '번 수거 결과' :
+  draft.kind !== 'intake' ? '하차 기록' : draftForKind(group,'intakeEdit') === draft ? '현장 접수 수정' : '현장 접수';
 
 export function recordSummary(groups, today) {
   const kept = retainedRecords(groups, today);
@@ -35,7 +35,7 @@ export function recordSummary(groups, today) {
     hasLocalIntakes:kept.some(g => g.local_intake),
     drafts:drafts.length,
     single:single && {ticket:single.group.ticket, id:single.draft.id,
-      label:[recordGroupName(single.group), recordGroupDate(single.group), draftName(single.draft)].join(' · ')},
+      label:[recordGroupName(single.group), recordGroupDate(single.group), draftName(single.group, single.draft)].join(' · ')},
   };
 }
 
@@ -102,7 +102,7 @@ export function showRecordDirectory(body, {groups, today, filters, openDraft, de
     if (!group.delivery) {
       for (const draft of workDrafts(group)) {
         const editable = canResumeDraft(group, draft);
-        panel.append(btn(draftName(draft) + (editable ? ' 이어쓰기' : ' 초안 확인'), () => openDraft(group, draft),
+        panel.append(btn(draftName(group, draft) + (editable ? ' 이어쓰기' : ' 초안 확인'), () => openDraft(group, draft),
           editable ? 'primary record-resume' : 'record-resume'));
       }
     }

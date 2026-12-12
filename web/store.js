@@ -221,6 +221,44 @@ export async function getSecure(k) {
   }
   return r ? JSON.parse(dec.decode(await decryptBytes(r, k))) : null;
 }
+
+// 복원은 일반 상태·현장 일지·배차·사진을 모두 준비한 뒤 한 번만 쓴다.
+// 암호화 도중 잠금, 다른 탭의 변경, 할당량 초과가 있으면 어느 레코드도 바꾸지 않는다.
+export async function restoreSecure(values, photos, active) {
+  const epoch = storageEpoch, key = dataKey;
+  const records = Object.entries(values).map(([name, value]) => ({
+    name, value, expected:knownSecure.get(name), seq:secureWrites.get(name),
+  }));
+  const conflict = () => Object.assign(new Error('복원 중 기록이 바뀌었습니다. 다시 열어 확인하세요.'), {code:'STORE_CONFLICT'});
+  const check = () => {
+    if (!key || dataKey !== key || storageEpoch !== epoch || !active() ||
+      records.some(r => pendingSecure.has(r.name) || secureWrites.get(r.name) !== r.seq)) throw conflict();
+  };
+  check();
+  for (const record of records) record.cipher = await encryptBytes(enc.encode(JSON.stringify(record.value)), record.name);
+  const pictures = [];
+  for (const [name, bytes] of photos) pictures.push([name, await encryptBytes(bytes, name)]);
+  let failure;
+  try {
+    await tx('readwrite', store => {
+      let left = records.length;
+      for (const r of records) {
+        const read = store.get('s:' + r.name);
+        read.onsuccess = () => {
+          try {
+            if (!sameRecord(r.expected, read.result)) throw conflict();
+            if (--left) return;
+            check();
+            for (const item of records) store.put(item.cipher, 's:' + item.name);
+            for (const [name, cipher] of pictures) store.put(cipher, 'b:' + name);
+          } catch (e) { failure = e; store.transaction.abort(); }
+        };
+      }
+    }, epoch);
+  } catch (e) { throw failure || e; }
+  if (epoch === storageEpoch) for (const r of records) knownSecure.set(r.name, r.cipher);
+}
+
 export async function putSecureBytes(k, bytes) { await putRaw('b:' + k, await encryptBytes(bytes, k)); }
 export async function getSecureBytes(k) { const r = await getRaw('b:' + k); return r ? decryptBytes(r, k) : null; }
 export const delSecureBytes = (k) => delRaw('b:' + k);

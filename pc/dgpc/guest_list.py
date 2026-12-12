@@ -130,7 +130,8 @@ def issue(con, batch_id: str, *, work_fields=None, include_nearby=False, include
         ).fetchone()[0]
         projection = {"schema": "dg.guest-list/1", **info, "crew_id": batch["crew_id"], "issue_no": issue_no, "stops": visits}
         if work_fields:
-            projection.update(schema="dg.guest-work/1", **work_fields(con, daylist, batch, issue_no, entry_until=entry_until))
+            projection.update(schema="dg.guest-work/1",
+                              **work_fields(con, daylist, batch, issue_no, visits=visits, entry_until=entry_until))
         if include_nearby is True:
             nearby = _nearby(daylist, visits)
             if nearby:

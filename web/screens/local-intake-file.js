@@ -1,6 +1,6 @@
 import { makeBackup } from '../backup.js';
 import { btn, h, handoff, msgBox, say, toast } from '../core.js';
-import { intakeEntry, workDrafts, workFileRanges } from '../guest-work.js';
+import { editingInRange, intakeEntry, workDrafts, workFileRanges } from '../guest-work.js';
 
 // 지난 파일의 경계를 유지해야 나중에 접수를 추가해도 같은 건만 다시 보낼 수 있다.
 function fileRanges(group) {
@@ -60,6 +60,15 @@ export function localIntakeFileActions({group, update, active, finish, confirm})
   const again = h('input', {type:'password', autocomplete:'new-password', placeholder:'같은 비밀번호 다시 입력', class:'search'});
   const label = (title, input) => h('label', {class:'fld'}, h('span', {}, title), input);
   const save = btn('현장 접수 파일 저장', deliver, 'primary big');
+  const notice = h('p',{class:'small',role:'status'});
+  function refresh() {
+    const [from, end] = ranges[selection.selectedIndex];
+    save.disabled = editingInRange(group, from, end);
+    notice.hidden = !save.disabled;
+    notice.textContent = save.disabled ? '수정 중인 기록이 있습니다. 현장 기록에서 수정을 저장하거나 초안을 버린 뒤 파일을 만드세요.' : '';
+  }
+  selection.addEventListener('change', refresh);
+  refresh();
 
   async function deliver() {
     if (!visible() || save.disabled) return;
@@ -75,7 +84,7 @@ export function localIntakeFileActions({group, update, active, finish, confirm})
     const rows = group.entries.slice(from, end), snapshot = JSON.stringify(rows);
     const attempt = crypto.randomUUID();
     let reserved = false, downloaded = false, failed = '';
-    save.disabled = true;
+    save.disabled = selection.disabled = true;
     try {
       const payload = {format:'dg.field-intake/1', work_date:group.work_date, entries:rows.map(intakeForFile)};
       const encrypted = makeBackup(payload, password.value);
@@ -135,13 +144,13 @@ export function localIntakeFileActions({group, update, active, finish, confirm})
         }
       } catch (e) {
         if (visible()) say(msg, '파일 생성 상태를 저장하지 못했습니다. 같은 파일을 다시 저장하세요. ' + e.message, true);
-      } finally { save.disabled = false; }
+      } finally { selection.disabled = false; refresh(); }
     }
   }
 
   panel.append(h('p', {class:'small'}, '파일을 열 비밀번호를 따로 정하세요. 업무 PC에서 [결과 가져오기 → 배차 없는 현장 접수 가져오기]를 열어 반영합니다.'),
     ...(ranges.length > 1 ? [label('파일에 담을 접수', selection)] : []),
-    label('파일 비밀번호', password), label('파일 비밀번호 확인', again), save);
+    notice, label('파일 비밀번호', password), label('파일 비밀번호 확인', again), save);
   if (group.delivery) panel.append(h('p', {class:'small'}, '지난 파일의 저장이 끝나지 않았습니다. 같은 범위를 다시 저장하세요.'));
 
   const removableRanges = ranges.filter(([from, end]) => cleanableEntries(group, from, end).length);

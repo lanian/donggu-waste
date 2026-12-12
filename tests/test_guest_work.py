@@ -12,7 +12,7 @@ from unittest.mock import patch
 import test_guest_list as lists
 import test_label_usage_api as fixtures
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-from dgpc import area, close, core, ops, server, service
+from dgpc import area, close, core, guest_work, ops, server, service
 from PIL import Image
 
 
@@ -304,6 +304,47 @@ class GuestWorkTests(fixtures.UsageHTTPCase):
         for path in ("guest-work-lists", "guest-work-preview", "guest-work-apply"):
             for role in ("ADMIN", "INTAKE", "FIELD", "DONG", "LEAD"):
                 self.assertEqual(server.allowed(role, "POST", path), role in ("ADMIN", "INTAKE"))
+
+    def test_visit_markers_are_scoped_to_the_original_visit_and_old_tickets_still_open(self):
+        first, second = self.work_list(), self.work_list()
+
+        def decode(pack):
+            text = pack["ticket"]
+            return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+
+        old_header = guest_work._ticket_header(self.con)
+        start = len(old_header)
+        self.assertEqual(decode(first)[start:start + 8], b"DGVISIT1")
+        self.assertNotEqual(first["return_key"], second["return_key"])
+        self.assertNotEqual(first["ticket"], second["ticket"])
+        self.assertEqual(decode(first)[start:start+32], decode(second)[start:start+32])
+        self.assertNotIn(self.req["id"].encode(), decode(first))
+        with core.tx(self.con):
+            self.con.execute("UPDATE request SET address=? WHERE id=?", ("가상 변경주소", self.req["id"]))
+        moved = self.work_list()
+        self.assertNotEqual(first["stops"][0]["address"], moved["stops"][0]["address"])
+        self.assertNotEqual(decode(first)[start:start+32], decode(moved)[start:start+32])
+        with core.tx(self.con):
+            self.con.execute("UPDATE request SET req_ver=req_ver+1 WHERE id=?", (self.req["id"],))
+        new = self.work_list()
+        self.assertNotEqual(decode(moved)[start:start+32], decode(new)[start:start+32])
+        with patch.object(guest_work, "_visit_header", return_value=b""):
+            legacy = self.work_list()
+        entry = self.entry("unload", site="가상 반입지", weight_kg=15)
+        for pack in [first, new, legacy]:
+            rows = self.post_ok("guest-work-preview", self.file(pack, [entry]))["rows"]
+            self.assertEqual(len(rows), 1)
+
+    def test_legacy_intake_dong_never_blocks_the_rest_of_a_guest_work_file(self):
+        intake = self.entry("intake", name="가상 신청인", phone="01012345678", address="가상로 55",
+                            dong="가상법정동", items=[{"name": "가상 의자", "qty": 1}])
+        body = self.file(self.work_list(), [intake, self.entry("unload", site="가상 반입지", weight_kg=15)])
+        review = self.post_ok("guest-work-preview", body)
+        self.assertIn("행정동 확인", review["rows"][0]["detail"])
+        self.assertIn("가상법정동", review["rows"][0]["detail"])
+        saved = self.post_ok("guest-work-apply", {**body, "preview_token": review["preview_token"]})
+        self.assertEqual(saved["applied"], 2)
+        self.assertFalse(core.one(self.con, "SELECT dong FROM request WHERE address='가상로 55'")["dong"])
 
     def test_administrative_dong_review_matches_final_intake(self):
         pack = self.work_list()

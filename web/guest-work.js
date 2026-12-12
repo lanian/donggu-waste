@@ -1,23 +1,40 @@
 // 업무 QR을 받은 휴대폰이 담당 PC에 보낼 수거 기록.
 export function workDrafts(group) {
-  return [group?.draft, group?.intakeDraft].filter(Boolean);
+  return [group?.draft, group?.intakeDraft, group?.intakeEdit].filter(Boolean);
+}
+
+// 이전 버전에서는 신규 접수와 수정 초안이 같은 칸에 들어 있다. 원본 ID로 구분한다.
+function slot(group, draft) {
+  if (draft.kind !== 'intake') return 'visit';
+  return group.entries?.some(row => row.id === draft.id) ? 'intakeEdit' : 'intake';
 }
 
 export function draftForKind(group, kind) {
-  return workDrafts(group).find(draft => kind === 'intake' ? draft.kind === 'intake' : draft.kind !== 'intake');
+  const target = kind === 'intake' || kind === 'intakeEdit' ? kind : 'visit';
+  return workDrafts(group).find(draft => slot(group, draft) === target);
 }
 
-// 기존 단일 초안은 그대로 읽는다. 두 종류를 함께 작성할 때에만 현장 접수를 따로 보관한다.
+// 파일에 한 번도 담지 않은 원본에 한해 수정 초안이 있으면 전송 전에 저장을 요구한다.
+export function editingInRange(group, from, end) {
+  if (group.delivery) return false; // 중단된 파일은 처음 예약한 내용으로 전달을 마친다.
+  const ids = new Set(workDrafts(group).map(d => d.id));
+  return group.entries.slice(Math.max(from, group.exported || 0), end).some(row => ids.has(row.id));
+}
+
+// 단일 초안은 이전 형식을 유지하고 세 종류가 동시에 작성돼도 나머지 초안을 보존한다.
 export function updateWorkDraft(group, draft, {remove = false} = {}) {
-  const current = draftForKind(group, draft.kind);
+  const current = draftForKind(group, slot(group, draft));
   if (current && current.id !== draft.id) throw new Error('다른 기록을 입력 중입니다. 배차 화면을 다시 여세요.');
   const remaining = workDrafts(group).filter(item => item.id !== draft.id);
   if (!remove) remaining.push(draft);
-  const intake = remaining.find(item => item.kind === 'intake');
+  const intake = remaining.find(item => slot(group, item) === 'intake');
+  const edit = remaining.find(item => slot(group, item) === 'intakeEdit');
   const visit = remaining.find(item => item.kind !== 'intake');
-  group.draft = visit || intake || null;
+  group.draft = visit || intake || edit || null;
   if (visit && intake) group.intakeDraft = intake;
   else delete group.intakeDraft;
+  if (edit && group.draft !== edit) group.intakeEdit = edit;
+  else delete group.intakeEdit;
 }
 
 function number(value, label, max = 9999, min = 0) {

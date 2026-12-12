@@ -25,6 +25,21 @@ test('이전 접수 초안도 하차와 함께 보관하고 선택한 초안만 
   assert.deepEqual(workDrafts(group), [unload]);
 });
 
+test('수거 초안과 새 접수를 수정 초안과 별도로 이어간다', () => {
+  const changed = {kind:'intake', id:'saved', values:{address:'수정'}};
+  const fresh = {kind:'intake', id:'new', values:{address:'신규'}};
+  const stop = {kind:'collection', id:'pickup', seq:2};
+  const group = {draft:changed, entries:[{id:'saved',kind:'intake'}]};
+  assert.equal(draftForKind(group, 'intake'), undefined);
+  updateWorkDraft(group, stop);
+  updateWorkDraft(group, fresh);
+  assert.deepEqual(workDrafts(group), [stop, fresh, changed]);
+  updateWorkDraft(group, changed, {remove:true});
+  assert.deepEqual(workDrafts(group), [stop, fresh]);
+  updateWorkDraft(group, stop, {remove:true});
+  assert.deepEqual(group.draft, fresh);
+});
+
 test('업무 QR만 결과 열쇠와 발급표를 받는다', () => {
   assert.equal(validateGuestList(work), work);
   for (const bad of [{...work, return_key:'a'.repeat(43)}, {...work, return_key:[work.return_key]}, {...work, ticket:''}, {...work, schema:'dg.guest-list/1'}])

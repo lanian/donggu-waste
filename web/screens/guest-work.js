@@ -1,12 +1,13 @@
 import { TEXT_SIZES, btn, currentTextSize, h, handoff, msgBox, photoJpeg, say, setTextSize, startCamera, stepFlush, stopCamera, toast } from '../core.js';
 import { markAcknowledged, removableWorkIds, removeAcknowledged, verifyWorkAck } from '../guest-ack.js';
-import { collectEntry, collectionNeedsReason, createWorkFile, draftForKind, intakeEntry, outcome, unloadEntry, updateWorkDraft, workDrafts, workFileRanges } from '../guest-work.js';
-import { fieldIntakeRoute, frozenDraft, recordGroupDate, recordGroupName, recordStage, savedCollection } from './guest-records.js';
+import { collectEntry, collectionNeedsReason, createWorkFile, draftForKind, editingInRange, intakeEntry, outcome, unloadEntry, updateWorkDraft, workDrafts, workFileRanges } from '../guest-work.js';
+import { draftName, fieldIntakeRoute, frozenDraft, recordGroupDate, recordGroupName, recordStage, savedCollection } from './guest-records.js';
 import { localIntakeFileActions } from './local-intake-file.js';
 import { feeCatalogue, pickSeveralFees } from './guest-fee-picker.js';
 
-import { isGuestWork as workList } from '../guest-list.js';
+import { guestVisits, isGuestWork as workList } from '../guest-list.js';
 import { BUILTIN_FEES } from '../fees-data.js';
+import { DONGGU_DONGS, suggestDong } from '../juso.js';
 import { matchText, qtyText, quoteFees, won } from '../fees.js';
 const newItem = (addition) => addition ? {name:'', qty:'1', collected:'1'} : {name:'', qty:'1'};
 const pickupCount = (value, min = 0) => {
@@ -430,8 +431,28 @@ function editWork({body, group, draft, address, update, active, finish, confirm,
     }
     content.append(photos);
   } else if (kind === 'intake') {
+    const district = input('행정동',values,'dong',{maxlength:20,list:'guest-dongs',placeholder:'모르면 비워 두세요'});
+    const field = district.querySelector('input');
+    const choices = h('datalist',{id:'guest-dongs'}, DONGGU_DONGS.map(value => h('option',{value})));
+    const note = h('div',{role:'status',class:'small'});
+    const choose = value => {
+      field.value = value;
+      field.dispatchEvent(new Event('input'));
+      field.focus();
+    };
+    function checkDong() {
+      const name = field.value.trim();
+      note.replaceChildren();
+      if (!name || DONGGU_DONGS.includes(name)) return;
+      const {candidates} = suggestDong({emdNm:name});
+      note.append(h('p',{class:'warnp'},'행정동 확인 필요 · 담당 동을 고르거나 PC에서 확인하세요.'),
+        ...candidates.map(value => btn(value, () => choose(value), 'ghost')),
+        btn('PC에서 확인', () => choose(''), 'ghost'));
+    }
+    field.addEventListener('input',checkDong);
+    checkDong();
     content.append(input('신청인',values,'name',{maxlength:60}), input('연락처',values,'phone',{type:'tel',maxlength:20}),
-      input('배출 주소',values,'address',{maxlength:300}), input('행정동',values,'dong',{maxlength:20}), itemList(values.items,false).element);
+      input('배출 주소',values,'address',{maxlength:300}), district, choices, note, itemList(values.items,false).element);
   } else {
     content.append(input('하차지',values,'site',{maxlength:120}),input('하차 중량(kg)',values,'weight_kg',{inputmode:'decimal'}));
   }
@@ -474,12 +495,13 @@ function editWork({body, group, draft, address, update, active, finish, confirm,
       await update(group.ticket, current => {
         checkVisit(current);
         const index = current.entries.findIndex(e => e.id === entry.id || (kind==='collection' && e.kind===kind && e.seq===entry.seq));
+        // 신규 초안을 먼저 비운다. 원본을 넣은 뒤에는 같은 ID가 수정 초안으로 판정된다.
+        updateWorkDraft(current, draft, {remove:true});
         if (index < 0) current.entries.push(entry);
         else {
           if (index < current.exported || current.entries[index].id !== entry.id) throw new Error('이 방문의 결과가 이미 저장되었습니다. 목록을 다시 여세요.');
           current.entries[index] = entry;
         }
-        updateWorkDraft(current, draft, {remove:true});
       }, kind === 'collection' ? 'save-visit' : '');
       if (connected()) { toast(group.local_intake ? '현장 접수를 휴대폰에 저장했습니다.' : title+' 저장 완료'); finish(); }
     } catch (e) {
@@ -527,7 +549,7 @@ export function guestWorkControls({list, groups, update, body, active, finish, c
     entries:[], exported:0, draft:null, revision:0, entry_until:list.entry_until,
   }) : null;
   const start = (kind, stop, previous, group = current) => {
-    const existing = draftForKind(group, kind);
+    const existing = draftForKind(group, kind === 'intake' && previous ? 'intakeEdit' : kind);
     if (existing) { resume(group, existing); return; }
     const draft = {id:previous?.id ?? crypto.randomUUID(),kind};
     if (group.local_intake) draft.received_at = previous?.received_at || new Date().toISOString();
@@ -544,37 +566,38 @@ export function guestWorkControls({list, groups, update, body, active, finish, c
     else draft.values = {site:previous?.site || '',weight_kg:previous?.weight_kg ?? ''};
     openDraft(group,draft,stop?.address);
   };
+  const visits = guestVisits(list, groups);
+  const sameVisit = (group,seq) => group.ticket === list?.ticket || visits.get(seq)?.group.ticket === group.ticket;
   function openDraft(group,draft,address) {
     const backLabel = records || (group.local_intake && location.hash === fieldIntakeRoute) ? '현장 기록으로 돌아가기' :
       sending ? '보내기로 돌아가기' : '배차로 돌아가기';
     editWork({body,group,draft,address,update,active,confirm,onRecordBack,backLabel,readOnly:frozenDraft(group, draft),
-      finish:() => finish(draft.kind === 'collection' && group.ticket === list?.ticket ? draft.seq : undefined)});
+      finish:() => finish(draft.kind === 'collection' && sameVisit(group,draft.seq) ? draft.seq : undefined)});
   }
   function resume(group, draft) {
-    const address = group.ticket === list?.ticket && list.stops.find(stop => stop.seq === draft.seq)?.address;
+    const address = sameVisit(group,draft.seq) && list.stops.find(stop => stop.seq === draft.seq)?.address;
     openDraft(group,draft,address);
   }
-  const visits = new Map(), archived = new Set(current?.archivedStops), acknowledged = new Set(current?.acknowledged);
-  current?.entries.forEach((entry,index) => { if (entry.kind === 'collection') visits.set(entry.seq,{entry,index}); });
   function stopControls(stop) {
     if (!current) return null;
-    if (archived.has(stop.seq)) return {status:'PC 반영 확인 · 방문 기록 정리 완료',tone:'done'};
-    if (current.closed) return null;
     const visit = visits.get(stop.seq), previous = visit?.entry;
-    const ack = previous && acknowledged.has(previous.id);
+    const source = visit?.group || current;
+    if (visit?.archived) return {status:'PC 반영 확인 · 방문 기록 정리 완료',tone:'done'};
+    if (source.closed) return null;
+    const ack = previous && source.acknowledged?.includes(previous.id);
     const status = previous ? recordedOutcome(previous,ack) : '미기록';
     const complete = previous && (previous.labels_checked || ack) && outcome(previous) === '수거 완료';
     const tone = previous ? (complete ? 'done' : 'attention') : 'pending';
-    if (previous && visit.index < current.exported)
+    if (previous && visit.index < source.exported)
       return {status,tone,transfer:ack ? 'PC 반영 확인' : '결과 파일에 담았습니다.'};
-    const visitDraft = draftForKind(current, 'collection');
+    const visitDraft = draftForKind(source, 'collection');
     const editing = visitDraft?.kind === 'collection' && visitDraft.seq === stop.seq;
     const label = editing ? '이어쓰기' : previous ? '수정' : '기록';
     const draftStatus = previous ? status+' · 수정 중' : '작성 중';
     return {status:editing ? draftStatus : status,tone:editing ? 'editing' : tone,
-      action:btn(records ? '수거 결과 '+label : label, () => editing ? resume(current, visitDraft) : start('collection',stop,previous),
+      action:btn(records ? '수거 결과 '+label : label, () => editing ? resume(source, visitDraft) : start('collection',stop,previous,source),
         records ? 'primary big' : 'dispatch-record',
-        {'aria-label':stop.seq+'번 수거 결과 '+label,disabled:!!(current.delivery || (visitDraft && !editing))})};
+        {'aria-label':stop.seq+'번 수거 결과 '+label,disabled:!!(source.delivery || (visitDraft && !editing))})};
   }
   function savedEdit(group, entry, index, stop, acknowledged) {
     const hint = text => h('p', {class:'small'}, text);
@@ -584,7 +607,7 @@ export function guestWorkControls({list, groups, update, body, active, finish, c
     if (group.delivery) return hint('결과 파일 전달 중입니다. 파일 전달을 마친 뒤 전송 상태를 확인하세요.');
     if (!stop) return hint('현재 배차에서 찾을 수 없는 방문입니다. 이전 배차의 기록을 고치려면 결과 파일을 보내기 전에 PC 담당자에게 알려 주세요.');
     const action = stopControls(stop)?.action;
-    if (!action || visits.get(stop.seq)?.entry.id !== entry.id) return hint('이 방문의 최신 기록은 배차 목록에서 확인하세요.');
+    if (!action || visits.get(stop.seq)?.entry?.id !== entry.id) return hint('이 방문의 최신 기록은 배차 목록에서 확인하세요.');
     if (!action.disabled) return action;
     const draft = draftForKind(group, 'collection');
     const name = draft.kind === 'unload' ? '하차 기록' : draft.seq+'번 수거 결과';
@@ -634,13 +657,14 @@ export function guestWorkControls({list, groups, update, body, active, finish, c
   function history(group) {
     if (group.local_intake) {
       const title = recordGroupName(group)+' · '+recordGroupDate(group);
-      const draft = draftForKind(group,'intake');
+      const edit = draftForKind(group,'intakeEdit');
       const rows = group.entries.map((entry,i) => h('li',{},entry.address+' · '+entry.items.map(it => it.name+' '+it.qty+'개').join(', '),
-        !sending && !draft && !group.delivery && i >= group.exported ? btn('현장 접수 수정',() => start('intake',null,entry,group),'ghost') : null));
+        !sending && !edit && !group.delivery && i >= group.exported ? btn('현장 접수 수정',() => start('intake',null,entry,group),'ghost') : null));
       return h(records ? 'div' : 'section', records ? {} : {class:'card guest-work-log','aria-label':title},
         !records ? h(sending ? 'h2' : 'h3',{},title) : null,
         !records ? h('p',{},'휴대폰 저장 '+group.entries.length+'건 · 파일에 담음 '+group.exported+'건') : null,
-        !records && draft ? btn('입력 중인 현장 접수 이어쓰기', () => resume(group,draft),'big',{disabled:!!group.delivery}) : null,
+        ...(!records ? workDrafts(group).map(draft => btn('입력 중인 '+draftName(group,draft)+
+          (frozenDraft(group,draft) ? ' 초안 확인' : ' 이어쓰기'), () => resume(group,draft),'big',{disabled:!!group.delivery})) : []),
         rows.length ? (sending ? h('details',{},h('summary',{},'저장한 접수 보기'),h('ul',{},rows)) : h('ul',{class:'record-entries'},rows)) : null,
         group.entries.length ? localIntakeFileActions({group,update,active,finish,confirm}) : null);
     }
@@ -657,7 +681,10 @@ export function guestWorkControls({list, groups, update, body, active, finish, c
     const ranges = workFileRanges(group.entries);
     for (const [from,end] of ranges) {
       const suffix=ranges.length>1 ? ' ('+(from+1)+'~'+end+'건)' : '';
-      const earlierPending = from > group.exported;
+      const editing = editingInRange(group,from,end);
+      const earlierPending = from > group.exported || editing;
+      if (editing) files.push(h('p',{class:'small',role:'status'},
+        '수정 중인 기록이 있습니다. 현장 기록에서 수정을 저장하거나 초안을 버린 뒤 파일을 만드세요.'));
       async function deliver(share, button) {
         if (button.disabled) return;
         button.disabled=true;
@@ -724,7 +751,7 @@ export function guestWorkControls({list, groups, update, body, active, finish, c
         if (entry.kind === 'collection') {
           const result = recordedOutcome(entry, acknowledged.has(entry.id));
           if (records) {
-            const stop = past ? null : list.stops.find(stop => stop.seq === entry.seq);
+            const stop = sameVisit(group,entry.seq) ? list.stops.find(stop => stop.seq === entry.seq) : null;
             return savedCollection(entry, stop, result, stage, savedEdit(group, entry, i, stop, acknowledged.has(entry.id)));
           }
           return h('li',{},entry.seq+'번 · '+result+state);
@@ -732,7 +759,7 @@ export function guestWorkControls({list, groups, update, body, active, finish, c
         const isIntake = entry.kind === 'intake', label = isIntake ? '현장 접수' : '하차 기록';
         const detail = isIntake ? entry.address+' · '+entry.items.map(it=>it.name+' '+it.qty+'개').join(', ') :
           entry.site+' · '+entry.weight_kg+'kg';
-        return h('li',{},label+' · '+detail+state, !sending && i>=group.exported && !draftForKind(group,entry.kind) && !group.delivery ?
+        return h('li',{},label+' · '+detail+state, !sending && i>=group.exported && !draftForKind(group,isIntake ? 'intakeEdit' : entry.kind) && !group.delivery ?
           btn(label+' 수정',()=>start(entry.kind,null,entry,group),'ghost') : null);
       })) : null;
     return h(records ? 'div' : 'section', records ? {} : panel, records ? null : heading,
@@ -740,7 +767,7 @@ export function guestWorkControls({list, groups, update, body, active, finish, c
         '저장 '+group.entries.length+'건 · 파일에 담은 기록 '+group.exported+'건 · PC 반영 확인 '+acknowledged.size+'건') : null,
       !records && group.archivedCount ? h('p',{class:'small'},'PC 반영 확인 후 정리한 기록 '+group.archivedCount+'건') : null,
       !records && group.delivery ? h('p',{class:'small',role:'status'},'전달을 마치려면 같은 결과 파일을 다시 저장하거나 공유하세요.') : null,
-      ...(!records && !sending ? workDrafts(group).map(draft => btn('입력 중인 '+({collection:'수거 결과',intake:'현장 접수',unload:'하차 기록'}[draft.kind])+
+      ...(!records && !sending ? workDrafts(group).map(draft => btn('입력 중인 '+draftName(group,draft)+
         (frozenDraft(group, draft) ? ' 초안 확인' : ' 이어쓰기'),()=>resume(group, draft),'primary big',{disabled:!!group.delivery})) : []),
       !sending ? savedRows : null,
       ...files, group.entries.length ? h('p',{class:'small'},'파일을 PC 담당자에게 전달하세요. PC의 [결과 가져오기 → 현장 업무 결과 확인]에서 반영합니다.') : null,

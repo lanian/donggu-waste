@@ -720,12 +720,14 @@ async function screenStop(id) {
     if (!current()) return;
     ui.tried = null; ui.outcomeMsg = '';
     if (ui.photoThen?.id === id) delete ui.photoThen;
-    savedResult(await addEvent(stop, 'ATTEMPT', body), '', k);
+    savedResult(await addEvent(stop, 'ATTEMPT', checkedVisit(body)), '', k);
   };
   const outMsg = h('p', { class: 'msg err', role: 'alert' }, ui.outcomeMsg && ui.tried === id ? ui.outcomeMsg : '');
   // 저장한 결과가 지금 기록과 맞으면 결과 단추 4개를 선택형으로 그린다: 저장된 것만 ✓ + 선택 모양(aria-pressed), 큰 주 단추 없음.
   // ✓는 읽지 않게(aria-hidden) 해서 단추 이름은 그대로 두고, 선택 여부는 aria-pressed로 알린다.
   const chosen = d.outcome && resultConfirmed ? d.outcome : null;
+  const labelsChecked = h('input', { type: 'checkbox', disabled: pendingSave || busySave });
+  const checkedVisit = (body) => labelsChecked.checked ? { ...body, labels_checked: true } : body;
   const choiceLabel = (k, text) => (chosen === k ? [h('span', { class: 'sel-mark', 'aria-hidden': 'true' }, '✓ '), text] : text);
   const outcome = h('section', { class: 'card' }, h('h2', { id: 'st-result-title', tabindex: '-1' }, '수거 결과', d.outcome ? h('span', { class: 'hint ' + (chosen ? 'ok' : 'warn') },
     (resultUnsaved ? ' — 저장 대기: ' : d.resultNeedsConfirmation ? ' — 결과 재확인 필요: ' : ' — 저장됨: ') + LABEL.outcome[d.outcome]) : null),
@@ -733,6 +735,8 @@ async function screenStop(id) {
     pendingSave ? h('div', { class: 'callout bad', role: 'alert' }, h('strong', {}, '수거 기록 저장 대기'),
       h('p', { class: 'small' }, '이 창의 수량·결과는 남아 있습니다. 같은 기록을 다시 저장하며 새 수거 기록을 만들지 않습니다.'),
       btn('저장 다시 시도', retryCollection, 'primary big')) : null,
+    h('label', { class: 'row' }, labelsChecked, '이번 수거 수량만큼 실물 배출표를 확인했습니다'),
+    h('p', { class: 'small' }, '배출표가 없는 물품은 현장에 남기세요. 실물 확인이 빠진 수거분은 PC에서 대조할 때까지 마감이 보류됩니다.'),
     // 가장 흔한 경우를 한 번에: 모든 품목을 실은 것으로 채우고 완료 저장
     btn(choiceLabel('DONE', '전부 실음 · 수거 완료'), runCollection(async () => {
       await flushSteps();
@@ -751,8 +755,8 @@ async function screenStop(id) {
       const after = await fillAll();
       if (!after || !current()) return;
       const left = after.lines.filter((l) => l.qty_collected < l.qty_confirmed);
-      if (left.length) { savedResult(await addEvent(stop, 'ATTEMPT', { outcome: 'PARTIAL' }), `(안 싣기로 한 품목 ${left.length}개는 남김)`, 'PARTIAL'); return; }
-      savedResult(await addEvent(stop, 'ATTEMPT', { outcome: 'DONE' }), '', 'DONE');
+      if (left.length) { savedResult(await addEvent(stop, 'ATTEMPT', checkedVisit({ outcome: 'PARTIAL' })), `(안 싣기로 한 품목 ${left.length}개는 남김)`, 'PARTIAL'); return; }
+      savedResult(await addEvent(stop, 'ATTEMPT', checkedVisit({ outcome: 'DONE' })), '', 'DONE');
     }), chosen ? 'opt big' + (chosen === 'DONE' ? ' on' : '') : 'primary huge', { disabled: pendingSave || busySave, 'data-fk': `${id}:result:DONE` }),
     outMsg,
     h('div', { class: 'grid3' }, ...['PARTIAL', 'NOT_COLLECTED', 'ON_HOLD'].map((k) => btn(choiceLabel(k, LABEL.outcome[k]), runCollection(() => saveOutcome(k)),

@@ -24,6 +24,54 @@ function realDate(s) {
 export const isGuestWork = list => ['dg.guest-work/1', 'dg.guest-work/2', 'dg.guest-work/3'].includes(list?.schema);
 export const guestListExpiry = list => list.entry_until ?? list.work_date;
 
+// 발급표의 기존 ACK 공개키 뒤, PC가 인증하는 방문 순번·대조값 목록만 읽는다.
+// 이전 발급표·형식 불일치는 발급표 자체가 같을 때만 연결한다.
+function visitCodes(ticket) {
+  const codes = new Map();
+  try {
+    const raw = atob(ticket.replaceAll('-','+').replaceAll('_','/'));
+    const offset = 8 + 65;
+    if (!raw.startsWith('DGACKKEY') || !raw.startsWith('DGVISIT1', offset)) return codes;
+    const data = Uint8Array.from(raw, c => c.charCodeAt(0));
+    const view = new DataView(data.buffer);
+    const count = view.getUint32(offset + 8), head = offset + 12;
+    if (head + count * 20 + 28 > data.length) return codes;
+    for (let i = 0; i < count; ++i) {
+      const pos = head + i * 20, seq = view.getUint32(pos);
+      if (!seq || codes.has(seq)) return new Map();
+      codes.set(seq, raw.slice(pos + 4, pos + 20));
+    }
+  } catch { return new Map(); }
+  return codes;
+}
+
+// 기록을 새 발급표로 복사하면 전달 열쇠·PC 반영 확인이 깨진다. 원본 묶음을 그대로 가리킨다.
+export function guestVisits(list, groups) {
+  const result = new Map();
+  if (!isGuestWork(list)) return result;
+  const keys = visitCodes(list.ticket);
+  for (const group of groups) {
+    if (group.local_intake || group.work_date !== list.work_date) continue;
+    const own = group.ticket === list.ticket;
+    if (!own && !keys.size) continue;
+    const older = own ? null : visitCodes(group.ticket);
+    const use = (seq, record = {}) => {
+      const existing = result.get(seq);
+      if (!own && (!keys.has(seq) || keys.get(seq) !== older.get(seq) ||
+          existing?.group.ticket === list.ticket || existing?.group.issue_no > group.issue_no)) return;
+      if (existing?.group === group && !record.entry && !record.archived) return;
+      result.set(seq, {group, ...record});
+    };
+    // 수거·하차 초안은 항상 draft에 있고, 나머지 칸은 현장 접수 전용이다.
+    if (group.draft?.kind === 'collection') use(group.draft.seq);
+    group.entries.forEach((entry,index) => {
+      if (entry.kind === 'collection') use(entry.seq, {entry,index});
+    });
+    for (const seq of group.archivedStops || []) use(seq, {archived:true});
+  }
+  return result;
+}
+
 function validRoute(route, stops) {
   if (!Array.isArray(route)) return false;
   let visit = 0, ended = false, final = false;

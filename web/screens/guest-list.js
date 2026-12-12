@@ -1,4 +1,4 @@
-import { GuestScan, LOCAL_INTAKE_PREFIX, guestListExpiry, guestUpdate, isGuestWork } from '../guest-list.js';
+import { GuestScan, LOCAL_INTAKE_PREFIX, guestListExpiry, guestUpdate, guestVisits, isGuestWork } from '../guest-list.js';
 import * as S from '../store.js';
 import { guestWorkControls } from './guest-work.js';
 import { draftForKind, workDrafts } from '../guest-work.js';
@@ -86,12 +86,13 @@ function visitPlan(list, groups) {
   const work = isGuestWork(list);
   const group = work ? groups.find(g => !g.local_intake && g.ticket === list.ticket) : null;
   const bySeq = new Map((list?.stops || []).map(stop => [stop.seq, stop]));
-  const recorded = new Set(group?.archivedStops);
-  for (const entry of group?.entries || []) if (entry.kind === 'collection') recorded.add(entry.seq);
+  const visits = guestVisits(list, groups);
+  const recorded = new Set([...visits].filter(([,v]) => v.entry || v.archived).map(([seq]) => seq));
+  const carried = [...visits.values()].filter(v => v.group.ticket !== list.ticket).length;
   const nodes = (work && list.route) || (list?.stops || []).map(s => ({kind:'stop', seq:s.seq}));
   const nextIndex = work && !list.entry_until && !group?.closed
     ? nodes.findIndex(n => n.kind === 'stop' && !recorded.has(n.seq)) : -1;
-  return {work, group, bySeq, recorded, nodes, nextIndex};
+  return {work, group, bySeq, recorded, nodes, nextIndex, carried};
 }
 
 export async function screenGuestList({sending = false, mapView = null} = {}) {
@@ -154,9 +155,10 @@ export async function screenGuestList({sending = false, mapView = null} = {}) {
     if ((operation !== 'settle' && (target?.revision || 0) !== (observed?.revision || 0)) || target?.closed || (observed && !target))
       throw new Error('다른 창에서 현장 기록이 바뀌었습니다. 배차 화면을 다시 열어 확인하세요.');
     if (target?.delivery && !['prepare', 'settle'].includes(operation)) throw new Error('파일 전달이 진행 중입니다. 같은 결과 파일을 저장한 뒤 계속하세요.');
-    if (operation === 'save-visit' && target && ticket === saved?.ticket) {
+    if (operation === 'save-visit' && target && (ticket === saved?.ticket ||
+        [...guestVisits(saved, groups).values()].some(v => v.group.ticket === ticket))) {
       const latest = await S.getSecure(STORE);
-      if (!isGuestWork(latest) || latest.ticket !== ticket || guestListExpiry(latest) < todayKST())
+      if (!isGuestWork(latest) || latest.ticket !== saved.ticket || guestListExpiry(latest) < todayKST())
         throw new Error('배차가 바뀌었습니다. 현장 기록을 다시 열어 원본과 초안을 확인하세요.');
     }
     let group = target;
@@ -251,7 +253,7 @@ export async function screenGuestList({sending = false, mapView = null} = {}) {
     scan.clear(); decoded = null;
     const message = msgBox();
     const controls = guestWorkControls({list:saved,groups,update:updateWork,body,active:shown,finish:showList,confirm});
-    const {work, bySeq, group, recorded, nodes, nextIndex} = visitPlan(saved, groups);
+    const {work, bySeq, group, recorded, nodes, nextIndex, carried} = visitPlan(saved, groups);
     function neighbours(stop) {
       const pairs = saved.nearby?.[stop.seq];
       const distances = Array.isArray(pairs);
@@ -323,6 +325,7 @@ export async function screenGuestList({sending = false, mapView = null} = {}) {
         h('div',{class:'dispatch-counts'},h('strong',{},'방문 '+saved.stops.length+'곳'),
           work ? h('span',{},'기록 '+count+'곳 · 미기록 '+(saved.stops.length-count)+'곳') : null,
           nodes.length ? btn('배차 지도', () => go('#/map/dispatch'), 'ghost dispatch-map-link') : null),
+        carried ? h('p',{class:'small'},'이전 발급에서 작성한 '+carried+'곳을 이어서 표시합니다. 결과는 원래 발급별로 보냅니다.') : null,
         intakeButton, saved.entry_until ? h('p',{class:'callout info'},'실제 수거일 '+saved.work_date+'의 결과를 입력하세요. 목록은 '+saved.entry_until+'까지 열 수 있습니다.') : null),
       nodes.length ? h('ol', { class: 'stops dispatch-itinerary', 'aria-label': '방문 순서' }, ...nodes.map(visitCard)) :
         h('p', {}, '이번 배차에는 방문할 수거지가 없습니다.'),
@@ -388,14 +391,21 @@ export async function screenGuestList({sending = false, mapView = null} = {}) {
         const current = await loadGuestList();
         if (!active()) return;
         const choice = guestUpdate(current, decoded, todayKST());
+        const before = guestVisits(current,groups), after = guestVisits(decoded,groups);
+        const unmatched = choice === 'save' && current?.work_date === decoded.work_date && current.crew_id === decoded.crew_id
+          ? [...before].filter(([seq,v]) => after.get(seq)?.group.ticket !== v.group.ticket).length : 0;
+        const warning = unmatched ? ' 기존 '+unmatched+'곳은 변경되었거나 같은 방문인지 확인할 수 없습니다. 이전 발급의 기록과 초안을 보관합니다. 다시 방문하기 전에 확인하세요.' : '';
         if (paper) {
           const kind = decoded.entry_until ? '전일 수거 결과 입력' : isGuestWork(decoded) ? '현장 업무' : '조회 전용';
           const details = titleOf(decoded) + ' · 수거 ' + decoded.stops.length + '곳 · ' + decoded.assign_ver + '차 배차 · ' + kind;
           const change = choice === 'replace' ? ' 기존 ' + titleOf(current) + ' 목록을 교체합니다. 입력한 현장 기록은 보관됩니다.' : '';
-          if (!await confirm('이 배차표를 받을까요?', details + change, '이 목록 받기', 'primary')) {
+          if (!await confirm('이 배차표를 받을까요?', details + change + warning, '이 목록 받기', 'primary')) {
             if (active()) go('#/home');
             return;
           }
+        } else if (unmatched && !await confirm('이전 기록을 확인하세요', titleOf(decoded) + warning, '새 배차로 열기', 'primary')) {
+          if (active()) render();
+          return;
         } else if (choice === 'replace' && !await confirm('조회 목록을 바꿀까요?',
           titleOf(current) + ' 목록을 지우고 ' + titleOf(decoded) + ' 목록을 저장합니다.', '바꿔서 저장', 'primary')) {
           if (active()) render();

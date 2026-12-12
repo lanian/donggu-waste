@@ -84,6 +84,25 @@ class FieldIntakeImportTests(fixtures.SessionHTTPTestCase):
                 self.assertNotIn(private, info)
         self.assertTrue(core.one(self.con, "SELECT id FROM access_log WHERE actor='session_worker' AND action='VIEW' AND filter LIKE '%현장 접수 파일%'"))
 
+    def test_legacy_legal_dong_is_reviewable_without_blocking_other_intakes(self):
+        second = {**self.entry, "id": str(uuid.uuid4()), "dong": "가상법정동", "address": "가상 검증로 2"}
+        raw = encrypted({**self.payload, "entries": [self.entry, second]})
+        status, preview = self.upload(raw)
+        self.assertEqual(status, 200, preview)
+        self.assertEqual(preview["new"], 2)
+        self.assertFalse(preview["rows"][0].get("check_dong"))
+        self.assertTrue(preview["rows"][1]["check_dong"])
+        self.assertIn("가상법정동", preview["rows"][1]["detail"])
+        self.assertIn("행정동 확인", preview["rows"][1]["detail"])
+        self.assertEqual(results.field_intakes(self.con), [])
+        status, saved = self.upload(raw, preview=False, token=preview["preview_token"])
+        self.assertEqual((status, saved["added"]), (200, 2))
+        dongs = {r["id"]: r["dong"] for r in results.field_intakes(self.con)}
+        self.assertEqual(dongs[self.entry["id"]], self.entry["dong"])
+        self.assertFalse(dongs[second["id"]])
+        status, retry = self.upload(raw)
+        self.assertEqual((status, retry["already"], retry["new"]), (200, 2, 0))
+
     def test_wrong_files_password_scope_and_invalid_payload(self):
         raw = encrypted(self.payload)
         self.assertEqual(self.upload(raw, password="다른 비밀번호")[0], 400)

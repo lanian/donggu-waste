@@ -76,6 +76,7 @@ def review(con, data, user, *, apply=False, token=None):
             if store.restored_purge(con, rid):
                 raise core.UserError("이미 개인정보를 파기한 접수입니다.")
             prior = core.one(con, "SELECT detail FROM audit_log WHERE entity='field_intake_file' AND entity_id=? AND action='APPLY'", (rid,))
+            check_dong = False
             if prior:
                 receipt = json.loads(prior["detail"])
                 if not hmac.compare_digest(digest, receipt["digest"]):
@@ -85,10 +86,13 @@ def review(con, data, user, *, apply=False, token=None):
             else:
                 if core.one(con, "SELECT id FROM request WHERE id=?", (rid,)):
                     raise core.StaleError("같은 번호의 다른 접수가 PC에 있습니다. 원본 접수를 확인해 주세요.")
-                _, detail, save = guest_work.prepare_intake(con, entry, date, ORIGIN, request_id=rid, received_at=entry["received_at"])
+                check_dong, detail, save = guest_work.prepare_intake(
+                    con, entry, date, ORIGIN, request_id=rid, received_at=entry["received_at"]
+                )
                 view_hash = hmac.digest(key, detail.encode(), "sha256").hex()
                 actions.append((rid, save, digest, view_hash))
-            rows.append({"received_at": entry["received_at"], "detail": detail, "duplicate": bool(prior)})
+            rows.append({"received_at": entry["received_at"], "detail": detail, "duplicate": bool(prior),
+                         "check_dong": check_dong})
             reviewed.append(view_hash)
         expected = guest_work._review_token(key, data, user, stamp, reviewed)
         counts = {"new": len(actions), "already": len(rows) - len(actions), "work_date": date}

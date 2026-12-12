@@ -25,7 +25,7 @@ import { screenFix, screenPcInputHelp, screenStop } from './screens/stop.js';
 import { screenUnload } from './screens/unload.js';
 
 setRender(render);  // 화면 모듈이 core 의 render() 로 다시 그릴 수 있게
-export const APP_VERSION = '0.14.71';
+export const APP_VERSION = '0.14.72';
 let renderSeq = 0;
 const listRoutes = ['#/home', '#/find'];
 const detailRoutes = ['stop', 'add', 'fix', 'intake', 'map', 'pick', 'pc-input'];
@@ -147,13 +147,16 @@ async function render() {
 addEventListener('hashchange', render);
 
 // ------------------------------------------------------------ 서비스 워커 (업데이트는 사용자가 눌러야 적용)
+const startStage = document.getElementById('start-stage');
+if (startStage) startStage.textContent = '이 휴대폰의 자료를 여는 중…';
 startAppUpdates();
 let storeReady = false;
 const storeWait = S.whenReady().then(() => { storeReady = true; });
 function waitScreen() {
   return h('main', { class: 'center' }, appLogo('app-icon'), h('h1', {}, '자료를 여는 중…'),
+    h('p', { class: 'small', id: 'start-elapsed' }, document.getElementById('start-elapsed')?.textContent || ''),
     h('p', {}, '잠시만 기다려 주세요. 열리면 저절로 계속합니다.'),
-    h('p', { class: 'small' }, '오래 걸리면: 이 앱이 다른 창(브라우저 탭이나 홈 화면 앱)에도 열려 있으면 그 창을 닫아 주세요.'),
+    h('p', { class: 'small' }, '오래 걸리면 이 앱을 열어 둔 다른 창을 닫아 주세요. 저장한 기록은 유지됩니다.'),
     btn('다시 시도', () => location.reload(), 'ghost'));
 }
 // 오류가 나면 '불러오는 중…'에 머물지 않고 이유와 [다시 시도]를 보여 준다
