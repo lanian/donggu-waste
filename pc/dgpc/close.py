@@ -6,7 +6,7 @@ import datetime as dt
 import json
 import uuid
 
-from dgpc import area, backup as _bk, peer_close as _peer, peer_records, privacy as _pv
+from dgpc import area, backup as _bk, close_receipt_store, close_receipt_view, peer_close as _peer, peer_records, privacy as _pv
 from dgpc.assign import list_unloads
 from dgpc.core import ACTOR, KST, LABELS, UserError, _date_ok, _secs, audit, close_info, get_setting, idempotent, now, one, rows, today_kst, tx
 from dgpc.derive import derive, payment_core, payment_status, prefetch
@@ -193,6 +193,7 @@ def day_summary(con, work_date: str, crew_id: str | None = None) -> dict:
     """crew_id: None = 전체(사무실), 문자열 = 그 팀 범위. 빈 문자열(팀이 연결되지 않은 수거팀 계정)은 아무 접수도 보이지 않는다."""
     scoped = crew_id is not None
     office = _peer.local(con)
+    scope = office["scope"] if office else None
     dong = office["scope"] if office and office["scope"] != "*" else None
     reqs = rows(con, "SELECT * FROM request WHERE planned_date=? AND (? IS NULL OR dong=?)", (work_date, dong, dong))
     if scoped:
@@ -269,12 +270,14 @@ def day_summary(con, work_date: str, crew_id: str | None = None) -> dict:
         dongs.append({"dong": name or None, "total": len(live), "done": sum(r["status"] == "DONE" for r in live), "open": sum(r["status"] != "DONE" for r in live),
                       "limit": None, "limit_m3": None, "m3": None, "crew": None, "working": True})
     closes = rows(con, """SELECT id, seq, closed_at, closed_by, note, carried_json, status, approved_by, approved_at, approve_note, approval_required
-        FROM day_close_log WHERE work_date=? ORDER BY seq""", (work_date,))
+        FROM day_close_log WHERE work_date=? AND (? IS NULL OR office_scope=? OR office_scope IS NULL)
+        ORDER BY seq""", (work_date, scope, scope))
     for c in closes:
         c["carried"] = len(json.loads(c.pop("carried_json") or "[]"))
         c["approval_required"] = bool(c["approval_required"])
     cap = area.capacity_settings(con)
     crews_nr = _missing_teams(result_recovery)
+    archive = close_receipt_view.archive(con, work_date) if not office and not scoped else None
     return {"work_date": work_date, "total": len(reqs), "by_status": by_status, "no_result": no_result, "pending_fee": pending_fee,
             "crews_no_result": crews_nr, "result_recovery": result_recovery,
             "revisit": revisit, "photos_missing": len(photos), "conflicts": len(conflicts),
@@ -287,6 +290,7 @@ def day_summary(con, work_date: str, crew_id: str | None = None) -> dict:
             "working": area.working_reason(con, work_date),
             "post_close_edits": [] if scoped else _post_close_edits(con, work_date, dong),
             "peer": None if scoped else _peer_view(con, work_date),  # 기관망 공유 마감(단독 PC는 None)
+            **({"receipt_archive": archive} if archive else {}),
             "closes": closes, "closed": closes[-1] if closes else None, "close_approval_required": get_setting(con, "close_approval_required")}
 
 
@@ -323,21 +327,25 @@ def _record_day(con, work_date, note, close_secs):
     peer = s.pop("peer")
     _peer.require_ready(peer)
     carry = s["carry"]
-    for k in ("closed", "closes", "post_close_edits", "dongs"):
+    for k in ("closed", "closes", "post_close_edits", "dongs", "receipt_archive"):
         s.pop(k, None)
     for k in ("sticker_issues", "fee_refused", "no_evidence"):  # 요약에는 건수만
         s[k] = len(s.get(k) or [])
     with tx(con):
         for c in carry:
             _carry(con, c, work_date)
-        seq = (one(con, "SELECT MAX(seq) AS n FROM day_close_log WHERE work_date=?", (work_date,))["n"] or 0) + 1
-        con.execute("""INSERT INTO day_close_log (id, work_date, seq, closed_at, closed_by, summary_json, note, status, approval_required, carried_json)
-            VALUES (?,?,?,?,?,?,?,'RECORDED',?,?)""", (str(uuid.uuid4()), work_date, seq, now(), ACTOR.get(), json.dumps(s, ensure_ascii=False), (note or "")[:300],
-                s["close_approval_required"], json.dumps([{"id": c["id"], "receipt_no": c["receipt_no"], "to": c["to"], "kind": c["kind"]} for c in carry], ensure_ascii=False)))
+        previous = one(con, "SELECT MAX(seq) AS n FROM day_close_log WHERE work_date=?", (work_date,))["n"] or 0
+        previous = max(previous, close_receipt_store.next_floor(con, work_date))
+        seq = previous + 1
+        closed_at = now()
+        con.execute("""INSERT INTO day_close_log (id, work_date, seq, closed_at, closed_by, summary_json, note, status, approval_required, carried_json, office_scope)
+            VALUES (?,?,?,?,?,?,?,'RECORDED',?,?,?)""", (str(uuid.uuid4()), work_date, seq, closed_at, ACTOR.get(), json.dumps(s, ensure_ascii=False), (note or "")[:300],
+                s["close_approval_required"], json.dumps([{"id": c["id"], "receipt_no": c["receipt_no"], "to": c["to"], "kind": c["kind"]} for c in carry], ensure_ascii=False),
+                peer["scope"] if peer else ""))
         audit(con, "day", work_date, "CLOSE", {"seq": seq, "open_items": len(s["no_result"]) + len(s["revisit"]) + s["conflicts"] + s["photos_missing"],
                                                "carried": len(carry), "approval_required": s["close_approval_required"], **_secs("close_secs", close_secs)})
         if peer:
-            _peer.freeze(con, work_date, seq, carry, refs=peer["refs"])
+            _peer.freeze(con, work_date, seq, carry, refs=peer["refs"], closed_at=closed_at)
     warns = [f"{c['crew']}: 갱신본 {c['assign_ver']}에 반영되지 않은 결과가 {c['missing']}건 있습니다." for c in s["crews_no_result"]]
     return {**s, "seq": seq, "carried": carry, "warnings": warns, "approval_required": s["close_approval_required"]}
 

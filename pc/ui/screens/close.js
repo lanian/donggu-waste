@@ -7,6 +7,62 @@ import { recoveryCounts, recoveryTags } from './team_recovery.js';
 
 const closeT0 = {}, closeSeen = {};
 
+const receiptStates = {
+  PENDING: ['본청 수신 대기', 'info'],
+  CONFIRMED: ['양쪽 서명 확인', 'ok'],
+  LOCAL_ONLY: ['동 보관 중', 'neutral'],
+  MISSING: ['복구 누락 확인 필요', 'warn'],
+  CONFLICT: ['같은 회차 내용 불일치', 'warn'],
+  INVALID: ['보관한 확인증 서명 확인 필요', 'warn'],
+  LEGACY: ['확인증 발급 전 마감', 'neutral'],
+  NO_ROUND: ['확인할 마감 없음', 'neutral'],
+  UNSUPPORTED: ['상대 PC 업데이트 필요', 'warn'],
+};
+
+function roundNumbers(numbers) {
+  const rounds = [...new Set(numbers)].sort((a, b) => a - b);
+  const ranges = [];
+  for (let i = 0; i < rounds.length; i++) {
+    const first = rounds[i];
+    while (rounds[i + 1] === rounds[i] + 1) i++;
+    ranges.push(first === rounds[i] ? `${first}회차` : `${first}~${rounds[i]}회차`);
+  }
+  return ranges.join(', ');
+}
+
+function closeReceiptPanel(peer, archived = false) {
+  const report = peer.receipt_status;
+  if (!report?.entries || (archived && !report.entries.length)) return null;
+  const emptyText = !peer.hq && report.local_round > 0 ?
+    `동 장부 최근 ${report.local_round}회차 · 본청 PC 연결 대기` : '확인증을 대조할 지점이 없습니다.';
+  const rows = report.entries.map((entry) => {
+    const [label, tone] = receiptStates[entry.state] || ['수신 상태 확인 필요', 'warn'];
+    const signed = entry.state === 'INVALID' ? h('td', {}, '검증 보류') :
+      h('td', {}, entry.confirmed_round > 0 ? `최근 ${entry.confirmed_round}회차` : '서명 기록 없음',
+        entry.confirmed_rounds?.length > 1 ? h('div', { class: 'small muted' }, roundNumbers(entry.confirmed_rounds)) : null);
+    const issues = [
+      ['동 장부 누락', entry.missing_rounds],
+      ['내용 불일치', entry.conflict_rounds],
+      [archived || entry.state === 'LOCAL_ONLY' ? '동 보관' : '수신 대기', entry.pending_rounds],
+    ];
+    return h('tr', {},
+      h('th', { scope: 'row' }, entry.label,
+        entry.dong && !entry.label.includes(entry.dong) ? h('div', { class: 'small muted' }, entry.dong) : null),
+      h('td', {}, entry.local_round > 0 ? `${entry.local_round}회차` : peer.hq ? '수신 기록 없음' : '마감 전'),
+      signed,
+      h('td', {}, chip(label, tone),
+        ...issues.filter(([, rounds]) => rounds?.length).map(([reason, rounds]) =>
+          h('div', { class: 'small' }, `${reason} ${roundNumbers(rounds)}`))));
+  });
+  const note = archived ? `${peer.scope} 장부에 보관된 확인 이력입니다.` : '동 장부의 마감 회차와 본청이 수신 서명한 회차를 대조합니다.';
+  return h('section', { class: 'card close-receipts', 'aria-label': '마감 확인증', tabindex: archived ? -1 : null },
+    h('h2', {}, '마감 확인증'),
+    h('p', {}, `수거일 ${peer.work_date} · ${note}`),
+    rows.length ? h('div', { class: 'tablewrap' }, h('table', { class: 'grid' },
+      h('thead', {}, h('tr', {}, ...[archived ? '확인 지점' : '상대 지점', '동 장부 최근 회차', '본청 수신 서명', '확인 상태'].map((name) => h('th', { scope: 'col' }, name)))),
+      h('tbody', {}, ...rows))) : h('p', { class: 'empty' }, emptyText));
+}
+
 function sharedClosePanel(peer, refresh, reviewing) {
   const figures = (f) => f ? h('div', {},
     h('div', {}, `접수 ${f.total}건 · 완료 ${f.done}건 · 미처리 ${f.open}건 · 이월 ${f.carried}건 · 취소 ${f.cancelled}건`),
@@ -23,7 +79,8 @@ function sharedClosePanel(peer, refresh, reviewing) {
       s.live ? h('details', {}, h('summary', {}, '수정 전 마감 숫자'), figures(s.figures)) : null)));
   const blocked = peer.hq && (peer.blockers.length > 0 || peer.duplicates > 0);
   return h('section', { class: 'card', 'aria-label': '동별 공유 마감' },
-    h('div', { class: 'row' }, h('h2', {}, '동별 공유 마감'), btn('수신 상태 새로고침', wrap(refresh))),
+    h('div', { class: 'row' }, h('h2', {}, '동별 공유 마감'),
+      btn('수신 상태 새로고침', wrap(refresh), '', { 'data-close-refresh': true })),
     h('p', {}, `수거일 ${peer.work_date} · ${peer.hq ? '본청' : peer.scope}`),
     !peer.hq && peer.has_transfers ? h('p', { class: 'notice' },
       '마감을 기록하면 이관받은 접수의 현재 숫자를 확인한 것으로 남습니다. 일정·배정·수납 정정은 원본 PC에 요청하세요.') : null,
@@ -103,17 +160,24 @@ async function screenClose() {
     const approvalRequired = (d.close_approval_required ?? boot.settings.close_approval_required) !== false;
     const awaitsReview = (c) => approvalRequired && c.approval_required !== false && c.status === 'RECORDED';
     const peerSlot = h('div');
-    const updatePeer = (peer) => {
+    const updatePeer = (peer, archive) => {
       const hold = Boolean(peer?.hq && (peer.blockers.length || peer.duplicates));
       const record = body.querySelector('[data-close-record]');
       const approve = body.querySelector('[data-close-approve]');
       if (record) record.disabled = hold;
       if (approve) approve.disabled = hold || Boolean(peer?.changed.length);
       peerSlot.replaceChildren();
-      if (peer) peerSlot.append(sharedClosePanel(peer, async () => {
-        const latest = await api('close?date=' + want);
-        if (my === seq) updatePeer(latest.peer);
-      }, last && awaitsReview(last)));
+      if (peer) {
+        peerSlot.append(sharedClosePanel(peer, async () => {
+          const latest = await api('close?date=' + want);
+          if (my !== seq) return;
+          const returnFocus = document.activeElement === document.body;
+          updatePeer(latest.peer, latest.receipt_archive);
+          if (returnFocus) (peerSlot.querySelector('[data-close-refresh], .close-receipts[tabindex]') || date).focus({ preventScroll: true });
+        }, last && awaitsReview(last)));
+      }
+      const receipts = peer || archive ? closeReceiptPanel(peer || archive, !peer) : null;
+      if (receipts) peerSlot.append(receipts);
     };
     const roundStatus = (c, summary = false) => {
       if (c.status === 'APPROVED') return summary ? chip(`팀장 확인 (${c.approved_by})`, 'ok') : `${c.approved_by} · ${kst(c.approved_at)}${c.approve_note ? ' · ' + c.approve_note : ''}`;
@@ -144,7 +208,7 @@ async function screenClose() {
         d.working ? h('p', { class: 'notice warn small' }, `${s.date}은(는) ${d.working}입니다.`) : null,
         last ? h('p', {}, last.approval_required === false ? null : chip('마감 기록됨', 'ok'), roundStatus(last, true),
           ` ${last.seq}회차 · ${kst(last.closed_at)} · ${last.closed_by || '-'} ${last.note || ''}`) : null),
-      d.peer ? peerSlot : null,
+      d.peer || d.receipt_archive ? peerSlot : null,
       h('section', { class: 'card', 'aria-label': '팀별 결과 회수' }, h('h2', {}, '팀별 결과 회수'),
         teams.length ? h('div', { class: 'tablewrap' }, h('table', { class: 'grid' },
           h('thead', {}, h('tr', {}, ...['수거팀', '목록 수신·현장 결과', '접수 건수·반영 시각'].map((label) => h('th', { scope: 'col' }, label)))),
@@ -181,7 +245,7 @@ async function screenClose() {
           if (why) { toast('마감을 확인했습니다'); load(true); }
         }), 'primary', { 'data-close-approve': true }) : null,
         h('span', { class: 'muted' }, '미처리 건이 있어도 마감할 수 있습니다. 위 이월 대상은 마감 기록 때 다음 업무일로 옮겨집니다. 마감한 날의 접수·수납을 고치면 사유와 함께 "마감 후 수정"으로 남습니다.'))].filter(Boolean));
-    updatePeer(d.peer);
+    updatePeer(d.peer, d.receipt_archive);
   });
   date.addEventListener('change', load); load();
   return h('div', {}, h('div', { class: 'pagehead' }, h('h1', {}, '일일 마감'), h('label', { class: 'f inline' }, '수거일', date)), body);

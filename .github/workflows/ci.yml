@@ -170,6 +170,12 @@ jobs:
           python tests/test_peer_records.py
           python tests/test_peer_actions.py
           python tests/test_peer_close.py
+          python tests/test_close_receipt_store.py
+          python tests/test_close_receipt_exchange.py
+          python tests/test_close_receipt_flow.py
+          python tests/test_close_receipt_scope.py
+          python tests/test_close_receipt_freshness.py
+          python tests/test_close_receipt_recovery.py
           python tests/test_peer_api.py
           python tests/test_peer_sync.py
           python tests/test_peer_offices.py
@@ -193,6 +199,7 @@ jobs:
           - test_peer_ui
           - test_peer_actions_ui
           - test_peer_close_ui
+          - test_close_receipt_ui
           - test_dong_order_ui
           - test_dong_depots_ui
           - test_dong_depots_races_ui

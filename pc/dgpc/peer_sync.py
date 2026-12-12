@@ -9,7 +9,7 @@ import secrets
 import threading
 from datetime import datetime, timedelta, timezone
 
-from dgpc import peer_actions, peer_close, peer_introductions, peer_numbers, peer_records, peer_transport, privacy
+from dgpc import close_receipt_sync, peer_actions, peer_close, peer_introductions, peer_numbers, peer_records, peer_transport, privacy
 from dgpc.core import UserError, audit, now, one, rows, tx
 
 
@@ -115,6 +115,7 @@ def _forget_received(con, node):
 def _clear(con, node):
     _forget_received(con, node)
     peer_actions.clear_peer(con, node)
+    close_receipt_sync.forget(con, node)
 
 
 def reset_after_restore(con):
@@ -131,6 +132,8 @@ def reset_after_restore(con):
         "peer_action",
     ):
         con.execute(f"DELETE FROM {table}")
+    if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='peer_close_receipt_link'").fetchone():
+        con.execute("DELETE FROM peer_close_receipt_link")
     con.execute("DELETE FROM peer_partner")
     con.execute("DELETE FROM peer_withdrawal")
     con.execute("DELETE FROM peer_local")
@@ -345,7 +348,7 @@ class Runtime:
         with self.lock:
             if self._stop.is_set() or not self._enabled_here(spec):
                 return False
-            p = one(self.con, "SELECT grant_epoch FROM peer_partner WHERE node_id=?", (node,))
+            p = one(self.con, "SELECT node_id,scope,grant_epoch FROM peer_partner WHERE node_id=?", (node,))
             if response.get("revoked") is True:
                 return p is None and bool(
                     one(self.con, "SELECT 1 AS ok FROM peer_withdrawal WHERE node_id=?", (node,))
@@ -360,6 +363,10 @@ class Runtime:
             if response.get("introductions") and response["introductions"] != peer_introductions.outbound(self.con, node):
                 return False
             if response["closing"] and not peer_close.can_release(self.con, response["closing"]):
+                return False
+            if "close_proofs" in response and not close_receipt_sync.may_send(
+                self.con, _local(self.con), p, response["close_proofs"]
+            ):
                 return False
             if response["receipts"] and not peer_actions.can_release_replies(
                 self.con, node, response["scope"], response["receipts"]
@@ -471,6 +478,9 @@ class Runtime:
             if not isinstance(wanted, list) or len(wanted) > 64:
                 raise ValueError("마감 요청 날짜를 확인하세요.")
             close = peer_close.outbound(self.con, scope, want=wanted) if scope else {}
+            proof_reply = close_receipt_sync.answer(
+                self.con, local, partner, request.get("close_proofs"), requested, scope, restart
+            )
             return {
                 "version": 1,
                 "epoch": epoch,
@@ -479,6 +489,7 @@ class Runtime:
                 "batch": batch,
                 "receipts": receipts,
                 "closing": close,
+                **({"close_proofs": proof_reply} if proof_reply is not None else {}),
                 **({"introductions": peer_introductions.outbound(self.con, node)} if request.get("want_introductions") is True else {}),
             }
 
@@ -507,6 +518,9 @@ class Runtime:
                     if not local or not local["enabled"] or not p:
                         raise UserError("동기화가 켜져 있고 승인된 상대 PC인지 확인하세요.")
                     cursor = peer_records.received_cursor(self.con, node)
+                    receipt_through = close_receipt_sync.receipt_watermark(self.con) if local["scope"] == "*" else 0
+                    # 꺼져 있던 동안 상대가 공유 범위를 바꿨을 수 있다. 첫 요청은 문서 없이 현재 권한부터 확인한다.
+                    proof_request, proof_permission = close_receipt_sync.prepare_request(self.con, local, p, probe=page == 0)
                     req = {
                         "version": 1,
                         "scope": local["scope"],
@@ -517,11 +531,14 @@ class Runtime:
                         "want": peer_close.wanted(self.con, node),
                         "request_return": reciprocal and page == 0,
                         "want_introductions": page == 0,
+                        "close_proofs": proof_request,
                     }
 
                 def may_send():
                     with self.lock:
                         if not self._same_connection(local, p):
+                            return False
+                        if not close_receipt_sync.may_send(self.con, local, p, req["close_proofs"]):
                             return False
                         if not req["actions"]:
                             return True
@@ -553,6 +570,11 @@ class Runtime:
                                 (node,),
                             )
                             return
+                        if not close_receipt_sync.reply_is_current(
+                            self.con, node, proof_permission, reply.get("close_proofs")
+                        ):
+                            self.wake()
+                            return
                         epoch, scope = reply.get("epoch"), reply.get("scope")
                         if (
                             not isinstance(epoch, str)
@@ -575,12 +597,17 @@ class Runtime:
                                 changes=batch["changes"],
                             )
                             peer_close.ingest(
-                                self.con, node, reply["closing"], complete=not batch["more"], scope=scope
+                                self.con, node, reply["closing"], complete=not batch["more"], scope=scope,
+                                receipt_through=receipt_through,
                             )
                         elif batch != {"after": 0, "upto": 0, "changes": [], "more": False}:
                             raise ValueError("미승인 자료")
                         else:
                             _clear(self.con, node)
+                        proof_more = close_receipt_sync.receive(
+                            self.con, local, p, req["close_proofs"], reply.get("close_proofs"), scope,
+                            reply["closing"]["source"]["home"] if scope else None,
+                        )
                         if page == 0:
                             peer_introductions.receive(self.con, node, reply.get("introductions"), local)
                         new_connection = epoch != p["received_epoch"]
@@ -588,7 +615,7 @@ class Runtime:
                             "UPDATE peer_partner SET received_epoch=?,last_ok=?,state=?,message='' WHERE node_id=?",
                             (epoch, now(), "SYNCING" if batch["more"] else "OK", node),
                         )
-                    if not batch["more"] and not (new_connection and req["actions"] and scope):
+                    if not proof_more and not batch["more"] and not (new_connection and req["actions"] and scope):
                         return
                 except (OSError, ValueError, KeyError, TypeError, UserError) as exc:
                     state, message = "WAITING", "양쪽 PC의 실행 상태·연결 카드·기관망 주소를 확인하세요."

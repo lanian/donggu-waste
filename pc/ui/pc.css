@@ -613,6 +613,11 @@ table.dongedit td { padding: 4px 6px; } table.dongtbl td, table.dongtbl th { pad
 
 /* ------------------------------------------------------------------ v0.11 공통 부품 */
 .tablewrap { overflow-x: auto; max-width: 100%; }
+.close-receipts table.grid tbody :is(th, td) { white-space: normal; overflow-wrap: anywhere; }
+@media (max-width: 600px) {
+  .close-receipts table.grid th, .close-receipts .chip { white-space: normal; word-break: keep-all; }
+  .close-receipts table.grid td:last-child { min-width: 0; }
+}
 .item-load .item-load-filters, .item-load .item-load-workspace, .item-load .item-load-metrics {
   display: grid; gap: 12px; align-items: start;
 }

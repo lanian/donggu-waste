@@ -246,10 +246,15 @@ def norm_addr(a: str) -> str:
 
 # ------------------------------------------------------------------ 마감 통제: 마감한 날의 접수·수납을 고치면 사유 필수 + "마감 후 수정" 표시
 def close_info(con, work_date: str | None) -> dict | None:
-    """그날의 가장 최근 마감 회차(없으면 None)."""
+    """공유 PC는 현재 담당 범위, 단독 PC는 이 장부의 최근 마감 회차를 읽는다."""
     if not work_date:
         return None
     close = one(con, "SELECT * FROM day_close_log WHERE work_date=? ORDER BY seq DESC LIMIT 1", (work_date,))
+    if close and close.get("office_scope") is not None:
+        local = one(con, "SELECT scope FROM peer_local WHERE id=1 AND enabled=1")
+        if local and close["office_scope"] != local["scope"]:
+            close = one(con, """SELECT * FROM day_close_log WHERE work_date=? AND (office_scope=? OR office_scope IS NULL)
+                ORDER BY seq DESC LIMIT 1""", (work_date, local["scope"]))
     if close:
         close["approval_required"] = bool(close.get("approval_required", True))
     return close

@@ -101,6 +101,15 @@ class PeerCloseUI(unittest.TestCase):
                     expect(record).to_be_enabled()
                     expect(amounts).to_contain_text("접수 1건")
                     expect(amounts).to_contain_text("15,000원")
+                receipts = central.get_by_role("region", name="마감 확인증")
+                central_row = receipts.get_by_role("row").filter(has_text=b.label)
+                expect(central_row).to_contain_text("양쪽 서명 확인")
+                expect(central_row).to_contain_text("최근 1회차")
+                self.assertEqual(b.pull(hq), "OK")
+                responsible.get_by_role("button", name="수신 상태 새로고침").click()
+                district_row = responsible.get_by_role("region", name="마감 확인증").get_by_role("row").filter(has_text=hq.label)
+                expect(district_row).to_contain_text("양쪽 서명 확인")
+                expect(district_row).to_contain_text("최근 1회차")
 
 
 if __name__ == "__main__":

@@ -23,6 +23,7 @@ import re
 import secrets
 
 from dgpc import store as _store
+from dgpc import close_receipt_store as receipt_store, close_receipt_view as receipt_view
 from dgpc.core import UserError, _date_ok, flush_dirty, is_readonly, now, one, rows, today_kst, tx, write
 
 KIND, VERSION = "dg-peer-close", 2
@@ -224,6 +225,22 @@ def _day_details(day):
     return {"live": value, "reviewed": {}, "transfers": {}}  # v1의 live_json은 수정 후 숫자뿐이다.
 
 
+def receipt_digest(dong: str, figures: dict, snapshot: dict) -> str:
+    """본청에 한 번만 합산할 기여분과, 동이 이 회차에서 실제로 본 숫자를 함께 고정한다."""
+    if not isinstance(snapshot, dict):
+        raise ValueError("마감 때 검토한 집계를 확인하세요.")
+    reviewed = snapshot.get("reviewed", {})
+    contribution = receipt_store.summary_digest(dong, figures, reviewed)
+    try:
+        evidence = _review_evidence(snapshot, reviewed)
+    except PeerDataError:
+        raise ValueError("마감 때 검토한 숫자 집계를 확인하세요.") from None
+    if not evidence:
+        return contribution  # 숫자 검토표가 없던 회차의 서명 형식을 보존한다.
+    payload = json.dumps([contribution, evidence], sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(b"dg/close-reviewed-figures/v1\0" + payload).hexdigest()
+
+
 def _digest(state, seq, closed_at, figures) -> str:
     body = json.dumps([state, seq, closed_at, figures], ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(body.encode()).hexdigest()[:32]
@@ -277,7 +294,7 @@ def _carried_by_dong(con, carried) -> dict:
 
 
 # ------------------------------------------------------------------ 마감 기록과 함께 (close.py)
-def freeze(con, work_date: str, seq: int, carried=(), *, refs=None) -> bool:
+def freeze(con, work_date: str, seq: int, carried=(), *, refs=None, closed_at=None) -> bool:
     """마감 회차를 기록하는 트랜잭션 안에서 그 회차의 집계를 얼린다. 단독 PC면 아무것도 하지 않는다."""
     me = local(con)
     if not me:
@@ -289,6 +306,9 @@ def freeze(con, work_date: str, seq: int, carried=(), *, refs=None) -> bool:
         figures.setdefault(name, _blank())["carried"] = n
     con.execute("INSERT OR REPLACE INTO peer_close_frozen (work_date, seq, frozen_at, source_seq, figures_json, refs_json) VALUES (?,?,?,?,?,?)",
                 (work_date, seq, now(), _source_seq(con), json.dumps(figures, ensure_ascii=False), json.dumps(refs or {})))
+    if me["scope"] != "*" and closed_at is not None:
+        receipt_store.freeze(con, work_date, seq, me["scope"], figures, closed_at,
+                             reviewed=(refs or {}).get("reviewed", {}), signed_digest=receipt_digest(me["scope"], figures, refs or {}))
     return True
 
 
@@ -324,19 +344,26 @@ def outbound(con, scope: str, *, want=None) -> dict:
                        reverse=True)
         cutoff = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=WINDOW_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
         recent_old = [r["d"] for r in rows(con, """SELECT work_date AS d FROM day_close_log WHERE work_date<?1 AND closed_at>=?2
-            UNION SELECT after_close FROM audit_log WHERE after_close IS NOT NULL AND after_close<?1 AND at>=?2
-            ORDER BY 1 DESC LIMIT ?3""", (start, cutoff, MAX_RECENT_OLD + 1))] if show_close else []
+            AND (office_scope IS NULL OR office_scope=?4)
+            UNION SELECT a.after_close FROM audit_log a WHERE a.after_close<?1 AND a.at>=?2 AND EXISTS (
+                SELECT 1 FROM day_close_log d WHERE d.work_date=a.after_close AND (d.office_scope IS NULL OR d.office_scope=?4))
+            ORDER BY 1 DESC LIMIT ?3""", (start, cutoff, MAX_RECENT_OLD + 1, home))] if show_close else []
         out["more"] = len(asked) > MAX_WANT or len(recent_old) > MAX_RECENT_OLD
         extra = sorted({*asked[:MAX_WANT], *recent_old[:MAX_RECENT_OLD]})
         closes = {c["work_date"]: c for c in rows(con, """SELECT work_date, seq, closed_at, status, approval_required, carried_json
             FROM day_close_log d WHERE (work_date BETWEEN ?1 AND ?2 OR work_date IN (SELECT value FROM json_each(?3)))
-            AND seq=(SELECT MAX(seq) FROM day_close_log x WHERE x.work_date=d.work_date)""", (start, today, json.dumps(extra)))} if show_close else {}
+            AND seq=(SELECT MAX(seq) FROM day_close_log x WHERE x.work_date=d.work_date
+                AND (x.office_scope IS NULL OR x.office_scope=?4))""", (start, today, json.dumps(extra), home))} if show_close else {}
         worked = {r["d"] for r in rows(con, f"""SELECT DISTINCT r.planned_date AS d FROM request r
             WHERE (r.planned_date BETWEEN ? AND ? OR r.planned_date IN (SELECT value FROM json_each(?))){scope_sql}""",
                                          (start, today, json.dumps(extra), *scope_args))}
         dates = sorted({*closes, *worked, *extra})
         live = _live(con, dates, dong)
         transfers = _transfer_marks(con, home, dates, dong)
+        signed = {}
+        if home != "*" and show_close:
+            for date, seq in receipt_store.signed_rounds_for_dates(con, home, dates):
+                signed.setdefault(date, []).append(seq)
         frozen = {(f["work_date"], f["seq"]): f for f in rows(con, """SELECT work_date, seq, source_seq, figures_json, refs_json
             FROM peer_close_frozen WHERE work_date IN (SELECT value FROM json_each(?))""", (json.dumps(dates),))}
         for day in dates:
@@ -350,6 +377,8 @@ def outbound(con, scope: str, *, want=None) -> dict:
             kept = frozen.get((day, close["seq"]))
             entry = {"work_date": day, "seq": close["seq"], "closed_at": close["closed_at"], "frozen": kept is not None,
                      "confirmed": close["status"] == "APPROVED" or not close["approval_required"]}
+            if home != "*":
+                entry["receipt_inventory"] = receipt_view.round_inventory(signed.get(day, ()))
             if kept is not None:
                 entry["figures"] = _scoped(json.loads(kept["figures_json"]), local_dong)
                 changed = _basis(entry["figures"]) != _basis(current) or _edited_since(con, day, kept["source_seq"], local_dong)
@@ -365,7 +394,12 @@ def outbound(con, scope: str, *, want=None) -> dict:
                 entry.update(figures=figures, state="STALE" if edited else "CLOSED")
             entry["figures"].update(handed)
             entry["transfers"] = transfers.get(day, {})
-            entry["reviewed"] = json.loads(kept["refs_json"]).get("reviewed", {}) if kept and home != "*" else {}
+            refs = json.loads(kept["refs_json"]) if kept and home != "*" else {}
+            entry["reviewed"] = refs.get("reviewed", {})
+            try:
+                entry.update(_review_evidence(refs, entry["reviewed"]))
+            except PeerDataError:
+                pass  # 훼손된 선택 항목은 보내지 않는다. 동의 회차 서명과 일반 마감 집계는 유지한다.
             out["days"].append(entry)
         return out
 
@@ -395,6 +429,31 @@ def _clean_figures(value) -> dict:
             _bad()
         out[name] = {**{k: _int(f.get(k, 0)) for k in COUNTS}, "pay": {k: _int(f["pay"][k], 10**9) for k in PAY_KEYS if f.get("pay", {}).get(k)}}
     return out
+
+
+def _review_cell(cell, *, aggregate=False):
+    """이관 자료에는 원본 접수 대신 동이 확인한 허용된 집계 칸만 담긴다."""
+    if not isinstance(cell, dict) or set(cell) != {*COUNTS, "pay"}:
+        _bad()
+    pay = cell["pay"]
+    if not isinstance(pay, dict) or pay.keys() - set(PAY_KEYS):
+        _bad()
+    # 여러 원본을 합한 화면 숫자는 한 PC에서 받은 집계의 상한을 넘을 수 있다.
+    count_limit, pay_limit = (2**53 - 1, 2**53 - 1) if aggregate else (10**13, 10**9)
+    payments = {k: _int(v, pay_limit) for k, v in pay.items()}
+    return {**{k: _int(cell[k], count_limit) for k in COUNTS}, "pay": {k: n for k, n in payments.items() if n}}
+
+
+def _review_evidence(data, reviewed):
+    if "reviewed_figures" not in data and "reviewed_total" not in data:
+        return {}
+    per_origin = data.get("reviewed_figures")
+    if not isinstance(per_origin, dict) or len(per_origin) > 400 or per_origin.keys() != reviewed.keys():
+        _bad()
+    evidence = {"reviewed_figures": {origin: _review_cell(cell) for origin, cell in per_origin.items()}}
+    if "reviewed_total" in data:
+        evidence["reviewed_total"] = _review_cell(data["reviewed_total"], aggregate=True)
+    return evidence
 
 
 def _parse(manifest) -> dict:
@@ -444,6 +503,15 @@ def _parse(manifest) -> dict:
         out["days"][d["work_date"]] = {"state": d["state"], "seq": seq, "closed_at": closed_at, "confirmed": d.get("confirmed") is True,
                                        "frozen": d.get("frozen") is True, "figures": figures, "live": live,
                                        "transfers": transfers, "reviewed": reviewed}
+        evidence = _review_evidence(d, reviewed)
+        if evidence:
+            if not closed or d.get("frozen") is not True or home == "*" or scope not in ("*", home):
+                _bad()
+            out["days"][d["work_date"]].update(evidence)
+        if "receipt_inventory" in d:
+            if home == "*" or scope not in ("*", home) or not closed or not receipt_view.valid_inventory(d["receipt_inventory"], seq):
+                _bad()
+            out["days"][d["work_date"]]["receipt_inventory"] = d["receipt_inventory"]
     if scope is None and out["days"]:
         _bad()
     return out
@@ -465,7 +533,8 @@ def _order(src, data) -> str:
     return ("FILL", "SAME", "NEW")[by_time + 1]
 
 
-def ingest(con, peer_id: str, manifest: dict, *, complete: bool, scope: str | None = None) -> dict:
+def ingest(con, peer_id: str, manifest: dict, *, complete: bool, scope: str | None = None,
+           receipt_through: int | None = None) -> dict:
     """상대의 마감 목록을 한 트랜잭션으로 반영한다. 형식·범위가 맞지 않으면 PeerDataError 로 아무것도 저장하지 않는다.
 
     scope: 인증된 연결에서 그 상대와 협상한 수신 범위('*' 또는 동 이름). 마감표의 범위는 이 안이어야 한다
@@ -473,6 +542,7 @@ def ingest(con, peer_id: str, manifest: dict, *, complete: bool, scope: str | No
         견주지 않는다. 서로 다르게 승인한 두 본청 사이에서도 받을 수 있어야 한다.
     complete=True: 목록 한 장을 온전히 받았다 → window 안에서 목록에 없는 날짜는 지우고 '마지막 확인' 시각을 올린다.
     complete=False: 받기가 아직 끝나지 않았다 → 이전 완전 수신분을 보존하고 확정을 보류한다.
+    receipt_through: 요청 전에 본청에 보관돼 있던 확인증의 마지막 행 번호. 요청과 응답 사이 새 서명은 이전 목록과 비교하지 않는다.
     이미 반영한 목록보다 옛 목록(늦게 도착·재전송)은 반영하지 않는다.
     """
     data = _parse(manifest)
@@ -504,6 +574,12 @@ def ingest(con, peer_id: str, manifest: dict, *, complete: bool, scope: str | No
         reset = bool(src) and not (same_range and src["lineage"] == data["lineage"])
         if reset:
             con.execute("DELETE FROM peer_close_day WHERE peer_id=?", (peer_id,))
+        if receipt_through is None:
+            from dgpc import close_receipt_sync
+            receipt_through = close_receipt_sync.receipt_watermark(con) if complete and me["scope"] == "*" else 0
+        if fill or (src and src["receipt_mark"] == mark):
+            # 같은 원본 시점의 다른 범위와 더 이른 목록도 이미 받은 기준 목록 이후의 서명과 비교하지 않는다.
+            receipt_through = min(receipt_through, src["receipt_through"])
         dong, accepted = None if got == "*" else got, 0
         for day, d in data["days"].items() if complete else ():
             if fill and src["window_from"] and src["window_from"] <= day <= src["window_to"]:
@@ -514,12 +590,16 @@ def ingest(con, peer_id: str, manifest: dict, *, complete: bool, scope: str | No
                 continue
             details = {k: d[k] for k in ("live", "transfers", "reviewed")}
             details["v"] = VERSION
+            digest = _digest(d["state"], d["seq"], d["closed_at"], [figures, details])
+            if "receipt_inventory" in d:
+                details["receipt_inventory"] = d["receipt_inventory"]
+            details.update({k: d[k] for k in ("reviewed_figures", "reviewed_total") if k in d})
             accepted += con.execute("""INSERT OR REPLACE INTO peer_close_day (peer_id, work_date, state, seq, closed_at,
-                confirmed, frozen, digest, figures_json, live_json, source_seq, received_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+                confirmed, frozen, digest, figures_json, live_json, source_seq, received_at, receipt_through) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                                     (peer_id, day, d["state"], d["seq"], d["closed_at"], d["confirmed"], d["frozen"],
-                                     _digest(d["state"], d["seq"], d["closed_at"], [figures, details]), json.dumps(figures, ensure_ascii=False),
+                                     digest, json.dumps(figures, ensure_ascii=False),
                                      json.dumps(details, ensure_ascii=False),
-                                     data["seq"], at)).rowcount
+                                     data["seq"], at, receipt_through)).rowcount
         if fill:  # 같은 원본 상태의 앞선 목록: 빠진 날짜만 채우고 확인 시각·기간은 그대로 둔다
             con.execute("UPDATE peer_close_source SET attempted_at=? WHERE peer_id=?", (at, peer_id))
             return {"accepted": accepted, "ignored": len(data["days"]) - accepted, "reset": False, "complete": False,
@@ -528,12 +608,13 @@ def ingest(con, peer_id: str, manifest: dict, *, complete: bool, scope: str | No
         if whole:
             con.execute("""DELETE FROM peer_close_day WHERE peer_id=?1 AND work_date BETWEEN ?2 AND ?3
                 AND work_date NOT IN (SELECT value FROM json_each(?4))""", (peer_id, data["from"], data["to"], json.dumps(list(data["days"]))))
-        keep = (None, None, None, None, 0) if not src or reset else (
-            None, src["checked_at"], src["window_from"], src["window_to"], src["more"])
+        # 중간 페이지에서는 업무 마감 확정을 잠시 보류해도 직전 완전 목록과 당시 서명 범위는 한 쌍으로 보존한다.
+        keep = (None, None, None, None, 0, 0, None) if not src or reset else (
+            None, src["checked_at"], src["window_from"], src["window_to"], src["more"], src["receipt_through"], src["receipt_mark"])
         con.execute("""INSERT OR REPLACE INTO peer_close_source (peer_id, home, scope, lineage, source_seq, source_at, first_at, attempted_at,
-            complete_mark, checked_at, window_from, window_to, more) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            complete_mark, checked_at, window_from, window_to, more, receipt_through, receipt_mark) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (peer_id, data["home"], got, data["lineage"], data["seq"], data["at"], src["first_at"] if src else at, at,
-                     *((mark, at, data["from"], data["to"], int(data["more"])) if whole else keep)))
+                     *((mark, at, data["from"], data["to"], int(data["more"]), receipt_through, mark) if whole else keep)))
         con.execute("DELETE FROM peer_close_want WHERE requested_at<?",
                     ((_ts(at) - dt.timedelta(days=WANT_KEEP_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ"),))
         return {"accepted": accepted, "ignored": 0, "reset": reset, "complete": whole, "wanted": wanted(con, peer_id)}
@@ -598,7 +679,8 @@ def overview(con, work_date: str, *, duplicates: int = 0) -> dict | None:
     sources = {r["peer_id"]: r for r in rows(con, "SELECT * FROM peer_close_source")}
     days = {r["peer_id"]: r for r in rows(con, "SELECT * FROM peer_close_day WHERE work_date=?", (work_date,))}
     kept = one(con, """SELECT f.* FROM day_close_log d LEFT JOIN peer_close_frozen f
-        ON f.work_date=d.work_date AND f.seq=d.seq WHERE d.work_date=? ORDER BY d.seq DESC LIMIT 1""", (work_date,))
+        ON f.work_date=d.work_date AND f.seq=d.seq WHERE d.work_date=? AND (d.office_scope IS NULL OR d.office_scope=?)
+        ORDER BY d.seq DESC LIMIT 1""", (work_date, me["scope"]))
     refs = json.loads(kept["refs_json"]) if hq and kept and kept["refs_json"] else None
     dong = None if hq else me["scope"]
     current = _live(con, [work_date], dong).get(work_date, {})
@@ -620,7 +702,7 @@ def overview(con, work_date: str, *, duplicates: int = 0) -> dict | None:
         for name, f in frozen.items():
             if f["carried"]:
                 by_dong.setdefault(name, _sum({}))["carried"] = f["carried"]
-    out, current_refs, received_marks = [], {}, {}
+    out, current_refs, received_marks, received_figures = [], {}, {}, {}
     transferred, reviewed = [], set()
     ask, conflict = False, False
     for p in partners:
@@ -640,13 +722,15 @@ def overview(con, work_date: str, *, duplicates: int = 0) -> dict | None:
         details = _day_details(day)
         figures = _sum(by_name) if day else None
         live = _sum(details["live"]) if details["live"] is not None else None
-        for name, f in (by_name if live is None else details["live"]).items():
+        visible_figures = by_name if live is None else details["live"]
+        for name, f in visible_figures.items():
             by_dong[name] = _sum({"prior": by_dong.get(name, {}), "source": f})
         if src and details["transfers"]:
             for name, mark in details["transfers"].items():
                 transferred.append((name, src["lineage"], mark, p["label"]))
                 if not hq and name == me["scope"] and status in STATES:
                     received_marks[src["lineage"]] = mark
+                    received_figures[src["lineage"]] = visible_figures.get(name, _blank())
         if src and status == "CLOSED":
             reviewed.update((src["home"], origin, mark) for origin, mark in details["reviewed"].items())
         covered = bool(src and src["window_from"] and src["window_from"] <= work_date <= src["window_to"])
@@ -700,11 +784,17 @@ def overview(con, work_date: str, *, duplicates: int = 0) -> dict | None:
                     if s["home"] == name and s["status"] in ("NONE", "CLOSED"):
                         s.update(status=hold["status"], reason=reason, blocking=True)
     checked = [s["checked_at"] for s in out]
+    if not hq:
+        current_refs = {"reviewed": received_marks, "reviewed_figures": received_figures}
+        if not (duplicates or conflict):
+            visible = by_dong.get(me["scope"], _blank())
+            current_refs["reviewed_total"] = {k: visible[k] for k in (*COUNTS, "pay")}
     return {"work_date": work_date, "scope": me["scope"], "hq": hq, "sources": out,
+            "receipt_status": receipt_view.status(con, work_date, me["scope"], partners, sources, days),
             "pending": pending, "blockers": blockers,
             "duplicates": duplicates, "changed": changed, "own": own, "has_transfers": bool(transferred),
             "combined": None if duplicates or conflict else _sum(by_dong), "by_dong": None if duplicates or conflict else by_dong,
-            "checked_at": min(checked) if checked and all(checked) else None, "refs": current_refs if hq else {"reviewed": received_marks}}
+            "checked_at": min(checked) if checked and all(checked) else None, "refs": current_refs}
 
 
 def require_ready(view: dict | None, *, approving=False):
