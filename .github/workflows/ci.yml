@@ -55,6 +55,7 @@ jobs:
           fi
       - run: python tests/test_version_gate.py
       - run: python tests/test_release_preflight.py
+      - run: python tools/check_test_lists.py   # 모든 시험 파일이 여기·package.json에서 실행되는지, unittest 파일에 실행 문장이 있는지
 
   test:
     name: 단위·로직 시험 (Linux)
@@ -102,6 +103,7 @@ jobs:
           python tests/test_archived_crew_scope.py
           python tests/test_solo_close.py
           python tests/test_solo_close_api.py
+          python tests/test_solo_close_backup.py   # 단독 마감 회차의 백업 결과·재시도, 마감 뒤 개인정보 정리 실패 안내
       - run: python tests/test_pc_server_bind.py
       - run: python tests/test_pc_unread_body.py   # 본문을 읽기 전 거절해도 응답이 끊기지 않음(Windows RST)
       - run: python tests/test_dong_work.py
@@ -159,6 +161,9 @@ jobs:
       - run: python tests/test_dispatch_revalidation.py
       - run: python tests/test_route_final_times.py
       - run: python tests/test_refund_integrity.py
+      - run: python tests/test_incomplete_coords.py   # 좌표 쌍·범위 검증, 불완전 좌표 접수만 배차 제외
+      - run: python tests/test_usb_pairing.py   # USB 등록 수신기(인터페이스 선택·1회용 수신)
+      - run: python tests/test_print_streets.py   # 인쇄 지도 도로명 자료
       - run: python tests/test_official_templates.py
       - run: python tests/test_official_forms.py
       - run: python tests/test_official_forms_api.py
@@ -284,6 +289,10 @@ jobs:
           - test_team_result_recovery_ui
           - test_crew_delete_ui
           - test_solo_close_ui
+          - test_solo_close_backup_ui
+          - test_request_pin_recheck_ui    # 수동 위치가 있는 접수의 주소 변경 → 위치 재확인
+          - test_usb_pairing_ui            # USB 등록: PC 번호 입력
+          - test_usb_phone_handoff         # USB 등록: 휴대폰 전송
           - test_device_pairing_ui
           - test_device_approval_ui
           - test_device_registration_file_ui

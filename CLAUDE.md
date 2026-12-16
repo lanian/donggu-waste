@@ -18,7 +18,8 @@ npm ci && npm test                        # tests/fees.test.mjs + tests/interop.
 python tests/test_pc.py                   # PC 업무 로직
 python tests/e2e.py                       # 휴대폰 화면 (Playwright Chromium, CHROME=브라우저 경로, 기본 /usr/bin/google-chrome)
 python tests/e2e_pc.py                    # PC 화면
-npm run test:all                          # 버전 검사 + 위 전부
+npm run test:all                          # 버전 검사 + 시험 일부 (배포 기준 전체 목록은 .github/workflows/ci.yml)
+python tools/check_test_lists.py          # 모든 시험 파일이 ci.yml·package.json에서 실행되는지, unittest 파일에 실행 문장이 있는지
 
 # 생성물 (원본을 바꾸면 다시 만들어 함께 커밋. 각 도구에 --check 있음)
 python tools/check_generated.py           # CI가 쓰는 일괄 대조 — 아래 4개
@@ -30,7 +31,8 @@ python tools/check_version.py [--tag vX.Y.Z]
 npm run vendor                            # node_modules → web/vendor 복사 (devDependencies 버전 올린 뒤)
 ```
 
-- 테스트는 프레임워크 없는 단일 스크립트(`ok(cond, msg)` 누적, 첫 실패에서 중단)라 **개별 테스트 선택 옵션이 없다**. 한 부분만 보려면 해당 파일을 직접 실행한다.
+- 시험은 두 형태다. 프레임워크 없는 스크립트(`ok(cond, msg)` 누적, 첫 실패에서 중단 — 일부는 `python tests/x.py 경우이름`으로 경우를 고름)와 unittest(`python tests/x.py 클래스.메서드`로 하나만). 한 부분만 보려면 해당 파일을 직접 실행한다.
+- **새 시험 파일은 `ci.yml`에 넣는다**(단위·로직 단계 또는 e2e 행렬). 어디에도 없으면 한 번도 자동 실행되지 않으므로 `check_test_lists.py`가 CI에서 실패시킨다. unittest 파일은 끝에 `if __name__ == "__main__": unittest.main()`이 있어야 한다(없으면 시험 0개로 통과).
 - 시험은 임시 폴더를 `DG_STATE`로, `DG_DB_KEY=test-db-key-not-for-production`을 쓴다. `DG_TEST_DIR`로 작업 폴더(화면 캡처는 `shots/`)를 지정할 수 있다.
 - `package.json` 스크립트·`interop.mjs`는 `python3`를 부르고, 그 Python에 `sqlcipher3`가 있어야 한다. Windows에서 `python3`는 보통 전역(WindowsApps) Python이라 실패한다 → `.venv/Scripts/python.exe`를 같은 폴더에 `python3.exe`로 복사하고 `PATH="$PWD/.venv/Scripts:$PATH"`로 실행. `npm run vendor`는 `cp`를 써서 Git Bash에서만 된다. 한글 출력이 깨지면 `PYTHONUTF8=1`.
 
@@ -56,8 +58,7 @@ PC ◀──암호화 결과 파일 .dgr(업무 메일) · 사진 파일 .dgp(�
 
 - `pc_tool.py`: CLI 진입점. `dgpc/server.py`: 표준 라이브러리 `ThreadingHTTPServer`로 `pc/ui/`와 `/api/*` 제공.
 - **API 경로는 `server.py`의 `@endpoint(method, pattern, roles, lock=…, access=…)` 데코레이터로 `ROUTES`에 등록**한다. 역할 권한(ADMIN/LEAD/INTAKE/FIELD)·DB 잠금(GET=read, POST=write)·접속기록이 여기서 같이 정해진다. 경로를 추가·변경하면 `gen_routes_doc.py`로 `docs/routes.md`를 다시 만든다. 모든 API 요청은 `X-DG-CSRF: 1` 필요.
-- **업무 모듈은 계층 구조**(아래 → 위, 모듈 맨 위 import는 아래 계층만 부름). 정확한 순서는 `dgpc/service.py` docstring이 정본이고 `tests/test_module_layers.py`가 검사한다(모듈·import를 바꾸면 그 시험의 `LAYERS`·`LAZY_UP`과 docstring을 함께 고친다):
-  `settings`·`paths`·`geo`·`dong_defaults`·`operation_print` → `store` → `core` → `fees`·`external` → `derive`·`routing` → `collection`·`payments`·`devices`·`users`·`auditlog`·`addresses` → `area`·`finance`·`label_auto`·`photos`·`dong_centers`·`route_depots`·`form_files` → `numbered_labels`·`official_forms` → `intake` → `results` → `privacy`·`pc_collection` → `assign`·`backup` → `close`·`reports` → `config` → `addrsearch`·`vworld` → `dong_work` → `service` → `ops` → `server`
+- **업무 모듈은 계층 구조**(아래 → 위, 모듈 맨 위 import는 아래 계층만 부름). 순서의 정본은 `dgpc/service.py` docstring이고 `tests/test_module_layers.py`의 `LAYERS`가 검사한다(모듈·import를 바꾸면 그 시험의 `LAYERS`·`LAZY_UP`과 docstring을 함께 고친다). 큰 흐름은 `settings`·`paths`·`geo` → `store` → `core` → … → `close`·`reports` → `dong_work` → `service` → `ops` → `server`이고, 기관망 동기화(`peer_*`)·마감 확인증(`close_receipt_*`)·미등록폰 배차(`guest_*`) 모듈도 그 표에 단계가 정해져 있다.
   - `core`는 다른 업무 모듈을 부르지 않는다(위 계층 일은 `on_dirty`로 등록받아 호출).
   - `service.py`는 이제 예전 이름을 다시 내보내는 **겉면(façade)** 일 뿐이다. 새 코드는 해당 업무 모듈을 직접 import한다.
   - `ops.py`: 백그라운드 작업 실행기(작업 번호 반환 → 화면이 `GET /api/jobs/{id}`로 진행 확인)와 예약 작업.
@@ -68,7 +69,7 @@ PC ◀──암호화 결과 파일 .dgr(업무 메일) · 사진 파일 .dgp(�
 
 - 같은 틀: 시작점(`pc/ui/pc.js` / `web/app.js`)이 라우터, `core.js`가 공통 도우미(h·api·render 등), `widgets.js`가 공유 부품, 화면마다 `screens/*.js`. 화면 모듈은 `core.js`·`widgets.js`에만 기댄다.
 - **PC 새 화면**: `pc/ui/screens/이름.js` → `pc.js`의 `screens`·`NAV`·`GROUPS`에 등록 → `server.py`의 `UI_FILES`에 파일 추가(안 하면 404).
-- **휴대폰 새 파일**: `web/sw.js`의 `FILES` 사전 저장 목록에 직접 추가(안 하면 오프라인에서 깨짐. `check_version.py`는 목록에 있는 파일이 실제로 있는지만 보고 빠진 파일은 못 잡는다). 휴대폰 상태를 통째로 바꿀 때는 `core.js`의 `setSt()` 등 설정 함수를 쓴다(다른 모듈의 `let`은 재대입 불가).
+- **휴대폰 새 파일**: `web/sw.js`의 `FILES` 사전 저장 목록에 직접 추가(안 하면 오프라인에서 깨짐. `check_version.py`가 목록에 있는데 없는 파일과, 앱이 `import`·`src`·`href`로 쓰는데 목록에 없는 파일을 둘 다 잡는다. 정규식 검사라 `new URL(…, import.meta.url)`·CSS `@import`로 부르는 파일은 직접 확인한다). 휴대폰 상태를 통째로 바꿀 때는 `core.js`의 `setSt()` 등 설정 함수를 쓴다(다른 모듈의 `let`은 재대입 불가).
 - PC 화면은 휴대폰 모듈을 `/web/...` 경로로 일부 재사용한다(예: `/web/map.js`).
 - 휴대폰 앱은 GitHub Pages로 `web/` 그대로 배포. **PC 연결 방식**과 **단독 방식** 두 가지로 동작. 순수 함수(`field.js`, `fees.js`, `proto.js` 등)는 Node 테스트가 import하므로 DOM 의존 코드와 분리한다.
 
@@ -82,4 +83,4 @@ PC ◀──암호화 결과 파일 .dgr(업무 메일) · 사진 파일 .dgp(�
 
 ## CI
 
-`.github/workflows/ci.yml`: 버전 검사 → Linux 단위·로직(vendor `cmp` 대조, `check_generated.py`, `npm test`, `test_pc.py`) → e2e 2종. Windows·macOS PC 시험은 참고용. main push·`v*` 태그에서 시험 통과 시 `web/`만 Pages 배포. `*.md`·`docs/`만 바뀌면 건너뜀(생성 문서 `docs/settings.md`·`docs/routes.md`는 예외로 시험).
+`.github/workflows/ci.yml`: 버전 검사(`check_version.py`·`check_test_lists.py`) → Linux 단위·로직(vendor `cmp` 대조, `check_generated.py`, `npm test`, `test_pc.py` 외 단계별 시험)·기관망 동기화(peer) → 화면 종단 시험(e2e 행렬, 시험 파일마다 작업 하나). Windows·macOS PC 시험은 참고용. main push·`v*` 태그에서 시험 통과 시 `web/`만 Pages 배포. `*.md`·`docs/`만 바뀌면 건너뜀(생성 문서 `docs/settings.md`·`docs/routes.md`는 예외로 시험).
