@@ -173,7 +173,7 @@ def _addr_std(c: dict) -> str:
 
 def geocode_missing(con, date: str = "") -> dict:
     """위치 없는 접수를 주소 자료로 한꺼번에 찾는다(찾은 것은 출처 '주소 자료'로 표시, 지도에서 확인 필요)."""
-    sql = "SELECT id, address FROM request WHERE lat IS NULL AND status NOT IN ('DONE','CANCELLED')" + (" AND planned_date=?" if date else "")
+    sql = "SELECT id, address FROM request WHERE (lat IS NULL OR lon IS NULL) AND status NOT IN ('DONE','CANCELLED')" + (" AND planned_date=?" if date else "")
     found, missing = 0, 0
     for r in rows(con, sql, (date,) if date else ()):
         g = geocode(con, r["address"])

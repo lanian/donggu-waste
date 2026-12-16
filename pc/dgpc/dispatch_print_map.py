@@ -151,7 +151,7 @@ def _stops(visits, project):
 
 
 def route_figure(runs, *, roads=(), geographic=False, caption="", street_lookup=None):
-    """수거지로 축척을 잡고 연속해서 방문하는 수거지 사이에만 선을 그린다."""
+    """수거지와 그 사이 도로 경로로 축척을 잡고, 연속해서 방문하는 수거지 사이에만 선을 그린다."""
     visits = [visit for run in runs for visit in run]
     if not visits:
         return ""
@@ -168,16 +168,25 @@ def route_figure(runs, *, roads=(), geographic=False, caption="", street_lookup=
     if not points:
         return frame + missing_note + _visit_order(visits) + "</section>"
 
-    project, bounds = _projector(points)
+    # 실제로 그릴 도로 경로를 먼저 고른다. 수거지 사이 길이 멀리 돌아가면 그 곡선과 진행 화살표까지 종이 안에 들어오게
+    # 인쇄 범위(축척)를 수거지 + 그릴 도로 경로로 잡는다. 하차지·차고지는 구간(run)에 없으므로 범위에 들어오지 않는다.
+    road_paths = {}
+    for i, run in enumerate(runs):
+        if len(run) < 2:
+            continue
+        geometry = (roads[i] if i < len(roads) else {}).get("geometry") or {}
+        path = geometry.get("coordinates", []) if geometry.get("type") == "LineString" else []
+        if len(path) >= 2 and all(_point(p) is not None for p in path) and all(p is not None for _, p in run):
+            road_paths[i] = [tuple(p) for p in path]
+    project, bounds = _projector(points + [p for path in road_paths.values() for p in path])
     background = _street_background(street_lookup(bounds), project, points) if street_lookup else ""
     shapes, straight, drawn_roads = [], [], []
     for i, run in enumerate(runs):
         if len(run) < 2:
             continue
         result = roads[i] if i < len(roads) else {}
-        geometry = result.get("geometry") or {}
-        path = geometry.get("coordinates", []) if geometry.get("type") == "LineString" else []
-        if len(path) >= 2 and all(_point(p) is not None for p in path) and all(p is not None for _, p in run):
+        path = road_paths.get(i)
+        if path:
             projected = [project(p) for p in path]
             shapes.append(f'<path class="print-route-road" d="{_line(projected)}" stroke="#333" stroke-width="3"/>')
             shapes.append(_arrows(projected))

@@ -79,6 +79,45 @@ class DispatchPrintMapTest(unittest.TestCase):
         self.assertEqual(road_lines[0].get("d").count("L"), 1)
         self.assertEqual(estimates[0].get("d").count("L"), 1)
 
+    def test_detour_between_close_pickups_stays_inside_the_printed_frame(self):
+        """수거지 두 곳은 약 90m 떨어져 있는데 도로는 북쪽으로 약 330m 돌아가는 경우: 돌아가는 길과 진행 화살표가 종이 안에 있어야 한다."""
+        a, b = (126.9200, 35.1500), (126.9210, 35.1500)  # 동서 약 91m
+        north = 35.1500 + 330 / 111_320  # 북쪽 약 330m
+        coordinates = [list(a), [126.9200, north], [126.9205, north + 0.0002], [126.9210, north], list(b)]
+        road = {"source": "OSRM", "geometry": {"type": "LineString", "coordinates": coordinates}, "distance_km": 0.75}
+        html = route_figure([[("1", a), ("2", b)]], geographic=True, roads=[road])
+        svg = ElementTree.fromstring(html).find(".//svg")
+        width, height = (float(v) for v in svg.get("viewBox").split()[2:])
+        line = svg.find(".//*[@class='print-route-road']")
+        xy = [(float(x), float(y)) for x, y in re.findall(r"(-?[\d.]+) (-?[\d.]+)", line.get("d"))]
+        self.assertEqual(len(xy), len(coordinates))
+        for x, y in xy:
+            self.assertTrue(8 <= x <= width - 8 and 8 <= y <= height - 8, f"도로 곡선이 인쇄 범위 밖: {(x, y)}")
+        arrows = svg.findall(".//*[@class='print-route-arrow']")
+        self.assertTrue(arrows)
+        for arrow in arrows:
+            x, y = (float(v) for v in re.search(r"translate\((-?[\d.]+) (-?[\d.]+)\)", arrow.get("transform")).groups())
+            self.assertTrue(8 <= x <= width - 8 and 8 <= y <= height - 8, f"진행 화살표가 인쇄 범위 밖: {(x, y)}")
+        marks = {m.text: m for m in svg.findall(".//text[@class='print-route-stop']")}
+        self.assertEqual(set(marks), {"1", "2"})
+        circles = svg.findall(".//circle")
+        self.assertEqual(len(circles), 2, "가까운 두 수거지도 따로 표시")
+        for circle in circles:
+            self.assertTrue(0 <= float(circle.get("cx")) <= width and 0 <= float(circle.get("cy")) <= height)
+        self.assertNotIn("126.92", html)
+
+    def test_undrawn_road_geometry_does_not_change_the_extent(self):
+        """그리지 않는 경로(위치 없는 수거지가 낀 구간·형식이 틀린 경로)는 인쇄 범위에 넣지 않는다."""
+        far = {"source": "OSRM", "geometry": {"type": "LineString", "coordinates": [[126.5, 35.0], [127.4, 35.9]]}}
+        base = ElementTree.fromstring(route_figure([VISITS[:2]], geographic=True)).findall(".//circle")
+        for roads in ([{"geometry": {"type": "LineString", "coordinates": [[126.5, 35.0], [999, 35.9]]}}], [{"geometry": {"type": "Point"}}]):
+            circles = ElementTree.fromstring(route_figure([VISITS[:2]], geographic=True, roads=roads)).findall(".//circle")
+            self.assertEqual([(c.get("cx"), c.get("cy")) for c in circles], [(c.get("cx"), c.get("cy")) for c in base])
+        gap = [VISITS[0], ("2", None), VISITS[2]]
+        alone = ElementTree.fromstring(route_figure([gap], geographic=True)).findall(".//circle")
+        circles = ElementTree.fromstring(route_figure([gap], geographic=True, roads=[far])).findall(".//circle")
+        self.assertEqual([(c.get("cx"), c.get("cy")) for c in circles], [(c.get("cx"), c.get("cy")) for c in alone])
+
 
 class DispatchSheetMapTest(unittest.TestCase):
     depot = {"lon": 126.81, "lat": 35.29}
@@ -129,6 +168,41 @@ class DispatchSheetMapTest(unittest.TestCase):
                 self.assertGreater(abs(float(markers[0].get("cy")) - float(markers[1].get("cy"))), 100)
                 for style in ("road", "arrow", "straight"):
                     self.assertIsNone(figure.find(f".//*[@class='print-route-{style}']"))
+
+    def test_detour_is_inside_the_sheet_map_while_unload_and_depot_stay_outside(self):
+        """실제 인쇄 경로: 수거지 사이 우회 도로는 종이 안에, 멀리 있는 하차지·차고지는 계속 범위 밖(보호 인쇄는 위치 공개 설정대로)."""
+        a, b = (126.9200, 35.1500), (126.9210, 35.1500)
+        north = 35.1500 + 330 / 111_320
+        detour = {"source": "OSRM", "distance_km": 0.75, "toll_excluded": True,
+                  "geometry": {"type": "LineString", "coordinates": [list(a), [126.9200, north], [126.9210, north], list(b)]}}
+        stops = [self.stop(1, a), self.stop(2, b, {**self.unload, "final": True})]
+        for protected, positions in ((False, False), (True, True)):
+            with self.subTest(protected=protected),                     patch.object(server.S, "local_osrm", return_value=("http://127.0.0.1:1/", "READY")),                     patch.object(server.routing, "road_path", return_value=detour) as lookup:
+                sheet = {"work_date": "2099-01-01", "crew": "가상 팀", "assign_ver": 1, "fee_version": "시험", "printed_at": "09:00",
+                         "stops": stops, "final_unload": None, "map_route": {"depot": self.depot, "end": self.depot, "complete": True}}
+                handler = Mock()
+                handler._batch_print_access.return_value = None
+                with patch.object(server.S, "one", return_value={"id": "batch", "crew_id": "crew", "status": "ACTIVE"}),                         patch.object(server.S, "dispatch_sheet", return_value=sheet),                         patch.object(server.DW, "road_history_basis", return_value={}),                         patch.object(server.AS, "print_sheet_stamp", return_value="unchanged"):
+                    server.Handler.print_page(handler, "batch", mode="protected" if protected else "plain",
+                                              route_mode="positions" if positions else None)
+                page = handler.send_bytes.call_args.args[0].decode()
+                figure = ElementTree.fromstring(re.search(r'<section\b[^>]*class="print-route"[^>]*>.*?</section>', page, re.DOTALL).group())
+                lookup.assert_called_once()
+                self.assertEqual(len(lookup.call_args.args[0]), 2, "도로 조회는 수거지 두 곳 사이만(하차지·차고지 없음)")
+                svg = figure.find(".//svg")
+                width, height = (float(v) for v in svg.get("viewBox").split()[2:])
+                line = svg.find(".//*[@class='print-route-road']")
+                for x, y in re.findall(r"(-?[\d.]+) (-?[\d.]+)", line.get("d")):
+                    self.assertTrue(0 <= float(x) <= width and 0 <= float(y) <= height, f"우회 경로가 종이 밖: {(x, y)}")
+                self.assertTrue(svg.findall(".//*[@class='print-route-arrow']"))
+                self.assertEqual(len(svg.findall(".//circle")), 2, "하차지·차고지는 지도에 찍지 않음")
+                for raw in ("126.81", "35.29", "127.05", "35.02", "126.92"):
+                    self.assertNotIn(raw, ElementTree.tostring(figure, encoding="unicode"))
+        # 보호 인쇄에서 위치 공개를 고르지 않으면 지금처럼 순서만 인쇄하고 도로를 조회하지 않는다
+        with patch.object(server.routing, "road_path", return_value=detour) as lookup:
+            page, figure = self.print_sheet(stops, protected=True)
+        lookup.assert_not_called()
+        self.assertIsNone(figure.find(".//svg"))
 
     def test_protected_order_shows_only_pickups_and_no_coordinates(self):
         stops = [self.stop(2, (126.92, 35.15), self.unload), self.stop(4, (126.921, 35.151))]

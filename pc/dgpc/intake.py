@@ -59,6 +59,25 @@ def build_items(items: list[dict], con=None) -> list[dict]:
     return out
 
 
+def _coord_pair(lat, lon) -> tuple[float | None, float | None]:
+    """화면·휴대폰에서 받은 배출 위치. 둘 다 비었으면 위치 미지정(None, None), 아니면 위도·경도가 함께 있고 범위 안이어야 한다.
+    한쪽만 있는 좌표를 저장하면 그 접수 하나 때문에 그날 배차 계산 전체가 멈춘다."""
+    blank = lambda v: v is None or (isinstance(v, str) and not v.strip())  # noqa: E731
+    if blank(lat) and blank(lon):
+        return None, None
+    if blank(lat) or blank(lon):
+        raise UserError("배출 위치는 위도와 경도를 함께 지정해 주세요. 한쪽만 있어 저장하지 않았습니다(지도에서 다시 지정하거나 위치를 비우세요).")
+    try:
+        if isinstance(lat, bool) or isinstance(lon, bool):
+            raise ValueError
+        la, lo = float(lat), float(lon)
+    except (TypeError, ValueError):
+        raise UserError("배출 위치의 위도·경도를 숫자로 지정해 주세요.") from None
+    if not geo.valid_point(la, lo):
+        raise UserError("배출 위치의 위도(−90~90)·경도(−180~180) 범위를 확인해 주세요.")
+    return la, lo
+
+
 def validate(data: dict) -> dict:
     d = {k: (data.get(k) or "").strip() if isinstance(data.get(k), str) or data.get(k) is None else data.get(k)
          for k in ("name", "phone", "address", "spot_note", "memo", "planned_date", "appt_start", "appt_end")}
@@ -83,9 +102,7 @@ def validate(data: dict) -> dict:
     if not re.fullmatch(r"[0-9]{1,4}", str(extra)) or int(extra) > 1440:
         raise UserError("추가 현장시간은 0~1440분 사이의 정수로 입력하세요.")
     d["extra_work_min"] = int(extra)
-    for k in ("lat", "lon"):
-        v = data.get(k)
-        d[k] = float(v) if v not in (None, "") else None
+    d["lat"], d["lon"] = _coord_pair(data.get("lat"), data.get("lon"))
     d["channel"] = (data.get("channel") or "전화").strip()
     if d["channel"] not in CHANNELS:
         raise UserError("접수 경로를 골라 주세요 (" + ", ".join(CHANNELS) + ").")
@@ -211,11 +228,18 @@ def update_request(con, rid: str, data: dict, reason: str) -> dict:
         flag = _after_close(con, rid)
         con.execute("INSERT INTO request_version VALUES (?,?,?,?,?)",
                     (rid, cur["req_ver"], json.dumps(_snapshot(con, rid), ensure_ascii=False), reason.strip(), now()))
+        # 위치 출처: 위치를 지우면 출처도 지우고, 위치가 바뀌면 새 출처, 그대로면 이전 출처
+        if d["lat"] is None:
+            geo_source = None
+        elif (d["lat"], d["lon"]) != (cur["lat"], cur["lon"]):
+            geo_source = data.get("geo_source") if data.get("geo_source") in ("MANUAL", "ADDR") else "MANUAL"
+        else:
+            geo_source = cur["geo_source"]
         con.execute("""UPDATE request SET req_ver=req_ver+1, name=?, phone=?, address=?, spot_note=?, memo=?, lat=?, lon=?,
-            geo_source=COALESCE(?, geo_source), planned_date=?, appt_start=?, appt_end=?, must_today=?, urgent=?, priority=?, updated_at=?,
+            geo_source=?, planned_date=?, appt_start=?, appt_end=?, must_today=?, urgent=?, priority=?, updated_at=?,
             dong=?, channel=?, extra_work_min=? WHERE id=?""",
                     (d["name"], d["phone"], d["address"], d["spot_note"], d["memo"], d["lat"], d["lon"],
-                     (data.get("geo_source") if data.get("geo_source") in ("MANUAL", "ADDR") else "MANUAL") if d["lat"] is not None and (d["lat"], d["lon"]) != (cur["lat"], cur["lon"]) else None,
+                     geo_source,
                      d["planned_date"] or None, d["appt_start"] or None, d["appt_end"] or None, d["must_today"], d["urgent"],
                      d["priority"], now(), dong, d["channel"],
                      d["extra_work_min"] if "extra_work_min" in data else cur["extra_work_min"], rid))
@@ -320,7 +344,7 @@ SORTABLE = {
     "fee": ("fee_final", True),                                           # 최종 금액(금액 미정은 맨 뒤)
     "pay": ("CASE pay_status " + " ".join(f"WHEN '{k}' THEN {i}" for i, k in enumerate(_PAY_ORDER)) + " END", True),
     "crew": ("(SELECT c.name FROM crew c WHERE c.id=request.active_crew_id)", True),  # 배정 팀 이름(미배정은 뒤)
-    "loc": ("(lat IS NOT NULL)", False),                                  # 오름 = 위치 없음 먼저
+    "loc": ("(lat IS NOT NULL AND lon IS NOT NULL)", False),                                  # 오름 = 위치 없음 먼저
 }
 
 
@@ -350,7 +374,7 @@ def _quick_sql(key: str) -> tuple[str, list]:
     t = today_kst()
     return {
         "TODAY": ("planned_date=?", [t]),
-        "NOLOC": ("lat IS NULL", []),
+        "NOLOC": ("(lat IS NULL OR lon IS NULL)", []),
         "FEE": ("fee_final IS NULL", []),
         "UNASSIGNED": ("status NOT IN ('DONE','CANCELLED') AND NOT EXISTS (SELECT 1 FROM active_assignment a WHERE a.request_id=request.id)", []),
         "REFUND": ("status='CANCELLED' AND pay_status='REFUND_NEEDED'", []),

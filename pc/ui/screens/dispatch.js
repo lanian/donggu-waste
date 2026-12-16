@@ -521,19 +521,21 @@ async function screenDispatch() {
         x.unload_after ? h('div', { class: 'stopline unload' }, h('span', { class: 's' }, '⇩'), h('span', { class: 't' }, `${x.unload_after.label} ${x.unload_after.final ? '최종 하차' : finalReturn ? '중간 하차' : '하차'}`, h('br'),
           h('span', { class: 'muted' }, `${x.unload_after.eta ? '도착 ' + x.unload_after.eta : '시간 재계산 필요'} · 약 ${loadAmount(x.unload_after.volume_m3, x.unload_kg)} 비움 · ${x.unload_after.minutes}분`))) : null]),
       rt.stops.length && (rt.end_load_m3 || rt.end_load_kg) ? h('p', { class: 'muted small' }, `마지막에 실려 있는 양(추정) ${loadAmount(rt.end_load_m3, rt.end_load_kg)}`) : null));
-    const noLoc = p.unassigned.filter((u) => R[u.request_id] && R[u.request_id].lat == null).length;
+    // 위치 없음: 두 좌표가 모두 없거나, 이전 자료에 한쪽만 남은 불완전 좌표(그 건만 미배정으로 남고 나머지는 계산됨)
+    const lacksLoc = (q) => q.lat == null || q.lon == null;
+    const noLoc = p.unassigned.filter((u) => R[u.request_id] && lacksLoc(R[u.request_id])).length;
     const un = h('div', { class: 'card' }, h('h2', {}, `미배정 ${p.unassigned.length}건`),
       noLoc ? h('div', { class: 'row' }, btn(`위치 없는 ${noLoc}건 주소 자료로 찾기`, wrap(async () => { const g = await post('geocode/missing', { date: s.date }); if (!current() || s.plan !== p) return; toast(`찾음 ${g.found}건 · 못 찾음 ${g.missing}건.`); if (p.adjusted) { p.revision++; p.needsReview = true; clearTimes(); draw(); } else await calc(); }, msg), 'small'),
         h('span', { class: 'muted' }, '찾은 위치는 건물 출입구 기준입니다.')) : null, ...p.unassigned.map((u, i) => h('div', { class: 'stopline' },
         h('span', { class: 't' }, R[u.request_id] ? `${R[u.request_id].receipt_no} · ${R[u.request_id].name} · ${R[u.request_id].address}` : u.request_id, h('br'), h('span', { class: 'muted' }, u.reason), map.visitButton(u.request_id, '지도에서 보기', 'small route-map-link')),
-      R[u.request_id] && R[u.request_id].lat == null ? btn('위치 지정', () => go(`#/request/${u.request_id}`), 'small') : null,
+      R[u.request_id] && (lacksLoc(R[u.request_id]) || /위치 확인 필요/.test(u.reason || '')) ? btn('위치 지정', () => go(`#/request/${u.request_id}`), 'small') : null,
       R[u.request_id] ? btn('다른 날로 미루기', wrap(async () => {
         const r = await postponeDlg([u.request_id], R[u.request_id].dong, s.date, `${R[u.request_id].name} · ${R[u.request_id].address}`);
         if (!r) return;
         if (!current() || s.plan !== p) return;
         p.unassigned = p.unassigned.filter((row) => row.request_id !== u.request_id); p.revision++; p.needsReview = true; p.history = []; clearTimes(); draw();
       }, msg), 'small') : null,
-      h('select', { class: 'small', disabled: p.busy || !R[u.request_id] || R[u.request_id].lat == null, 'aria-label': '팀에 넣기', onchange: (e) => { if (e.target.value === '' || !remember()) return; const [x] = p.unassigned.splice(i, 1); clearUnload(+e.target.value); p.routes[+e.target.value].stops.push({ request_id: x.request_id, eta: '' }); clearTimes(); draw(); focusStop(x.request_id); } },
+      h('select', { class: 'small', disabled: p.busy || !R[u.request_id] || lacksLoc(R[u.request_id]) || /위치 확인 필요/.test(u.reason || ''), 'aria-label': '팀에 넣기', onchange: (e) => { if (e.target.value === '' || !remember()) return; const [x] = p.unassigned.splice(i, 1); clearUnload(+e.target.value); p.routes[+e.target.value].stops.push({ request_id: x.request_id, eta: '' }); clearTimes(); draw(); focusStop(x.request_id); } },
         h('option', { value: '' }, '팀에 넣기…'), ...p.routes.map((o, oi) => h('option', { value: oi, disabled: !!R[u.request_id] && !!requiredCrew(R[u.request_id]) && requiredCrew(R[u.request_id]) !== o.crew_id }, o.crew_name))))));
     const adjReason = h('input', { 'aria-label': '노선 조정 사유', placeholder: '조정 사유 (예: 골목 진입 불가로 순서 변경)', value: p.adjustReason || '', style: 'flex:1;min-width:180px', oninput: (e) => { p.adjustReason = e.target.value; } });
     const crewStale = crewKey(p.crewIds) !== crewKey(selectedCrews());

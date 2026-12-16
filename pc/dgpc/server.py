@@ -1952,6 +1952,11 @@ class Handler(BaseHTTPRequestHandler):
         d = self.json_body()
         return S.close_day(self.c, d.get("date", ""), d.get("note", ""), d.get("close_secs"), client_req_id=d.get("client_req_id"))
 
+    @endpoint("POST", "close/backup", WORK)
+    def ep_close_backup(self, qs):
+        """단독 마감 회차의 자동 백업 다시 시도(마감·이월은 새로 만들지 않음)."""
+        return S.retry_close_backup(self.c, self.json_body().get("date", ""))
+
     @endpoint("POST", "close/approve", REVIEW)
     def ep_close_approve(self, qs):
         """마감 확인(팀장)."""

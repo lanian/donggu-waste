@@ -2718,6 +2718,7 @@ def v13_refactor():
         ("POST", ("route-path",), ("ADMIN", "INTAKE", "FIELD", "LEAD")),
         ("GET", ("road-rules", "road-rules/roads"), ("ADMIN",)),
         ("POST", ("road-rules/preview", "road-rules/apply", "road-rules/rollback"), ("ADMIN",)),
+        ("POST", ("close/backup",), ("ADMIN", "INTAKE")),  # 단독 마감 회차의 자동 백업 다시 시도
         ("POST", ("guest-lists", "guest-work-lists", "guest-work-preview", "guest-work-apply"), ("ADMIN", "INTAKE")),  # 미등록폰 조회용 배차 발급
         ("POST", ("import/field-intakes",), ("ADMIN", "INTAKE")),
         ("GET", ("peer/status", "peer/local-addresses", "peer/pair"), ("ADMIN",)),

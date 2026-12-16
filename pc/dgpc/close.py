@@ -277,12 +277,16 @@ def day_summary(con, work_date: str, crew_id: str | None = None) -> dict:
         live = [r for r in lst if r["status"] != "CANCELLED"]
         dongs.append({"dong": name or None, "total": len(live), "done": sum(r["status"] == "DONE" for r in live), "open": sum(r["status"] != "DONE" for r in live),
                       "limit": None, "limit_m3": None, "m3": None, "crew": None, "working": True})
-    closes = rows(con, """SELECT id, seq, closed_at, closed_by, note, carried_json, status, approved_by, approved_at, approve_note, approval_required
+    closes = rows(con, """SELECT id, seq, closed_at, closed_by, note, carried_json, status, approved_by, approved_at, approve_note, approval_required,
+            json_extract(summary_json, '$.completion') AS completion
         FROM day_close_log WHERE work_date=? AND (? IS NULL OR office_scope=? OR office_scope IS NULL)
         ORDER BY seq""", (work_date, scope, scope))
     for c in closes:
         c["carried"] = len(json.loads(c.pop("carried_json") or "[]"))
         c["approval_required"] = bool(c["approval_required"])
+        # 단독 마감 회차: 마감 뒤 자동 백업 결과(성공·파일·실패 사유)를 회차와 함께 보여 준다. 팀장 확인 회차는 확인 때 백업하므로 없음
+        completion = c.pop("completion")
+        c["backup"] = None if c["approval_required"] else _round_backup(completion)
     cap = area.capacity_settings(con)
     crews_nr = _missing_teams(result_recovery)
     archive = close_receipt_view.archive(con, work_date) if not office and not scoped else None
@@ -320,6 +324,41 @@ def close_day(con, work_date: str, note: str = "", close_secs=None, *, client_re
         _set_completion(con, round_key, {"pii_purge": None, "backup": {"ok": False,
             "error": "마감은 기록되었습니다. 자동 백업 완료 여부는 설정 → 백업의 실행 결과와 보관 목록에서 확인해 주세요."}})
     return {**result, **_finish_close(con, "CLOSE_SOLO", round_key)}
+
+
+def _round_backup(completion_json) -> dict | None:
+    """회차에 남긴 자동 백업 결과에서 화면에 보일 것만(성공 여부·파일 이름·실패 사유). 기록이 없으면 None."""
+    try:
+        backup = (json.loads(completion_json) or {}).get("backup") if completion_json else None
+    except ValueError:
+        return None
+    return {k: backup[k] for k in ("ok", "file", "error") if k in backup} if isinstance(backup, dict) else None
+
+
+def retry_close_backup(con, work_date: str) -> dict:
+    """단독 마감 회차의 자동 백업만 다시 실행한다. 마감 회차와 이월은 새로 만들지 않고, 그 회차에 남긴 백업 결과만 바꾼다.
+    이미 백업이 끝난 회차면 새 백업을 만들지 않고 그 결과를 돌려준다(already)."""
+    with tx(con):
+        c = close_info(con, work_date)
+        if not c:
+            raise UserError("아직 마감 기록이 없습니다. 먼저 마감을 기록하세요.")
+        if c["approval_required"]:
+            raise UserError("팀장 확인을 받는 회차는 팀장 확인 때 백업합니다. 백업만 따로 하려면 설정 → 백업에서 실행하세요.")
+        round_key = (work_date, c["seq"])
+        saved = _round_backup(one(con, "SELECT json_extract(summary_json, '$.completion') AS completion FROM day_close_log WHERE id=?", (c["id"],))["completion"])
+        if saved and saved.get("ok"):
+            return {"work_date": work_date, "seq": c["seq"], "backup": saved, "already": True}
+    out = {}
+
+    def record_result(result):
+        out["backup"] = {k: v for k, v in result.items() if k in ("ok", "file", "error")}
+        con.execute("""UPDATE day_close_log SET summary_json=json_set(summary_json, '$.completion',
+            json_set(COALESCE(json_extract(summary_json, '$.completion'), json('{}')), '$.backup', json(?))) WHERE work_date=? AND seq=?""",
+                    (json.dumps(out["backup"], ensure_ascii=False), *round_key))
+
+    _bk.make_auto(con, "CLOSE_SOLO_RETRY", on_record=record_result)
+    return {"work_date": work_date, "seq": c["seq"], "already": False,
+            "backup": out.get("backup") or {"ok": False, "error": "자동 백업 결과를 확인하지 못했습니다. 설정 → 백업의 실행 결과를 확인해 주세요."}}
 
 
 def _set_completion(con, round_key, completion):

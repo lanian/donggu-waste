@@ -75,7 +75,7 @@ from dgpc.assign import (
     release_info, make_bundle, confirm_receipt, add_unload, list_unloads, load_check, dispatch_sheet,
 )
 from dgpc.close import (
-    CARRY_KIND, carry_candidates, _carry, _post_close_edits, crews_without_result, day_summary, close_day, approve_close,
+    CARRY_KIND, carry_candidates, _carry, _post_close_edits, crews_without_result, day_summary, close_day, approve_close, retry_close_backup,
 )
 from dgpc.reports import (
     EXPORT_COLS, STATUS_LABEL, PAY_LABEL, _export_rows, _export_line, _export_row, export_requests, print_requests, STATS_BASIS, _basis_date,

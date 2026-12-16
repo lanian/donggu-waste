@@ -111,7 +111,7 @@ async function screenRequests() {
       h('td', {}, progressCell(r), r.state.contact !== 'NOT_CONTACTED' ? chip(CONTACT[r.state.contact]) : null, r.must_today ? chip('오늘 필수', 'warn') : null,
         (r.warnings || []).length ? h('span', { class: 'chip bad', title: r.warnings.join(' ') }, '관할 확인') : null, r.channel && r.channel !== '전화' ? chip(r.channel) : null),
       h('td', {}, r.status === 'CANCELLED' ? null : r.state.fee.final == null ? chip('금액 확인 대기', 'warn') : won(r.state.fee.final)),
-      h('td', { class: 'c' }, r.lat == null ? chip('위치 없음', 'warn') : '✓'),
+      h('td', { class: 'c' }, r.lat == null && r.lon == null ? chip('위치 없음', 'warn') : r.lat == null || r.lon == null ? chip('위치 확인 필요', 'bad') : '✓'),
       h('td', {}, r.assigned_to ? `${r.assigned_to.name} ${r.assigned_to.work_date}` : ''))) : [h('tr', {}, h('td', { colspan: COLS.length, class: 'muted' }, f.q ? `'${f.q}'에 맞는 접수가 없습니다. 초성(예: ㄱㅅ)이나 전화번호 뒷자리로도 찾을 수 있습니다.` : '해당 접수가 없습니다. ', !f.q && work ? h('a', { href: '#/request/new' }, '전화 접수 등록 →') : null))]));
     const sizeSel = h('select', { 'aria-label': '쪽당 건수', onchange: (e) => { f.size = +e.target.value; f.page = 1; reload(); } }, ...[20, 50, 100, 200].map((n) => h('option', { value: n, selected: n === f.size }, `${n}건씩`)));
     pager.replaceChildren(btn('‹ 이전', () => { f.page = res.page - 1; reload(); }, 'small', { disabled: res.page <= 1 }), h('span', { class: 'pg' }, `${res.page} / ${res.pages}쪽`),

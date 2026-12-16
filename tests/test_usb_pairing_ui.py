@@ -101,3 +101,7 @@ class UsbPairingUI(unittest.TestCase):
                 with page.expect_response(lambda r: r.url.endswith("/approval/setup/start")):
                     dialog.get_by_role("button", name="설정 QR 받기").click()
             self.assertEqual(proofs, ["12345-67890-ABDEF-12345", "012345"])
+
+
+if __name__ == "__main__":
+    unittest.main()

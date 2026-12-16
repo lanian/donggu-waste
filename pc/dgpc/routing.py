@@ -32,7 +32,7 @@ from pathlib import Path
 
 from ortools.constraint_solver import pywrapcp, routing_enums_pb2
 
-from dgpc import external as X, osrm
+from dgpc import external as X, geo, osrm
 from dgpc.core import UserError
 from dgpc.paths import resource_root
 
@@ -147,6 +147,20 @@ def _pickup_location(request) -> tuple[str, str, bool] | None:
     if shared_entrance and not named_spot:
         return None
     return address, spot, bool(address and named_spot)
+
+
+NO_LOCATION_REASON = "배출 위치 좌표가 없음 (위치 지정 필요)"
+BAD_LOCATION_REASON = "배출 위치 좌표가 불완전함 — 위도·경도 한쪽이 없거나 범위 밖 (위치 확인 필요)"
+
+
+def _located(request) -> bool:
+    """배차 계산에 쓸 수 있는 위치인지: 위도·경도가 둘 다 있고 범위 안."""
+    return geo.valid_point(request.get("lat"), request.get("lon"))
+
+
+def _no_location(request) -> bool:
+    """위치를 아직 지정하지 않은 정상 접수(두 좌표가 모두 없음)."""
+    return request.get("lat") is None and request.get("lon") is None
 
 
 def hhmm(m: int) -> str:
@@ -589,8 +603,9 @@ def plan(requests: list[dict], crews: list[dict], depot: dict, *, osrm_url: str 
             for rid in ids:
                 if not isinstance(rid, str) or rid not in by_id or rid in fixed_crews:
                     raise UserError('없는 접수 또는 중복 접수가 포함되어 있습니다. 목록을 다시 확인하세요.')
-                if by_id[rid].get('lat') is None or by_id[rid].get('lon') is None:
-                    raise UserError('위치 없는 접수는 먼저 배출 위치를 지정하세요.')
+                if not _located(by_id[rid]):
+                    raise UserError('위치 없는 접수는 먼저 배출 위치를 지정하세요.' if _no_location(by_id[rid])
+                                    else '배출 위치 좌표가 불완전한 접수가 있습니다. 접수 상세에서 위치를 다시 지정하세요.')
                 if required_crew.get(rid) not in (None, cid):
                     raise UserError('이 동의 고정 담당 수거팀으로 배정하세요.')
                 fixed_crews[rid] = cid
@@ -598,8 +613,9 @@ def plan(requests: list[dict], crews: list[dict], depot: dict, *, osrm_url: str 
             raise UserError('재계산할 접수를 하나 이상 배정하세요.')
         excluded = [{'request_id': r['id'], 'reason': '담당자가 이번 추천안에서 제외', 'must_today': bool(r.get('must_today'))} for r in requests if r['id'] not in fixed_crews]
         requests = [r for r in requests if r['id'] in fixed_crews]
-    unassigned = excluded + [{"request_id": r["id"], "reason": "배출 위치 좌표가 없음 (위치 지정 필요)",
-                              **({"must_today": True} if r.get("must_today") else {})} for r in requests if r.get("lat") is None]
+    # 위치가 없거나(둘 다 없음) 불완전한(한쪽만 있음·범위 밖) 접수는 그 건만 미배정으로 남기고 나머지는 끝까지 계산한다
+    unassigned = excluded + [{"request_id": r["id"], "reason": NO_LOCATION_REASON if _no_location(r) else BAD_LOCATION_REASON,
+                              **({"must_today": True} if r.get("must_today") else {})} for r in requests if not _located(r)]
     selected = {c['id'] for c in crews}
     unavailable = {}
     for r in requests:
@@ -612,8 +628,8 @@ def plan(requests: list[dict], crews: list[dict], depot: dict, *, osrm_url: str 
         elif team is not None and team not in selected:
             unavailable[rid] = '이 동의 담당 수거팀이 선택되지 않았거나 사용 중지 상태입니다.'
     unassigned.extend({'request_id': r['id'], 'reason': unavailable[r['id']],
-                       **({'must_today': True} if r.get('must_today') else {})} for r in requests if r['id'] in unavailable and r.get('lat') is not None)
-    reqs = [r for r in requests if r.get("lat") is not None and r['id'] not in unavailable]
+                       **({'must_today': True} if r.get('must_today') else {})} for r in requests if r['id'] in unavailable and _located(r))
+    reqs = [r for r in requests if _located(r) and r['id'] not in unavailable]
     depots = {c['id']: dict((crew_depots or {}).get(c['id']) or depot) for c in crews}
     if not crews:
         return {"routes": [], "unassigned": unassigned + [{"request_id": r["id"], "reason": "선택한 팀이 없음"} for r in reqs],

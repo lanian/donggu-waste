@@ -191,9 +191,32 @@ async function screenRequest(id, focusField = '') {
     F.lat.value = ''; F.lon.value = ''; geoSource = null;
     if (setPin) setPin(null, null, false);
   };
+  // 지도에서 직접 지정한 위치(MANUAL)는 주소를 바꿔도 자동으로 지우지 않는다(같은 장소의 주소 표기만 고치는 일이 흔함).
+  // 대신 그 위치를 어느 주소에서 정했는지 기억해 두고, 주소가 달라졌으면 저장 전에 [위치 다시 지정]·[기존 위치 유지] 가운데 하나를 고르게 한다.
+  // 고르지 않으면 저장하지 않는다 — 다른 장소로 바꾼 접수가 예전 위치로 배차되지 않게.
+  const pinKey = (v) => String(v || '').replace(/\s+/g, ' ').trim();
+  let pinAddress = fromDraft && fromDraft.pinAddress != null ? fromDraft.pinAddress : (geoSource === 'MANUAL' && r.lat != null && r.lon != null ? pinKey(r.address) : '');
+  const pinBox = h('div', { class: 'pin-check', 'aria-live': 'polite' });
+  const pinStale = () => geoSource === 'MANUAL' && !!F.lat.value && !!F.lon.value && !!pinAddress && pinKey(F.address.value) !== pinAddress;
+  const bindPin = () => { pinAddress = pinKey(F.address.value); syncPinCheck(); };
+  function syncPinCheck() {
+    if (!pinStale()) { pinBox.replaceChildren(); return; }
+    if (pinBox.childNodes.length) return;
+    pinBox.replaceChildren(h('div', { class: 'notice warn', role: 'group', 'aria-label': '지정한 위치 확인' },
+      h('strong', {}, '주소가 바뀌었습니다. 지도에서 직접 지정한 위치를 확인하세요. '),
+      '지금 위치는 바꾸기 전 주소에서 지정한 것입니다. 다른 장소로 바꿨으면 위치를 다시 지정하고, 같은 장소에서 주소 표기만 고쳤으면 기존 위치를 유지하세요. 고르기 전에는 저장되지 않습니다.',
+      h('div', { class: 'row' },
+        btn('위치 다시 지정', () => {
+          coordSeq++; coordTask = null; F.lat.value = ''; F.lon.value = ''; geoSource = null; pinAddress = '';
+          if (setPin) setPin(null, null, false);
+          geoMsg.textContent = '기존 위치를 지웠습니다. [주소로 위치 찾기]를 누르거나 지도를 눌러 바뀐 주소의 위치를 지정하세요.';
+          syncPinCheck(); saveDraft();
+        }, 'small primary'),
+        btn('기존 위치 유지 (같은 장소)', () => { bindPin(); geoMsg.textContent = '지도에서 지정한 기존 위치를 유지합니다.'; saveDraft(); }, 'small'))));
+  }
   F.address.addEventListener('input', () => {
     if (coordTask || geoSource === 'ADDR') geoMsg.textContent = '바뀐 주소의 배출 위치를 확인하세요.';
-    coordSeq++; coordTask = null; clearAddressPin();
+    coordSeq++; coordTask = null; clearAddressPin(); syncPinCheck();
   });
   // 주소 찾기: 도로명·지번·건물명(아파트)·초성 → 고르면 표준 주소·좌표·동을 채움
   const addrQ = h('input', { type: 'search', placeholder: '도로명·지번·건물명·아파트 (초성 가능, 예: ㄱㅅㅇㅍㅌ)', autocomplete: 'off', 'aria-label': '주소 찾기', role: 'combobox', 'aria-expanded': 'false', 'aria-controls': 'addr-sug' });
@@ -209,6 +232,7 @@ async function screenRequest(id, focusField = '') {
     if (x.address !== F.address.value) clearAddressPin();
     F.address.value = x.address;
     if (invalidControl === F.address && x.address.trim()) clearFieldError();
+    syncPinCheck();
     const known = x.dong && boot.dongs.some((d) => d.active && d.name === x.dong);
     selection.choose(known ? { dong: x.dong, source: ext ? 'JUSO' : 'ADDR' } : null);
     clearTimeout(addrT); jusoSeq++;
@@ -228,6 +252,7 @@ async function screenRequest(id, focusField = '') {
     if (lat != null) { F.lat.value = lat; F.lon.value = lon; geoSource = 'ADDR'; }
     geoMsg.textContent = lat != null ? `${x.kind} 찾기: ${x.address}${via} — 건물 출입구 기준이니 배출 위치를 지도에서 확인하세요.` : `${x.kind} 찾기: ${x.address} — ${note}`;
     if (setPin && lat != null) setPin(lat, lon, true);
+    syncPinCheck();
     saveDraft();
   });
   // 도로 이름만 맞은 결과(hint)는 고르면 검색어를 '도로명 '으로 채워 번호를 이어 적게 한다
@@ -285,6 +310,7 @@ async function screenRequest(id, focusField = '') {
     F.lat.value = g.lat; F.lon.value = g.lon; geoSource = 'ADDR';
     geoMsg.textContent = `${g.sigungu || ''} ${g.label}${g.exact ? '' : ' (부번 없이 본번으로 찾음)'} — 건물 출입구 기준이니 배출 위치를 지도에서 확인하세요.`;
     if (setPin) setPin(g.lat, g.lon, true);
+    syncPinCheck();
   }, geoMsg);
   setTimeout(async () => {
     try {
@@ -296,6 +322,7 @@ async function screenRequest(id, focusField = '') {
         const lat = Math.round(e.lngLat.lat * 1e6) / 1e6, lon = Math.round(e.lngLat.lng * 1e6) / 1e6;
         F.lat.value = lat; F.lon.value = lon; geoSource = 'MANUAL'; geoMsg.textContent = '지도에서 지정한 위치';
         setPin(lat, lon, false);
+        bindPin(); saveDraft();
       });
     } catch { mapBox.replaceChildren(h('p', { class: 'pad muted' }, '지도를 불러오지 못했습니다(인터넷 연결 확인). 위치는 나중에 지정해도 됩니다.')); }
   }, 0);
@@ -332,6 +359,12 @@ async function screenRequest(id, focusField = '') {
     if (saveTask) requestSaveTasks.set(reviewKey, saveTask);
     savingRequest = true; syncFieldReview();
     try {
+      if (pinStale()) {
+        syncPinCheck(); pinBox.scrollIntoView({ block: 'center' });
+        const first = pinBox.querySelector('button'); if (first) first.focus();
+        msg.textContent = '주소를 바꿨습니다. 지도에서 지정한 위치를 다시 지정하거나 [기존 위치 유지]를 고른 뒤 저장하세요.';
+        return;
+      }
       const address = F.address.value, locationVersion = coordSeq;
       const ready = await selection.settle();
       if (coordTask) await coordTask;
@@ -395,7 +428,7 @@ async function screenRequest(id, focusField = '') {
   const editable = r.status !== 'CANCELLED' && canWork();
   syncDongWarning();
   // 작성 중인 새 접수는 메모리에 담아 둔다
-  saveDraft = () => { if (isNew) intakeDraft = { r: { ...data(), must_today: F.must_today.checked ? 1 : 0, urgent: F.urgent.checked ? 1 : 0 }, items: items.map((i) => ({ ...i })), dongManual: selection.isManual(), dongResult }; syncFieldReview(); };
+  saveDraft = () => { if (isNew) intakeDraft = { r: { ...data(), must_today: F.must_today.checked ? 1 : 0, urgent: F.urgent.checked ? 1 : 0 }, items: items.map((i) => ({ ...i })), dongManual: selection.isManual(), dongResult, pinAddress }; syncFieldReview(); };
 
   // 유사 품목 적용: 표에 없는 품목(확인 대기)을 단가가 확정된 수수료표 행에 연결 (근거·확인자 기록)
   let linkOpen = null;
@@ -656,7 +689,7 @@ async function screenRequest(id, focusField = '') {
         h('div', { class: 'card' + (isNew ? ' intake-location' : '') }, h('h2', {}, isNew ? h('span', { class: 'intake-section-number', 'aria-hidden': 'true' }, '04') : null, '배출 위치'), h('p', { class: 'muted' }, jusoOn() ? '이 PC의 도로명주소 위치 자료나 [주소 찾기]의 행안부 결과로 찾거나 지도를 눌러 지정합니다. 행안부 검색에는 주소 찾기 칸의 검색어만 PC 서버가 보냅니다(이름·연락처는 보내지 않음).' : '이 PC에 넣어 둔 도로명주소 위치 자료로 찾거나 지도를 눌러 지정합니다. 주소는 외부로 보내지 않습니다.'),
           h('div', { class: 'row' }, btn('주소로 위치 찾기', findAddr, 'small'),
             editable && canWork() ? btn('VWorld 위치 참고', () => vworldDialog({ address: F.address.value, name: F.name.value }), 'small') : null, geoMsg),
-          mapBox, h('div', { class: 'row' }, '위도', F.lat, '경도', F.lon)))),
+          pinBox, mapBox, h('div', { class: 'row' }, '위도', F.lat, '경도', F.lon)))),
     staleNote,
     actionbar,
     lower);
@@ -696,7 +729,8 @@ async function screenRequest(id, focusField = '') {
       if (flagDiff.includes('must_today')) F.must_today.checked = !!mine.data.must_today;
       if (flagDiff.includes('urgent')) F.urgent.checked = !!mine.data.urgent;
       if (flagDiff.includes('priority')) F.priority.value = String(mine.data.priority ?? 0);
-      if (geoDiff && mine.data.lat != null) { F.lat.value = mine.data.lat; F.lon.value = mine.data.lon; geoSource = mine.data.geo_source; }
+      if (geoDiff && mine.data.lat != null) { F.lat.value = mine.data.lat; F.lon.value = mine.data.lon; geoSource = mine.data.geo_source; if (geoSource === 'MANUAL') pinAddress = pinKey(mine.data.address); }
+      syncPinCheck();
       if (itemsDiff) { items.splice(0, items.length, ...mine.data.items.map((i) => ({ ...(r.items.find((x) => x.line_id && x.line_id === i.line_id) || {}), ...i }))); drawItems(); }
       reason.value = mine.reason || ''; staleMine.delete(id); requestSaveFailures.delete(id); saveNeedsReview = false; mineBox.remove(); loadCal(); saveDraft(); toast('내가 적었던 값을 다시 넣었습니다. 확인하고 [수정 저장]을 누르세요.');
     };
