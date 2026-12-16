@@ -417,6 +417,8 @@ class PackTest(unittest.TestCase):
                     finally:
                         runtime.close()
 
+    # 동봉 OSRM은 Windows 작업 객체(kernel32) 안에서만 띄운다 — 다른 OS에서는 실행 함수까지 가지 않는다.
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows OSRM 실행 실패 상태')
     def test_spawn_error_stays_degraded_until_explicit_retry(self):
         import desktop_osrm
         with tempfile.TemporaryDirectory(prefix='dg osrm launch failure ') as directory:
