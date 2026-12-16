@@ -61,7 +61,8 @@ class SoloCloseBackupUI(unittest.TestCase):
             # 관리자가 백업 키를 만든 뒤 다시 시도 → 같은 회차의 백업이 완료로 바뀐다
             api(admin, url, "backup-key", {"password": "synthetic-backup-key-pass-123"})
             failed.get_by_role("button", name="백업 다시 시도", exact=True).click()
-            expect(page.locator('[data-close-backup="ok"]')).to_contain_text("1회차 자동 백업 완료")
+            # 실제 암호화 백업을 만들므로 기본 5초보다 오래 걸릴 수 있다(로컬 반복 실행에서 한 번 넘김)
+            expect(page.locator('[data-close-backup="ok"]')).to_contain_text("1회차 자동 백업 완료", timeout=30000)
             expect(failed).to_have_count(0)
             count, carried, backup, _ = state()
             self.assertEqual((count, carried, backup["ok"]), (1, 1, True))

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import logging
 import uuid
 
 from dgpc import area, backup as _bk, close_receipt_store, close_receipt_view, label_auto, peer_close as _peer, peer_records, privacy as _pv
@@ -14,6 +15,11 @@ from dgpc.derive import derive, payment_core, payment_status, prefetch, settled_
 from dgpc.devices import crew_request_ids
 from dgpc.intake import _snapshot
 from dgpc.results import field_intakes, list_conflicts
+
+LOG = logging.getLogger("dgpc")
+# 마감 뒤 보유기간 지난 개인정보 정리가 실패했을 때 담당자에게 보일 안내(마감 기록 자체는 남는다)
+PII_PURGE_FAILED = ("보유기간이 지난 개인정보를 이번 마감에서 정리하지 못했습니다. 마감 기록은 남았습니다. "
+                    "설정 → 개인정보에서 [파기 실행]을 다시 누르고, 계속 실패하면 운영 관리자에게 알리세요.")
 
 # ------------------------------------------------------------------ 일일 마감
 CARRY_KIND = {"RECEIVED": "미배정", "ASSIGNED": "결과 없음", "IN_PROGRESS": "최종 결과 없음", "PARTIAL": "일부 수거 · 재방문 약속 없음",
@@ -287,6 +293,7 @@ def day_summary(con, work_date: str, crew_id: str | None = None) -> dict:
         # 단독 마감 회차: 마감 뒤 자동 백업 결과(성공·파일·실패 사유)를 회차와 함께 보여 준다. 팀장 확인 회차는 확인 때 백업하므로 없음
         completion = c.pop("completion")
         c["backup"] = None if c["approval_required"] else _round_backup(completion)
+        c["pii_purge_error"] = _round_purge_error(completion)
     cap = area.capacity_settings(con)
     crews_nr = _missing_teams(result_recovery)
     archive = close_receipt_view.archive(con, work_date) if not office and not scoped else None
@@ -333,6 +340,15 @@ def _round_backup(completion_json) -> dict | None:
     except ValueError:
         return None
     return {k: backup[k] for k in ("ok", "file", "error") if k in backup} if isinstance(backup, dict) else None
+
+
+def _round_purge_error(completion_json) -> str | None:
+    """회차에 남긴 마감 뒤 개인정보 정리 실패 안내. 정리됐거나 기록이 없으면 None."""
+    try:
+        value = (json.loads(completion_json) or {}).get("pii_purge_error") if completion_json else None
+    except ValueError:
+        return None
+    return value if isinstance(value, str) else None
 
 
 def retry_close_backup(con, work_date: str) -> dict:
@@ -437,8 +453,12 @@ def _finish_close(con, reason, round_key=None):
     try:
         out["pii_purge"] = _pv.purge_pii(con, trigger=reason)["count"]
         _pv.purge_old_access(con)
-    except Exception:  # noqa: BLE001
+    except Exception as e:  # noqa: BLE001 — 정리가 실패해도 마감은 남기되, 조용히 넘기지 않는다(개인정보 보유기간 준수)
+        # 로그에는 예외 종류만 남긴다(메시지에 접수 내용이 섞일 수 있어 쓰지 않음)
+        LOG.error("마감 뒤 개인정보 정리 실패 (%s): %s", reason, type(e).__name__)
         out["pii_purge"] = None
+        out["pii_purge_error"] = PII_PURGE_FAILED
+
     def record_result(result):
         out["backup"] = {k: v for k, v in result.items() if k in ("ok", "file", "error")}
         if round_key:

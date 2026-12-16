@@ -83,6 +83,23 @@ class SoloCloseBackupTests(unittest.TestCase):
         with patch("dgpc.close._bk.make_auto", side_effect=completed):
             S.close_day(self.con, self.day)
         self.assertEqual(self.rounds()[-1]["backup"], {"ok": True, "file": "가상-backup.dgabk"})
+        self.assertIsNone(self.rounds()[-1]["pii_purge_error"], "정리가 끝난 회차에는 정리 실패 안내가 없음")
+
+    def test_pii_purge_failure_is_reported_not_swallowed(self):
+        """마감 뒤 보유기간 지난 개인정보 정리가 실패하면 마감은 남기되, 응답·회차·로그에 드러낸다(전에는 조용히 None)."""
+        self.solo()
+        self.request(planned_date=self.day)
+        boom = RuntimeError("가상 주민 이름이 섞인 예외 메시지")
+        with patch("dgpc.privacy.purge_pii", side_effect=boom), self.assertLogs("dgpc", level="ERROR") as logs:
+            result = S.close_day(self.con, self.day, "가상 단독 마감")
+        self.assertEqual(result["seq"], 1, "정리가 실패해도 마감 회차는 기록됨")
+        self.assertIsNone(result["pii_purge"])
+        self.assertIn("개인정보", result["pii_purge_error"])
+        self.assertIn("파기 실행", result["pii_purge_error"], "다시 실행할 곳을 알려 줌")
+        self.assertEqual(self.rounds()[-1]["pii_purge_error"], result["pii_purge_error"], "다시 열어도 그 회차에 정리 실패가 보임")
+        joined = "\n".join(logs.output)
+        self.assertIn("RuntimeError", joined)
+        self.assertNotIn("가상 주민", joined, "로그에는 예외 종류만 — 메시지에 섞인 접수 내용은 남기지 않음")
 
 
 if __name__ == "__main__":

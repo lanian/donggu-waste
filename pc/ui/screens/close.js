@@ -188,6 +188,10 @@ async function screenClose() {
     };
     // 단독 마감은 기록 직후 자동 백업한다. 마감은 저장됐는데 백업만 실패한 경우를 '단독 마감 완료' 한 줄로 덮지 않고
     // 같은 회차에 실패 사유·백업 설정·다시 시도를 함께 보여 준다(다시 시도는 백업만 하고 마감·이월은 새로 만들지 않는다).
+    // 마감 뒤 보유기간 지난 개인정보 정리가 실패한 회차: 마감은 남았지만 정리는 다시 해야 한다(조용히 넘기지 않음)
+    const purgeNotice = (c) => (c && c.pii_purge_error ? h('div', { class: 'notice bad', role: 'alert', 'data-close-purge': 'failed' },
+      h('strong', {}, `${c.seq}회차 `), c.pii_purge_error, ' ',
+      role === 'ADMIN' ? h('a', { href: '#/settings/privacy' }, '개인정보 설정 열기 →') : null) : null);
     const backupNotice = (c) => {
       if (!c || c.approval_required !== false || !c.backup) return null;
       if (c.backup.ok) return h('p', { class: 'small muted', 'data-close-backup': 'ok' }, `${c.seq}회차 자동 백업 완료${c.backup.file ? ' · ' + c.backup.file : ''}`);
@@ -232,7 +236,7 @@ async function screenClose() {
         d.working ? h('p', { class: 'notice warn small' }, `${s.date}은(는) ${d.working}입니다.`) : null,
         last ? h('p', {}, last.approval_required === false ? null : chip('마감 기록됨', 'ok'), roundStatus(last, true),
           ` ${last.seq}회차 · ${kst(last.closed_at)} · ${last.closed_by || '-'} ${last.note || ''}`) : null,
-        backupNotice(last)),
+        backupNotice(last), purgeNotice(last)),
       d.peer || d.receipt_archive ? peerSlot : null,
       h('section', { class: 'card', 'aria-label': '팀별 결과 회수' }, h('h2', {}, '팀별 결과 회수'),
         teams.length ? h('div', { class: 'tablewrap' }, h('table', { class: 'grid' },
@@ -265,12 +269,13 @@ async function screenClose() {
         const backupFailed = r.approval_required === false && r.backup && !r.backup.ok;
         toast(`${r.approval_required === false ? (backupFailed ? '단독 마감을 기록했습니다' : '단독 마감을 완료했습니다') : '마감을 기록했습니다'} (${r.seq}회차${r.carried.length ? ` · 이월 ${r.carried.length}건` : ''})`);
         if (backupFailed) toast(`자동 백업은 완료되지 않았습니다: ${r.backup.error || '사유 확인 필요'}`, true);
+        if (r.pii_purge_error) toast(r.pii_purge_error, true);
         (r.warnings || []).forEach((w) => toast(w, true)); load(true); refreshBadges(true);
       }), 'primary', { 'data-close-record': true })] : null,
         ['ADMIN', 'LEAD'].includes(role) && last && awaitsReview(last) ? btn('팀장 확인', wrap(async () => {
           const why = await modal({ title: `${s.date} 마감 확인 (${last.seq}회차)`, ok: '확인 기록', body: [h('p', {}, '담당자가 기록한 마감 내용(이월·수납 확인·마감 후 수정)을 검토했으면 확인을 기록합니다. 기록한 사람은 확인할 수 없습니다.'), h('label', { class: 'f' }, '메모', h('input', { id: 'approve-note', class: 'fill' }))],
             onOk: () => post('close/approve', { date: s.date, note: document.getElementById('approve-note').value }) });
-          if (why) { toast('마감을 확인했습니다'); load(true); }
+          if (why) { toast('마감을 확인했습니다'); if (why.pii_purge_error) toast(why.pii_purge_error, true); load(true); }
         }), 'primary', { 'data-close-approve': true }) : null,
         h('span', { class: 'muted' }, '미처리 건이 있어도 마감할 수 있습니다. 위 이월 대상은 마감 기록 때 다음 업무일로 옮겨집니다. 마감한 날의 접수·수납을 고치면 사유와 함께 "마감 후 수정"으로 남습니다.'))].filter(Boolean));
     updatePeer(d.peer, d.receipt_archive);
