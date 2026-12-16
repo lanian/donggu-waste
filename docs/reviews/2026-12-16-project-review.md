@@ -39,6 +39,7 @@
 | 3 | PC 구조 | `server.py`(3,335줄, 경로 214개) 안의 인쇄 HTML(배차표·접수증·배출표·월보)을 데이터만 받는 모듈로 분리. 개인정보 노출 경계와 빈값 처리를 단위 시험으로 확인할 수 있게 된다. `route_plan`의 첫 쓰기 잠금 구간에서 도로망·차고지 확인을 밖으로. | [서버](../../pc/dgpc/server.py) |
 | 3 | 시험 구조 | 공통 도우미 없음: 시험 파일을 라이브러리처럼 가져다 쓰고(`test_review_ui`만 102회) 브라우저 실행 형태가 6가지 이상. `tests/support/`로 모으기. | — |
 | 3 | 휴대폰 | 품목 규격이 null일 때 그대로 문구에 넣는 곳(`fees.js`·`fee-calculator.js`·`add.js`·`intake.js` 등). 지금 자료에는 null이 없어 증상은 없음. 공통 `itemLabel()`로. | [11/24 빈값 검토](2026-11-24-null-display-review.md) |
+| 3 | CI | 실행기의 외부 apt 저장소 오류(403)로 화면 시험 하나가 브라우저 설치에서 멈췄다. 설치 단계를 한 번 다시 시도하거나 `--with-deps` 대신 필요한 패키지만 설치하는 방안. 지금은 실패한 작업만 재실행하면 된다. | [CI](../../.github/workflows/ci.yml) |
 | 3 | 저장소 | `.gitattributes`가 없어 작업 폴더에 CRLF·LF가 섞인다. | — |
 
 ## 검토 방법과 확인 범위
@@ -55,4 +56,13 @@
 | PC 화면 | `e2e_pc.py`, `test_solo_close_ui.py`, `test_solo_close_backup_ui.py`, `test_request_pin_recheck_ui.py`, `test_review_recovery_ui.py`, `test_usb_pairing_ui.py` |
 | 휴대폰 화면 | `e2e.py`, `test_workflow.py`, `test_mobile_save_notice.py`, `test_mobile_result_release.py`, `test_mobile_review_fixes.py` |
 
-GitHub CI(Linux)는 아직 돌지 않았다. 브랜치를 원격에 올린 뒤 확인해야 한다.
+### GitHub CI
+
+브랜치를 원격에 올려 CI를 수동 실행했다(브랜치 실행이라 Pages 배포는 건너뜀).
+
+- 첫 실행(`6091bfa`): 118개 작업 통과, 실패 2개.
+  - **단위·로직(Linux)**: `test_osrm_runtime.py`가 실패했다. 원인은 이번 작업 이전의 미검증 커밋 `cb97e35`(0.14.6x)였다. 새 시험을 기존 시험의 `@skipUnless(win32)` 줄과 함수 사이에 끼워 넣어 표시가 새 시험으로 옮겨 갔다. Windows에서는 건너뛰지 않는 시험이라 로컬에서는 드러나지 않았다. `c64a806`에서 표시를 되돌렸다.
+  - **`test_local_intake_file`**: 시험 코드와 무관하다. 실행기의 `packages.microsoft.com` 저장소가 403을 내 `playwright install --with-deps`가 멈췄다.
+- 재실행(`c64a806`): 122개 작업 모두 통과(배포만 건너뜀). 이번에 CI에 넣은 시험과 `check_test_lists.py`도 포함한다.
+
+원격에 없던 0.14.66~0.14.72 커밋이 이 실행으로 처음 Linux CI를 거쳤고, 위의 `cb97e35` 한 건이 걸렸다. CI를 거치지 않은 채 쌓인 커밋에서 실제로 문제가 나온 셈이므로, 다음부터는 브랜치를 올려 CI를 먼저 돌리는 편이 안전하다.
