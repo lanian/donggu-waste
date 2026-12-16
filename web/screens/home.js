@@ -4,7 +4,7 @@ import * as S from '../store.js';
 import { deriveStop } from '../fees.js';
 import { photoRecovery } from '../field.js';
 import { finalUnloadState, TOLL_GUIDANCE } from '../final-unload.js';
-import { appLogo, btn, commit, flushSteps, go, h, isSolo, lockNow, mdOf, outbox, pcStops, pcWorkDate, pendingPhotos, render, saveFailed, st, tabBar, themeToggle, toast, todayKST, ui } from '../core.js';
+import { appLogo, btn, commit, flushSteps, go, h, isSolo, lockNow, mdOf, outbox, pcStops, pcWorkDate, pendingPhotos, render, saveFailed, savedToast, st, tabBar, themeToggle, toast, todayKST, ui } from '../core.js';
 import { navBtn, unloadLoc } from '../widgets.js';
 import { screenMode } from './mode.js';
 import { fieldIntakeRoute, guestRecordSummary, loadGuestList, openGuestRecords, startGuestDispatch } from './guest-list.js';
@@ -198,7 +198,7 @@ async function screenHome() {
     const canReorder = ui.filter === 'ALL' && !ui.stopQ && !ui.dong && stops.length > 1;
     if (canReorder) out.push(h('div', { class: 'row reorder-bar' },
       btn(ui.reorder ? '순서 정하기 끝' : '방문 순서 바꾸기', () => { ui.reorder = !ui.reorder; render(); }, 'ghost'),
-      reordered && !ui.reorder ? btn('PC 순서로 되돌리기', async () => { st.localOrder = null; await commit(); toast('PC 순서로 되돌렸습니다'); render(); }, 'ghost') : null));
+      reordered && !ui.reorder ? btn('PC 순서로 되돌리기', async () => { st.localOrder = null; await savedToast(commit(), 'PC 순서로 되돌렸습니다'); render(); }, 'ghost') : null));
     const move = async (s, dir) => {
       const ids = stops.filter((x) => !x.s.removed).map((x) => x.s.request_id);
       const i = ids.indexOf(s.request_id), j = i + dir;

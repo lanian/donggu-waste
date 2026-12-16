@@ -171,6 +171,8 @@ const ERR = {
   STORAGE_LOW: '저장 공간이 부족합니다. 결과를 먼저 보내 주세요.',
   STORAGE_LOW_PHOTO: '저장 공간이 부족해 사진을 아직 저장하지 못했습니다. 사진은 지우지 않고 대기 중입니다 — 앱을 닫지 말고, 결과·사진을 보내 휴대폰 공간을 비운 뒤 첫 화면의 [사진 다시 저장]을 누르세요.',
   PHOTO_SAVE_FAIL: '사진이 저장되지 않았습니다. 다시 찍어 주세요.',
+  NOT_SAVED: '아직 저장되지 않았습니다. 앱을 닫지 말고 화면 위 저장 실패 안내를 따라 주세요.',
+  RESULT_FILE_UNSAVED: '확인 정보를 저장하지 못해 결과 파일을 보내지 않았습니다. 저장 공간을 확인한 뒤 다시 만들어 주세요.',
   FEE_VERSION_MISSING: 'PC와 앱의 수수료표 버전이 다릅니다. 앱을 업데이트하거나 담당자에게 문의하세요.',
 };
 const errMsg = (e) => ERR[e && e.code] || (e && e.message) || '처리하지 못했습니다. 다시 시도하고, 계속되면 담당자에게 이 화면을 보여 주세요.';
@@ -334,6 +336,14 @@ function saveBanner(msg) {
   b.querySelector('.save-fail-detail').textContent = `${msg} 앱을 닫지 말고 이 창의 기록을 [결과 보내기] 또는 백업으로 먼저 내보내 주세요.`;
 }
 function commit() { return saveState(); }
+// 되돌리기 어려운 일(취소·개인정보 지우기·약속 저장 등)은 저장이 끝났을 때만 완료를 알린다.
+// saved: commit()·addEvent()의 결과(약속이나 참·거짓). 실패하면 바뀐 내용은 화면(메모리)에 남아 다음 저장 때 다시 쓰이고,
+// 위쪽 저장 실패 안내도 계속 보이므로, 여기서는 '했습니다' 대신 아직 저장되지 않았다고만 알린다.
+async function savedToast(saved, okMsg) {
+  const ok = await saved;
+  if (ok) toast(okMsg); else toast(ERR.NOT_SAVED, 'bad');
+  return ok;
+}
 function commitListReceipt(receipt) { return saveState(receipt); }
 function saveState(receipt) {
   const source = st;
@@ -807,7 +817,7 @@ export {
   mergePrefs, needBackup, nextSeq, normAddr, openExternal, ro, openSheets, pcStops, pcWorkDate, pendingPhotos,
   photoFlushing, photoUrls, prefs, reduceMotion, registeredNow, reloadWanted, reloadWhenSafe, render,
   quantityInput, quantityValue,
-  routeStopId, saveBanner, saveFailed, savePhoto, saving, say, sessionChan, setLiveMap, setLockMs, setMapEnabled,
+  routeStopId, saveBanner, saveFailed, savePhoto, savedToast, saving, say, sessionChan, setLiveMap, setLockMs, setMapEnabled,
   setAutoLockEnabled, setPrefs, setRegisteredNow, setRender, setSt, setTextSize, settleWrites, sheet, smsTemplates, st,
   startCamera, stepFlush, stepper, stopCamera, storageLeft, tabBar, themeToggle, toast, toastMs,
   todayKST, ui, unsent, wakeLock, wakeRoute, wantWake, withOverrides, withWorker, workerName,

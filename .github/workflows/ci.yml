@@ -255,6 +255,7 @@ jobs:
           - test_mobile_intake_picker
           - test_mobile_result_confirmation
           - test_mobile_result_release
+          - test_mobile_save_notice        # 저장 실패 때 결과 파일을 보내지 않고 '했습니다' 대신 저장 안 됨을 알림
           - test_mobile_field_layout
           - test_mobile_photo_preview
           - test_dispatch_workflow_ui

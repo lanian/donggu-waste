@@ -4,7 +4,7 @@ import * as F from '../field.js';
 import * as P from '../proto.js';
 import * as S from '../store.js';
 import { deriveStop } from '../fees.js';
-import { addrRoute, allStops, ask, backBtn, btn, commit, emptyState, errMsg, flowSteps, flushSteps, footBar, go, h, msgBox, outbox, render, say, setSt, smsTemplates, st, tabBar, toast, todayKST, ui, unsent, writesPending } from '../core.js';
+import { ERR, addrRoute, allStops, ask, backBtn, btn, commit, emptyState, errMsg, flowSteps, flushSteps, footBar, go, h, msgBox, outbox, render, say, setSt, smsTemplates, st, tabBar, toast, todayKST, ui, unsent, writesPending } from '../core.js';
 import { APP_VERSION } from '../app.js';
 import { closeCheckBox } from './stoplist.js';
 import { guestRecordSummary, openGuestRecords, screenGuestList } from './guest-list.js';
@@ -84,7 +84,15 @@ async function screenExport() {
     const name = `DG_R_${P.uuidStr(dev.id).slice(0, 8)}_${from}-${to}.dgr`;
     const entry = { from, to, code: sealed.receipt, name, at: new Date().toISOString(), confirmed: false };
     st.exports.push(entry);
-    await commit();
+    // 확인 정보(D-코드)를 저장하지 못했는데 파일을 보내면, PC가 반영을 확인해 줘도 이 휴대폰은 그 코드를 모른다.
+    // 사진 파일과 같이: 저장에 실패하면 방금 넣은 확인 정보를 거두고 파일을 내보내지 않는다(기록은 '보낼 기록'으로 남음).
+    if (!await commit()) {
+      if (st === targetState && S.isUnlocked()) {
+        st.exports = st.exports.filter((x) => x !== entry);
+        await commit();
+      }
+      throw new Error(ERR.RESULT_FILE_UNSAVED);
+    }
     return { sealed, name, bundleId: header.bundleId, entry };
   };
   // 공유창에서 취소해 파일이 이 휴대폰을 떠나지 않았으면 방금 만든 파일의 확인 정보를 거둔다: '보낼 기록'으로 남고 현장 접수도 계속 고칠 수 있다.

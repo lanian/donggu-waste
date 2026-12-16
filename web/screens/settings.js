@@ -11,7 +11,7 @@ import { pendingGuestRecords } from './guest-list.js';
 import { BUILTIN_FEES } from '../fees-data.js';
 import { deriveStop } from '../fees.js';
 import { won } from '../fees.js';
-import { LOCK_CHOICES, TEXT_SIZES, addrRoute, ago, allStops, ask, autoLockStatus, btn, commit, currentTextSize, errMsg, go, h, isDark, isSolo, needBackup, prefs, render, setAutoLockEnabled, setLockMs, setMapEnabled, setPrefs, setSt, setTextSize, sheet, smsTemplates, st, stopCamera, tabBar, toast, outbox, say, msgBox, ui, unsent, workerName } from '../core.js';
+import { LOCK_CHOICES, TEXT_SIZES, addrRoute, ago, allStops, ask, autoLockStatus, btn, commit, currentTextSize, errMsg, go, h, isDark, isSolo, needBackup, prefs, render, savedToast, setAutoLockEnabled, setLockMs, setMapEnabled, setPrefs, setSt, setTextSize, sheet, smsTemplates, st, stopCamera, tabBar, toast, outbox, say, msgBox, ui, unsent, workerName } from '../core.js';
 import { CHECKS, installCard, runningAsApp } from '../widgets.js';
 import { APP_VERSION } from '../app.js';
 import { settingsUpdateCard } from '../app-update.js';
@@ -280,7 +280,7 @@ function soloFeeCard() {
             if (!why.value.trim()) return say(msg, '근거를 적어 주세요.', true);
             st.feeOverrides = { ...ov, [r.id]: { price: n, reason: why.value.trim(), at: new Date().toISOString() } };
             st.feeRev = (st.feeRev || 0) + 1; (st.feeLog ||= []).push({ id: r.id, price: n, reason: why.value.trim(), at: new Date().toISOString() });
-            await commit(); toast('저장했습니다'); render();
+            await savedToast(commit(), '저장했습니다'); render();
           }, 'big'),
           ov[r.id] ? btn('확인 대기로 되돌리기', async () => {
             const { [r.id]: _, ...rest } = ov; st.feeOverrides = rest; st.feeRev = (st.feeRev || 0) + 1;

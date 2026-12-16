@@ -4,7 +4,7 @@ import * as L from '../load.js';
 import * as S from '../store.js';
 import { LABEL, deriveStop, isStopDone, matchText, needsResult } from '../fees.js';
 import * as NAV from '../nav.js';
-import { END_OF_DAY_H, ago, ask, btn, cancelAsked, commit, dial, dongOf, flushPhotos, go, h, isSolo, outbox, pcStops, pcWorkDate, pendingPhotos, render, st, toast, todayKST, ui, workerName } from '../core.js';
+import { END_OF_DAY_H, ago, ask, btn, cancelAsked, commit, dial, dongOf, flushPhotos, go, h, isSolo, outbox, pcStops, pcWorkDate, pendingPhotos, render, savedToast, st, toast, todayKST, ui, workerName } from '../core.js';
 import { CHECKS, doInstall, installEvt, navBtn, runningAsApp } from '../widgets.js';
 
 // 방문 순서 목록에서 지금 지점 다음의 기록할 곳. 뒤쪽에 없으면 앞 번호로 돌아가 찾는다(지금 지점은 빼고).
@@ -267,7 +267,7 @@ async function homeBanners() {
           const ids = new Set(ready.map((c) => c.r.request_id));
           for (const c of ready) F.purgeStopPII(c.r, at);
           for (const e of st.events) if (ids.has(e.request_id)) F.purgeEventPII(e);
-          await commit(); toast(`${ready.length}건의 개인정보를 지웠습니다`); render();
+          await savedToast(commit(), `${ready.length}건의 개인정보를 지웠습니다`); render();
         }, 'big') : btn('지금 백업', () => go('#/backup'), 'big')));
     }
   }

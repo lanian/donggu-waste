@@ -4,7 +4,7 @@ import * as S from '../store.js';
 import { boundaryCredit } from '../dong-boundaries.js';
 import { deriveStop, isStopDone } from '../fees.js';
 import { hasCoord } from '../nav.js';
-import { addEvent, backBtn, btn, commit, findStop, go, h, isSolo, liveMap, msgBox, pcStops, pcWorkDate, say, setLiveMap, setMapEnabled, st, toast, todayKST, ui } from '../core.js';
+import { addEvent, backBtn, btn, commit, findStop, go, h, isSolo, liveMap, msgBox, pcStops, pcWorkDate, savedToast, say, setLiveMap, setMapEnabled, st, toast, todayKST, ui } from '../core.js';
 import { addrSearch } from './intake.js';
 import { stopState } from './stoplist.js';
 import { screenGuestList } from './guest-list.js';
@@ -146,7 +146,7 @@ async function screenPick(id) {
     else return;
     lat = Math.round(lat * 1e6) / 1e6; lon = Math.round(lon * 1e6) / 1e6;
     if (found && Math.abs(lat - found.lat) < 2e-6 && Math.abs(lon - found.lon) < 2e-6) source = 'ADDR'; // 주소 검색 좌표 그대로
-    if (isUnload) { st.unloadSite = { lat, lon }; await commit(); toast('반입지 위치를 저장했습니다'); go(back); return; }
+    if (isUnload) { st.unloadSite = { lat, lon }; await savedToast(commit(), '반입지 위치를 저장했습니다'); go(back); return; }
     if (isSolo()) { stop.lat = lat; stop.lon = lon; stop.geo_source = source; stop.updated_at = new Date().toISOString(); await commit(); }
     else await addEvent(stop, 'LOCATION_FIX', { lat, lon, source, ...(source === 'GPS' && gps.acc != null ? { acc: gps.acc } : {}) }); // PC 방식: 결과 파일로 PC에 전달
     toast('위치를 저장했습니다'); go(back);

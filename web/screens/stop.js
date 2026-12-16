@@ -11,7 +11,7 @@ import { feeExtra } from '../fees.js';
 import { needsFeeNotice } from '../fees.js';
 import { won } from '../fees.js';
 import { finalUnloadState } from '../final-unload.js';
-import { addEvent, ask, backBtn, backName, btn, camInput, cancelAsked, changeReqs, commit, dial, digits, dongOf, errMsg, fieldEditable, findStop, flushSteps, fmtPhone, go, h, handoff, isSolo, msgBox, nextSeq, onLock, openExternal, pcStops, pcWorkDate, pendingPhotos, photoUrls, quantityInput, reduceMotion, render, ro, saveFailed, saving, say, sheet, smsTemplates, st, stepper, toast, todayKST, ui } from '../core.js';
+import { addEvent, ask, backBtn, backName, btn, camInput, cancelAsked, changeReqs, commit, dial, digits, dongOf, errMsg, fieldEditable, findStop, flushSteps, fmtPhone, go, h, handoff, isSolo, msgBox, nextSeq, onLock, openExternal, pcStops, pcWorkDate, pendingPhotos, photoUrls, quantityInput, reduceMotion, render, ro, saveFailed, savedToast, saving, say, sheet, smsTemplates, st, stepper, toast, todayKST, ui } from '../core.js';
 import { NO_LOC, navBtn, nearbyPanel, sameDisposalAddress, viewPhoto } from '../widgets.js';
 import { loadChip, needsResult, nextToVisit, stateBadge, stopState } from './stoplist.js';
 import { intermediateUnload } from './unload.js';
@@ -783,7 +783,7 @@ async function screenStop(id) {
           choices: [{ label: '취소로 기록', value: true, cls: 'danger', needInput: true }], cancel: '돌아가기' });
         if (!r || !r.text) return;
         stop.status = 'CANCELLED'; stop.cancel_reason = r.text; stop.cancelled_at = new Date().toISOString();
-        await commit(); toast('취소로 기록했습니다'); render();
+        await savedToast(commit(), '취소로 기록했습니다'); render();
       }, 'opt', { disabled: stop.status === 'CANCELLED' })),
     (stop.versions || []).length ? h('ul', { class: 'small list' }, ...stop.versions.slice().reverse().map((v) => h('li', {}, `${v.at.slice(0, 16).replace('T', ' ')} · ${v.reason}`))) : null,
     helpButton) : pcManage(stop, purged, helpButton);
@@ -1033,14 +1033,14 @@ function revisitForm(stop, d) {
     btn('약속 저장', async () => {
       if (!date.value) return toast('날짜를 골라 주세요', 'bad');
       if (start.value && end.value && start.value >= end.value) return toast('시간 범위를 확인해 주세요', 'bad');
-      await addEvent(stop, 'REVISIT_APPT', { date: date.value, start: start.value || null, end: end.value || null });
+      let saved = await addEvent(stop, 'REVISIT_APPT', { date: date.value, start: start.value || null, end: end.value || null });
       if (isSolo()) { // 단독 방식: 원본 일정도 바꾸고 이전 일정은 버전으로 남김
         const { versions = [], ...prev } = stop;
         versions.push({ req_ver: stop.req_ver, at: new Date().toISOString(), reason: '통화로 재방문 약속', snapshot: prev });
         Object.assign(stop, { versions, req_ver: stop.req_ver + 1, planned_date: date.value, eta: start.value || '', appt: start.value ? [start.value, end.value || null] : null, seq: nextSeq(date.value, stop.request_id) });
-        await commit();
+        saved = (await commit()) && saved;
       }
-      ui.openAppt = false; delete ui.revisit[id]; toast('재방문 약속을 저장했습니다'); render();
+      ui.openAppt = false; delete ui.revisit[id]; await savedToast(saved, '재방문 약속을 저장했습니다'); render();
     }, 'primary big'));
 }
 
