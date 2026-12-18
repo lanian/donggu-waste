@@ -10,6 +10,7 @@ import ast
 import hashlib
 import importlib.metadata as metadata
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -195,9 +196,13 @@ def main() -> None:
     parser.add_argument("--osrm-edit-kit", type=Path, help="동봉 도로 팩과 같은 원본 및 Windows 도로 편집 도구 폴더")
     parser.add_argument("--release-commit", help="정식 배포 기준의 전체 커밋 해시. 미지정 시 시험 빌드")
     parser.add_argument("--release-version", help="목표 버전. --release-commit과 함께 지정")
+    parser.add_argument("--ci-build", action="store_true",
+                        help="GitHub Actions 시험 중 빌드 전용: 아직 없는 main 포함·CI 통과 기록 확인을 건너뜀")
     args = parser.parse_args()
     if args.release_version is not None and not args.release_commit:
         parser.error("--release-version과 함께 --release-commit을 지정하세요.")
+    if args.ci_build and os.environ.get("GITHUB_ACTIONS") != "true":
+        parser.error("--ci-build는 GitHub Actions 안에서만 씁니다. 정식 빌드는 main에 들어가 CI를 통과한 커밋으로 하세요.")
     distribution = resolve_dist_dir(args.dist_dir)
     app = distribution / "Donggu-PC"
     if not app.resolve().is_relative_to(distribution):
@@ -224,6 +229,13 @@ def main() -> None:
         verified = release_check.preflight(ROOT, distribution, args.release_commit, args.release_version,
                                            extra_bytes=extra_bytes)
         print(f"배포 기준 {verified['app_version']} · {verified['commit']} · 변경 0개")
+        if args.ci_build:
+            print("CI 시험 빌드: main 포함·CI 통과 기록 확인 생략")
+        else:
+            # 시험을 거치지 않았거나 병합 안 된 커밋이 업무 PC 배포판이 되지 않게 한다. 빌드 전에 확인한다.
+            release_check.require_on_main(ROOT, verified["commit"])
+            run = release_check.require_ci_passed(ROOT, verified["commit"])
+            print(f"origin/main 포함 · CI 통과 기록 {run}")
         print("현재 바로가기 대상 (변경 없음) " + release_check.shortcut_target())
         print("배포 출력 " + str(distribution), flush=True)
     else:
