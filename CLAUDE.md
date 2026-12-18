@@ -84,3 +84,5 @@ PC ◀──암호화 결과 파일 .dgr(업무 메일) · 사진 파일 .dgp(�
 ## CI
 
 `.github/workflows/ci.yml`: 버전 검사(`check_version.py`·`check_test_lists.py`) → Linux 단위·로직(vendor `cmp` 대조, `check_generated.py`, `npm test`, `test_pc.py` 외 단계별 시험)·기관망 동기화(peer) → 화면 종단 시험(e2e 행렬, 시험 파일마다 작업 하나). Windows·macOS PC 시험은 참고용. main push·`v*` 태그에서 시험 통과 시 `web/`만 Pages 배포. `*.md`·`docs/`만 바뀌면 건너뜀(생성 문서 `docs/settings.md`·`docs/routes.md`는 예외로 시험).
+
+배포 직전 `release_check.py --gate`가 커밋이 `origin/main`에 들어 있는지, 공개된 `sw.js`보다 버전이 낮아지지 않는지 본다(되돌리기는 v 태그 수동 실행의 `rollback` 입력으로만). 정식 PC 빌드(`build_desktop.py --release-commit`)는 main 포함과 GitHub의 CI 성공 기록을 요구하며, CI 안의 시험 빌드만 `--ci-build`로 건너뛴다(Actions 밖에서는 거부). 브랜치 push는 CI를 자동 실행하지 않으므로 main 전에 `gh workflow run ci.yml --ref <브랜치>`로 돌린다.
