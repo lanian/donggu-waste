@@ -108,7 +108,8 @@ class UsageUITests(fixture.UsageHTTPCase):
         expect(p.get_by_label("자동 집계 사용 장수", exact=True)).to_have_text("3장")
         p.get_by_role("link", name=self.r["receipt_no"], exact=True).click()
         self.page.wait_for_url("**/#/request/" + self.r["id"])
-        self.page.get_by_role("link", name="배출표 관리", exact=True).click()
+        # 접수 상세의 '접수 진행 상황' 카드에도 같은 이름의 링크가 늦게 그려지므로 왼쪽 업무 메뉴로 한정한다
+        self.page.get_by_role("navigation", name="업무 메뉴", exact=True).get_by_role("link", name="배출표 관리", exact=True).click()
         p = self.panel()
         expect(p.get_by_label("집계 접수번호", exact=True)).to_have_value(self.r["receipt_no"])
         expect(p.get_by_label("자동 집계 사용 장수", exact=True)).to_have_text("3장")
