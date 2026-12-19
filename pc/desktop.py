@@ -147,6 +147,7 @@ def main():
     controller = new_controller(state)
     busy = False
     closing = False
+    prompting = False  # 비밀번호 입력 창을 띄우는 중(창이 아직 입력을 잡기 전 포함)
     stop_requested = False
     operation_epoch = 0
     existing_probe = False
@@ -395,13 +396,22 @@ def main():
         view.show_state("reconnecting")
         launch_existing_check("reconnected")
 
+    def cancel_prompt():
+        # 입력 창은 화면에 보인 뒤에야 입력을 잡는다. 종료 요청이 그 전에 처리되면 닫을 창이 아직 없으므로,
+        # 입력 창을 띄우는 동안에는 창이 잡힐 때까지 다시 확인한다(종료가 수동 취소를 기다리지 않게).
+        if not closing:
+            return
+        modal = root.grab_current()
+        if isinstance(modal, simpledialog.Dialog):
+            modal.cancel()
+        elif prompting:
+            root.after(20, cancel_prompt)
+
     def stop(close=False):
         nonlocal busy, closing, stop_requested, operation_epoch
         if close:
             closing = True
-            modal = root.grab_current()
-            if isinstance(modal, simpledialog.Dialog):
-                modal.cancel()
+            cancel_prompt()
         if busy:
             view.show_state("stopping" if stop_requested else "closing_start", owned=controller.owned)
             return
@@ -449,7 +459,7 @@ def main():
 
     def drain():
         nonlocal busy, closing, stop_requested, existing_probe, existing_failures, next_existing_check
-        nonlocal diagnostic_running, last_report, operation_epoch
+        nonlocal diagnostic_running, last_report, operation_epoch, prompting
         try:
             while True:
                 item = events.get_nowait()
@@ -471,21 +481,25 @@ def main():
                     if not closing:
                         tray.restore()
                         view.show_state("password")
-                        while True:
-                            value = simpledialog.askstring(APP_TITLE, "새 DB 비밀번호 (12자 이상)" if new else "DB 비밀번호",
-                                                           show="*", parent=root)
-                            if value is None or not new:
-                                break
-                            if len(value) < 12:
-                                messagebox.showerror(APP_TITLE, "12자 이상으로 입력하세요.", parent=root)
-                                continue
-                            repeated = simpledialog.askstring(APP_TITLE, "새 DB 비밀번호를 한 번 더 입력하세요.", show="*", parent=root)
-                            if repeated is None:
-                                value = None
-                                break
-                            if repeated == value:
-                                break
-                            messagebox.showerror(APP_TITLE, "두 비밀번호가 다릅니다.", parent=root)
+                        prompting = True
+                        try:
+                            while True:
+                                value = simpledialog.askstring(APP_TITLE, "새 DB 비밀번호 (12자 이상)" if new else "DB 비밀번호",
+                                                               show="*", parent=root)
+                                if value is None or not new:
+                                    break
+                                if len(value) < 12:
+                                    messagebox.showerror(APP_TITLE, "12자 이상으로 입력하세요.", parent=root)
+                                    continue
+                                repeated = simpledialog.askstring(APP_TITLE, "새 DB 비밀번호를 한 번 더 입력하세요.", show="*", parent=root)
+                                if repeated is None:
+                                    value = None
+                                    break
+                                if repeated == value:
+                                    break
+                                messagebox.showerror(APP_TITLE, "두 비밀번호가 다릅니다.", parent=root)
+                        finally:
+                            prompting = False
                     result.append(value)
                     done.set()
                 elif item[0] == "confirm_create":

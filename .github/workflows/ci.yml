@@ -62,6 +62,7 @@ jobs:
           fi
       - run: python tests/test_version_gate.py
       - run: python tests/test_release_preflight.py
+      - run: python tests/test_kst_midnight.py  # 화면 시험이 자정을 걸치지 않게 기다리는 계산
       - run: python tools/check_test_lists.py   # 모든 시험 파일이 여기·package.json에서 실행되는지, unittest 파일에 실행 문장이 있는지
 
   test:
@@ -350,6 +351,9 @@ jobs:
           with sync_playwright() as p:
               print("CHROME=" + p.chromium.executable_path)
           EOF
+      - name: 한국 시간 자정 직전이면 자정 뒤에 시작
+        # 시험이 자정을 걸치면 시작할 때 만든 '오늘' 자료와 서버·브라우저의 '오늘'이 갈려 엉뚱하게 실패한다 (tests/kst_midnight.py)
+        run: python tests/kst_midnight.py --margin-min 6
       - run: python tests/${{ matrix.suite }}.py
       - name: 실패 시 화면 캡처 올리기
         if: failure()

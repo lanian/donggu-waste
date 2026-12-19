@@ -26,6 +26,7 @@ from pathlib import Path
 from playwright.sync_api import expect, sync_playwright
 
 from device_approval_fixture import ApprovalApp
+from kst_midnight import wait_past_midnight
 
 ROOT = Path(__file__).resolve().parent.parent
 WORK = Path(os.environ.get("DG_TEST_DIR") or tempfile.mkdtemp(prefix="dg-pc-e2e-"))
@@ -187,6 +188,8 @@ LAST_PAGE: list = []  # 실패 시 화면 캡처용 (SHOTS/fail.png)
 
 
 def main():
+    # 접수·배정은 시작할 때의 '오늘'로 만들고 PC 서버는 요청마다 실제 시계로 '오늘'을 정한다 → 자정 직전이면 넘긴 뒤 시작
+    wait_past_midnight(10, "PC 화면 시험")  # 느린 PC에서 5분쯤 걸린다
     print("작업 폴더:", WORK)
     subprocess.run([sys.executable, str(ROOT / "pc" / "pc_tool.py"), "init"], env=ENV, check=True, capture_output=True)
     fake = f"http://127.0.0.1:{start_fake_external()}"

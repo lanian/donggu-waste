@@ -177,14 +177,19 @@ class PasswordTrayTests(unittest.TestCase):
     def test_queued_tray_exit_cancels_modal_and_finishes_shutdown(self):
         self.run_password_fixture(exit_during_prompt=True)
 
-    def run_password_fixture(self, exit_during_prompt=False):
+    def test_tray_exit_handled_before_modal_grab_still_finishes_shutdown(self):
+        # 느린 PC에서는 입력 창이 입력을 잡기 전에 종료 요청이 먼저 처리된다(CI Windows에서 세 번 실패한 순서).
+        self.run_password_fixture(exit_during_prompt=True, exit_before_grab=True)
+
+    def run_password_fixture(self, exit_during_prompt=False, exit_before_grab=False):
+        import time
         import desktop
         import desktop_tray
         import desktop_view
         from tkinter import simpledialog
         from desktop_runtime import DesktopError
 
-        windows, observed, expired = [], [], []
+        windows, observed, expired, order = [], [], [], []
         real_view = desktop_view.DesktopView
         FakeIcon.instances = []
 
@@ -205,8 +210,10 @@ class PasswordTrayTests(unittest.TestCase):
         def capture(root, version, **kwargs):
             view = real_view(root, version, **kwargs)
             windows.append(root)
+            # 종료 시험은 트레이 종료만으로 끝나야 한다. 창 닫기 안전 타이머가 먼저 끼어들지 않게 멀리 둔다.
             timers = [root.after(20, view.minimize_button.invoke),
-                      root.after(1000, lambda: root.tk.call(root.protocol("WM_DELETE_WINDOW")))]
+                      root.after(10000 if exit_during_prompt else 1000,
+                                 lambda: root.tk.call(root.protocol("WM_DELETE_WINDOW")))]
             destroy = root.destroy
 
             def clean_destroy():
@@ -220,9 +227,8 @@ class PasswordTrayTests(unittest.TestCase):
         def dialog(*args, **kwargs):
             observed.append((windows[0].state(), FakeIcon.instances[0].visible))
             if exit_during_prompt:
-                class WaitingDialog(simpledialog.Dialog):
-                    def body(self, parent):
-                        tk.Label(parent, text="가상 입력 대기 · 실제 비밀번호 없음").pack()
+                icon, timers = FakeIcon.instances[0], []
+                queued = icon.on_action.__self__  # 트레이가 0.1초마다 비우는 선택 대기열
 
                 def deadline():
                     expired.append(True)
@@ -230,13 +236,33 @@ class PasswordTrayTests(unittest.TestCase):
                     if isinstance(modal, simpledialog.Dialog):
                         modal.cancel()
 
+                class WaitingDialog(simpledialog.Dialog):
+                    def body(self, parent):
+                        tk.Label(parent, text="가상 입력 대기 · 실제 비밀번호 없음").pack()
+
+                    def grab_set(self):
+                        # 종료 처리와 입력 잡기의 순서를 시험이 정한다(실제로는 PC 속도에 따라 갈린다).
+                        if exit_before_grab:
+                            limit = time.monotonic() + 5
+                            while not queued.empty() and time.monotonic() < limit:
+                                self.update()
+                                time.sleep(0.005)
+                            order.append("exit" if queued.empty() else "timeout")
+                        super().grab_set()
+                        order.append("grab")
+                        if not exit_before_grab:
+                            icon.on_action("exit")
+                        # 입력 창이 준비된 뒤 0.6초 안에 종료가 창을 닫아야 한다.
+                        timers.append(windows[0].after(600, deadline))
+
                 # 아이콘이 제거되기 직전 사용자가 선택한 종료 이벤트가 이미 대기 중인 경우.
-                FakeIcon.instances[0].on_action("exit")
-                timer = windows[0].after(600, deadline)
+                if exit_before_grab:
+                    icon.on_action("exit")
                 try:
                     WaitingDialog(windows[0], "가상 입력 창")
                 finally:
-                    windows[0].after_cancel(timer)
+                    for timer in timers:
+                        windows[0].after_cancel(timer)
             return None
 
         with tempfile.TemporaryDirectory(prefix="dg-tray-password-") as directory, socket.socket() as probe:
@@ -249,6 +275,8 @@ class PasswordTrayTests(unittest.TestCase):
                     patch("tkinter.simpledialog.askstring", side_effect=dialog):
                 self.assertEqual(desktop.main(), 0)
         self.assertEqual(observed, [("normal", False)], "비밀번호 입력 전에 실행창과 트레이 상태를 복원해야 함")
+        if exit_during_prompt:
+            self.assertEqual(order, ["exit", "grab"] if exit_before_grab else ["grab"], "시험이 정한 순서로 진행되어야 함")
         self.assertFalse(expired, "트레이 종료는 입력 창의 수동 취소를 기다리지 않고 완료되어야 함")
 
 

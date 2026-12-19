@@ -25,6 +25,8 @@ from zoneinfo import ZoneInfo
 from PIL import Image
 from playwright.sync_api import expect, sync_playwright
 
+from kst_midnight import wait_past_midnight
+
 ROOT = Path(__file__).resolve().parent.parent
 WORK = Path(os.environ.get("DG_TEST_DIR") or tempfile.mkdtemp(prefix="dg-e2e-"))
 SHOTS = WORK / "shots"
@@ -32,6 +34,8 @@ SHOTS.mkdir(parents=True, exist_ok=True)
 ENV = {**os.environ, "DG_STATE": str(WORK / "state"), "DG_OUT": str(WORK / "out"), "DG_DB_KEY": os.environ.get("DG_DB_KEY", "test-db-key-not-for-production")}
 PIN = "246813"
 # 목록 날짜는 오늘(한국 시간): 지난 날짜 목록은 휴대폰이 '지난 목록' 띠를 띄우고 '지금 갈 곳'·진행 띠를 숨긴다(v0.13)
+# 휴대폰은 실제 시계로 '오늘'을 정하므로, 시험 도중 자정을 넘기면 방금 받은 목록이 지난 목록이 된다 → 자정 직전이면 넘긴 뒤 시작
+wait_past_midnight(10, "휴대폰 화면 시험")  # 느린 PC에서 6분쯤 걸린다
 _NOW = datetime.now(ZoneInfo("Asia/Seoul"))
 DAY = _NOW.date().isoformat()
 TOMORROW = (_NOW + timedelta(days=1)).date().isoformat()
