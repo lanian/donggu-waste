@@ -88,6 +88,7 @@ jobs:
       - run: npm test
       - run: python tests/test_pc_ui_roles.py   # PC 화면 역할 표(core.js CAN) = 서버 경로 권한
       - run: python tests/test_module_layers.py   # 업무 모듈 계층(맨 위 import는 아래 계층만)
+      - run: python tests/test_print_html.py      # 인쇄물의 개인정보 경계와 빈값 처리(서버·DB 없이)
       - run: python tests/test_pc.py   # PC 업무 로직 (암호화 DB·노선·병합·충돌·사진·마감)
       - run: python tests/test_review_server.py   # 백업 구조 버전 보존·로그인 중 계정 변경 경쟁
       - run: python tests/test_pc_session_revocation.py   # 지연 저장·가져오기·작업 등록의 세션 취소

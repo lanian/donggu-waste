@@ -1,7 +1,7 @@
 """PC 업무 로직의 겉면(façade): 예전 `from dgpc import service as S` 로 쓰던 이름을 모두 그대로 내보낸다.
 
 실제 코드는 업무 모듈에 있다. 계층(아래 → 위, 맨 위 import 는 아래 계층만 부른다):
-  settings(등록표)·paths·geo·dong_defaults·dispatch_print_map·osrm·peer_numbers·peer_transport → store·peer_network·peer_pair_wire → core
+  settings(등록표)·paths·geo·dong_defaults·dispatch_print_map·print_html·osrm·peer_numbers·peer_transport → store·peer_network·peer_pair_wire → core
   → close_receipt_store·peer_introductions·dispatch_review → close_receipt_recovery → close_receipt_sync → close_receipt_view → fees·external·peer_close → derive·routing
   → collection·payments·devices·users·auditlog·addresses·peer_records → area·finance·label_auto·photos·dong_centers·route_depots·form_files·device_approval·dong_workload
   → numbered_labels·official_forms → intake → results → privacy·pc_collection → assign·backup → close·reports·guest_list → config·guest_work·operation_print

@@ -13,7 +13,7 @@ PKG = ROOT / "pc" / "dgpc"
 
 # 아래 → 위. 같은 단계끼리는 맨 위 import 로 서로 부르지 않는다.
 LAYERS = [
-    ["settings", "paths", "geo", "dong_defaults", "dispatch_print_map", "osrm", "peer_numbers", "peer_transport"],
+    ["settings", "paths", "geo", "dong_defaults", "dispatch_print_map", "print_html", "osrm", "peer_numbers", "peer_transport"],
     ["store", "peer_network", "peer_pair_wire"],
     ["core"],
     ["close_receipt_store", "peer_introductions", "dispatch_review"],

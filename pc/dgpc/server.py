@@ -44,7 +44,7 @@ from .paths import resource_root
 from . import dong_performance
 from . import device_approval, field_intake_file, guest_list, guest_work
 from . import peer_sync, peer_actions, peer_introductions, peer_network, peer_records
-from . import numbered_labels as NL, label_auto as LA, official_forms as OF, operation_print as OP, pc_collection as PC, reports as RP, route_depots as DP, vworld as VW
+from . import numbered_labels as NL, label_auto as LA, official_forms as OF, operation_print as OP, pc_collection as PC, print_html as PH, reports as RP, route_depots as DP, vworld as VW
 
 ROOT = resource_root()
 UI = ROOT / "pc" / "ui"
@@ -2833,13 +2833,6 @@ class Handler(BaseHTTPRequestHandler):
         protected = mode == "protected"
         positions = not protected or route_mode == "positions"
         e = _h.escape
-        plain_choice = ('<span><a href="?mode=plain" aria-describedby="plain-fields">일반 인쇄</a> '
-                        '<small id="plain-fields">신청인 이름·연락처·주소 포함</small></span>')
-        modes = ('<strong aria-current="page">개인정보 보호 인쇄</strong>' + plain_choice if protected
-                 else '<a href="?mode=protected">개인정보 보호 인쇄</a><strong aria-current="page">일반 인쇄</strong>')
-        if protected:
-            modes += ('<a href="?mode=protected">방문 위치 숨기기</a>' if positions else
-                      '<a href="?mode=protected&amp;route=positions">노선도에 방문 위치 표시</a>')
         try:
             with LOCK:
                 b = S.one(CON, """SELECT b.id, b.crew_id, b.work_date, b.status, c.name AS crew, c.archived_at
@@ -2852,21 +2845,11 @@ class Handler(BaseHTTPRequestHandler):
                 can_issue = (SESSIONS.get(self.session(), {}).get('role') in WORK and b['status'] == 'ACTIVE'
                              and not b['archived_at'] and b['work_date'] >= S.today_kst() and not S.close_info(CON, b['work_date']))
                 if mode == "team":
-                    controls = '<p>팀 목록 QR은 마감 전인 오늘 또는 이후 날짜의 최신 배차에서 발급할 수 있습니다.</p>'
                     if can_issue:
                         AS.require_current_route(CON, b["id"])
-                        controls = f'''<p>열쇠 쪽지와 팀 목록을 별도 용지로 인쇄합니다. 두 장을 함께 가진 사람은 배출 주소를 열고 현장 결과를 기록할 수 있습니다. 담당 수거원에게 직접 건네세요.</p>
-<button id="issue" data-batch="{e(b['id'])}">팀 목록 QR 발급</button> <button id="print" disabled>인쇄</button>
-<p role="status" id="paper-status"></p><script type="module" src="/screens/team-print.js"></script>'''
-                    page = f'''<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>팀 목록 QR 인쇄</title>
-<link rel="stylesheet" href="/print.css"></head><body>
-<main><section class="paper-tools"><h1>팀 목록 QR 인쇄</h1><p>{e(b['crew'])} · {e(b['work_date'])}</p>
-{controls}<a href="?mode=protected">개인정보 보호 배차표</a> · {plain_choice}</section>
-<div id="team-sheets"></div></main></body></html>'''
+                    page = PH.team_page(crew=b['crew'], work_date=b['work_date'], controls=PH.team_controls(b['id'] if can_issue else None))
                     return self.send_bytes(page.encode(), "text/html; charset=utf-8")
-                if can_issue:
-                    modes += '<a href="?mode=team">팀 목록 QR 인쇄</a>'
-                options = f'<nav class="print-options" aria-label="배차표 인쇄 방식">{modes}</nav>'
+                options = PH.dispatch_options(protected=protected, positions=positions, can_issue=can_issue)
                 current_road = DW.road_history_basis(CON) if positions else None
                 d = S.dispatch_sheet(CON, b["id"], protected=protected, route_positions=positions, current_road=current_road)
                 stamp = AS.print_sheet_stamp(CON, b["id"])
@@ -2880,18 +2863,13 @@ class Handler(BaseHTTPRequestHandler):
             if isinstance(error, S.StaleError) and error.info.get("code") == "ROUTE_REVIEW_NEEDED":
                 action = (f'<a href="/#/dispatch?date={e(b["work_date"])}">배정·노선 열기</a>'
                           if can_issue else '담당자에게 최신 배차표를 요청하세요.')
-                page = f'''<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>배차 재확인</title>
-<link rel="stylesheet" href="/print.css"></head><body><main><h1>배차표 인쇄와 QR 발급을 보류했습니다</h1>
-<p class="warn" role="alert">{e(str(error))}</p><p>{action}</p></main></body></html>'''
+                page = PH.review_needed_page(str(error), action)
                 return self.send_bytes(page.encode(), "text/html; charset=utf-8", 409)
             if not protected:
                 raise
-            page = f'''<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>배차표 인쇄</title>
-<link rel="stylesheet" href="/print.css"></head><body><header><h1>대형폐기물 수거 배차표</h1></header>
-{options}<p class="warn" role="alert">{e(str(error))}</p></body></html>'''
+            page = PH.dispatch_error_page(options, str(error))
             return self.send_bytes(page.encode(), "text/html; charset=utf-8")
 
-        detached = d.get('final_unload')
         roads = [{} for _ in runs]
         if endpoint:
             # 저장된 도형 하나에는 하차·복귀까지 들어 있어 수거 구간별로만 조회한다.
@@ -2901,138 +2879,21 @@ class Handler(BaseHTTPRequestHandler):
                 if time.monotonic() >= deadline:
                     break
                 roads[i] = routing.road_path(routing.route_points(coords), endpoint)
-        history_note = ""
-        if history:
-            history_note = {
-                'CURRENT': '확정 당시 노선', 'ROAD_CHANGED': '확정 당시 노선 · 현재 도로망이 변경되어 운행에 사용하지 마세요.',
-                'UNVERIFIED': '확정 당시 노선 · 현재 도로망 버전을 확인할 수 없어 운행에 사용하지 마세요.',
-                'VISITS_CHANGED': '확정 뒤 방문 위치나 순서가 바뀌어 현재 방문 순서를 표시합니다. 도착 시각은 확정 당시 기준입니다.',
-            }[history['state']]
-            trip_path = history.get('path', {})
-            distance = trip_path.get('distance_km')
-            if type(distance) in (float, int) and 0 <= distance < float('inf'):
-                distance_label = '전체 운행 거리' if trip_path.get('source') == 'OSRM' else '전체 운행 추정 거리'
-                history_note += f' · {distance_label} {distance:.2f} km'
-            if history.get('matrix_note'):
-                history_note += ' · 계산 기준 ' + history['matrix_note']
-            if history.get('estimated_legs'):
-                history_note += ' · 이동시간 직선 추정 구간 ' + ', '.join(history['estimated_legs'])
         route = route_figure(runs, roads=roads, geographic=positions, street_lookup=roads_in_bounds,
                              caption=f"{d['work_date']} · {d['crew']} · 갱신본 {d['assign_ver']}")
-        trip_summary = f'<p class="print-route-note">전체 배차 기준 · {e(history_note)}</p>' if history_note else ''
-        rows_html = []
-        device_qr = d.get('device_qr', False)
-        if protected:
-            visit_columns = ['행정동', '품목']
-            if device_qr:
-                visit_columns.append('건별 수신 QR')
-        else:
-            visit_columns = ['신청인', '행정동', '배출 위치', '품목', '이번 방문 수수료 (감면 전)']
-        columns = ''.join(f'<th>{title}</th>' for title in visit_columns)
-        unload_colspan = len(visit_columns) + 2  # 연락·수거 확인 칸까지 합친다.
-        for s in d["stops"]:
-            done_note = {"DONE": "수거 완료", "PARTIAL": "일부 수거 (남은 품목)", "NOT_COLLECTED": "미수거 (재방문)", "ON_HOLD": "보류"}.get(s.get("status"), "")
-            item_texts = []
-            subtotal = pending = 0
-            for item in s["items"]:
-                qty = item["qty"] - item["prior_collected"]
-                if protected and item["fee_rate_id"] not in S.FEE_ROWS:
-                    text = f"직접 입력 품목 · 수량 {qty}"
-                else:
-                    text = f'{item["name"]} {item["spec"]} {qty}{item["unit_label"]}'
-                if s["revisit"]:
-                    text += " (재방문 남은 수량)"
-                if item["line_kind"] == "FIELD":
-                    text += " · 현장 추가"
-                item_texts.append(e(text))
-                if not protected:
-                    if item["price_status"] == "CONFIRMED":
-                        subtotal += item["unit_price"] * qty
-                    else:
-                        pending += 1
-            items = (f"<b>{e(done_note)}</b><br>" if done_note else "") + "<br>".join(item_texts)
-            tg = s['handling_tags'] if 'handling_tags' in s else routing.tags_of(s["items"])
-            if tg:
-                items += f'<br><small class="tags">취급: {e(" · ".join(routing.TAG_LABEL[t] for t in tg))}</small>'
-            appt = f'{s["appt"][0] or ""}~{s["appt"][1] or ""}' if s.get("appt") else ""
-            lead = f'<tr><td class="n">{s["seq"]}</td><td>{e(s.get("eta") or "")}<br><small>{e(appt)}</small></td>'
-            checks = '<td class="chk"></td><td class="chk"></td></tr>'
-            dong = f'<td>{e(s.get("dong") or "")}</td>'
-            if protected:
-                frames = s.get("qr_frames", [])
-                qrs = []
-                for i, frame in enumerate(frames, 1):
-                    image, _ = qr_png_data_uri(frame, "M")
-                    part = f'<span>{i}/{len(frames)}</span>' if len(frames) > 1 else ''
-                    qrs.append(f'<div class="visit-qr-part"><img class="visit-qr" src="{image}" alt="{s["seq"]}번 수거 건 QR {i}/{len(frames)}">{part}</div>')
-                qr_cell = f'<td class="visit-qr-cell">{"".join(qrs)}</td>' if device_qr else ''
-                rows_html.append(f'{lead}{dong}<td>{items}</td>{qr_cell}{checks}')
-            else:
-                amount = f"{subtotal:,}원" if item_texts else "—"
-                if pending:
-                    amount = (f"확정 소계 {subtotal:,}원<br>" if len(item_texts) > pending else "") + "단가 확인 대기"
-                phone = s["phone"]
-                if len(phone) >= 9:
-                    phone = f'{phone[:3]}-{phone[3:-4]}-{phone[-4:]}'
-                rows_html.append(f'{lead}<td><b>{e(s["name"])}</b><br>{e(phone)}</td>{dong}'
-                                 f'<td>{e(s["address"])}<br><small>{e(s.get("spot_note") or "")}</small></td><td>{items}</td>'
-                                 f'<td class="r">{amount}</td>{checks}')
-            if s.get("unload_after"):
-                u = s["unload_after"]
-                action = "최종 하차 후 차고지 복귀" if u.get("final") is True else "하차"
-                rows_html.append(f'<tr class="u"><td class="n">⇩</td><td>{e(u["eta"])}</td><td colspan="{unload_colspan}">{e(u["label"])} {action} · 약 {u["volume_m3"]}m³ · {u["minutes"]}분</td></tr>')
-        if detached:
-            body = f'{e(detached["label"])} 최종 하차 후 차고지 복귀 · 약 {detached["volume_m3"]}m³ · {detached["minutes"]}분'
-            frames = d.get('unload_qr_frames') or []
-            for i, frame in enumerate(frames, 1):
-                image, _ = qr_png_data_uri(frame, 'M')
-                part = f'<span>{i}/{len(frames)}</span>' if len(frames) > 1 else ''
-                body += f'<div class="visit-qr-part"><img class="visit-qr" src="{image}" alt="최종 하차 QR {i}/{len(frames)}">{part}</div>'
-            rows_html.append(f'<tr class="u"><td class="n">⇩</td><td>{e(detached["eta"])}</td><td colspan="{unload_colspan}">{body}</td></tr>')
-        if protected:
-            if device_qr:
-                note = ('등록된 휴대폰의 [오늘 목록 받기]에서 최종 하차 QR을 읽으세요. QR이 여러 장이면 모두 읽으세요.' if detached else
-                        '상세정보는 등록된 휴대폰에서 확인합니다. [오늘 목록 받기]에서 해당 행의 QR을 읽으세요. QR이 여러 개면 모두 읽어야 한 건을 가져옵니다.')
-            else:
-                note = '방문번호로 수거 순서와 품목·수량을 확인하세요.'
-                if can_issue:
-                    note += ' 휴대폰에서 상세 주소를 확인하려면 팀 목록 QR을 첨부하세요.'
-            if positions:
-                note += ' 노선도에는 수거 위치가 표시되므로 출력물을 업무용으로만 사용하세요.'
-        else:
-            note = '개인정보(이름·연락처·주소)가 들어 있습니다. 휴대폰 고장 대비 예비본으로만 쓰고, 업무가 끝나면 파쇄하세요. 결과는 휴대폰 앱에 기록합니다.'
-        attachment = ''
-        field_fees = ''
+        attachment = field_fees = ''
         if d['stops']:
             calculator_url = ('https://lanian.github.io/donggu-waste/paper-fees.html#'
                               + urllib.parse.quote(d['fee_version'], safe=''))
-            calculator_qr, _ = qr_png_data_uri(calculator_url)
-            blank_row = '<tr>' + '<td></td>' * 7 + '</tr>'
-            field_fees = f'''<section class="field-fees" aria-labelledby="field-fees-title">
-<div class="field-fees-grid"><div><h2 id="field-fees-title">현장 추가품목 계산</h2>
-<p>{e(d['work_date'])} · {e(d['crew'])} · 갱신본 {d['assign_ver']}</p>
-<p>추가로 수거한 품목을 방문번호별로 적으세요. 수량 × 단가로 금액을 계산하고 같은 방문의 마지막 줄에 감면 전 합계를 적으세요.</p>
-<p>단가를 확인해야 할 품목은 ‘확인 대기’로 적고 담당자에게 확인하세요.</p></div>
-<a href="{e(calculator_url)}"><img src="{calculator_qr}" alt="현장 추가품목 계산기 QR">휴대폰 수수료 계산기</a></div>
-<table aria-labelledby="field-fees-title"><thead><tr><th>방문번호</th><th>추가 품목</th><th>규격</th><th>수량</th>
-<th>단가(원)</th><th>금액(원)</th><th>방문별 합계(원)</th></tr></thead>
-<tbody>{blank_row * 4}</tbody></table></section>'''
+            field_fees = PH.field_fees_section(d, calculator_url=calculator_url, calculator_qr=qr_png_data_uri(calculator_url)[0])
         if can_issue:
-            attachment = f'''<section class="paper-tools"><button id="issue" data-batch="{e(b['id'])}"
-data-stamp="{e(stamp)}">이 배차표에 팀 목록 QR 첨부</button>
-<span>담당 수거원에게 줄 열쇠 쪽지와 팀 목록이 별도 쪽으로 인쇄됩니다.</span><p id="paper-status" role="status"></p></section>
-<script type="module" src="/screens/team-print.js"></script>'''
-        page = f"""<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>배차표 {e(d['work_date'])} {e(d['crew'])}</title>
-<link rel="stylesheet" href="/print.css"><script src="/print.js" defer></script></head><body>
-<header><h1>대형폐기물 수거 배차표</h1><p>{e(d['work_date'])} · {e(d['crew'])} · 갱신본 {d['assign_ver']} · 수수료표 {e(d['fee_version'])}</p>
-<button type="button" id="print">인쇄</button></header>
-{options}{attachment}<p class="warn">{note}</p>
-<table class="dispatch-stops"><thead><tr><th>순서</th><th>도착·약속</th>{columns}<th>연락</th><th>수거</th></tr></thead>
-<tbody>{''.join(rows_html)}</tbody></table>
-{trip_summary}
-{route}
-{field_fees}
-<footer>출력 {e(d['printed_at'])} · 출력 기록은 변경 이력에 남습니다.</footer><div id="team-sheets" class="attached-sheets"></div></body></html>"""
+            attachment = PH.team_attachment(b['id'], stamp)
+        # 본문 조립(개인정보 보호 인쇄에서 무엇을 빼는지 포함)은 print_html 에 있다.
+        page = PH.dispatch_page(
+            d, protected=protected, positions=positions, can_issue=can_issue, options=options, route=route,
+            history_note=PH.dispatch_history_note(history), attachment=attachment, field_fees=field_fees,
+            qr=lambda frame: qr_png_data_uri(frame, "M")[0], known_fee=lambda fee_rate_id: fee_rate_id in S.FEE_ROWS,
+            tag_labels=lambda stop: [routing.TAG_LABEL[t] for t in (stop['handling_tags'] if 'handling_tags' in stop else routing.tags_of(stop["items"]))])
         with LOCK:
             batch = S.one(CON, "SELECT crew_id, status FROM assignment_batch WHERE id=?", (b["id"],))
             if error := self._batch_print_access(batch or b):
@@ -3046,25 +2907,7 @@ data-stamp="{e(stamp)}">이 배차표에 팀 목록 QR 첨부</button>
 
     def print_requests_page(self, d: dict):
         """고른 접수 목록 인쇄(개인정보 포함 → 파쇄 안내). 건마다 출력 기록은 service.print_requests 가 남겼다."""
-        e = _h.escape
-        trs = []
-        for i, r in enumerate(d["rows"], 1):
-            ph = r["phone"]
-            ph = f"{ph[:3]}-{ph[3:-4]}-{ph[-4:]}" if len(ph) >= 9 else ph
-            items = "<br>".join(e(f'{x["name"]} {x["spec"]} {x["qty"]}{x["unit_label"]}') for x in r["items"])
-            asg = f'{r["assigned"]["name"]} {r["assigned"]["work_date"]}' if r.get("assigned") else ""
-            st = {"CANCELLED": "취소", "DONE": "수거 완료"}.get(r["status"], "")
-            trs.append(f'<tr><td class="n">{i}</td><td>{e(r["receipt_no"])}<br><small>{e(st)}</small></td><td>{e(r["planned_date"] or "")}</td><td>{e(r["dong"] or "")}</td>'
-                       f'<td><b>{e(r["name"])}</b><br>{e(ph)}</td><td>{e(r["address"])}<br><small>{e(r["spot_note"] or "")}</small></td><td>{items}</td>'
-                       f'<td>{e(asg)}</td><td class="chk"></td></tr>')
-        page = f"""<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>접수 목록 {len(d['rows'])}건</title>
-<link rel="stylesheet" href="/print.css"><script src="/print.js" defer></script></head><body>
-<header><h1>대형폐기물 접수 목록</h1><p>{len(d['rows'])}건 · 출력 {e(d['printed_at'])}</p><button type="button" id="print">인쇄</button></header>
-<p class="warn">개인정보(이름·연락처·주소)가 들어 있습니다. 업무가 끝나면 파쇄하세요. 출력 기록은 건마다 변경 이력에 남습니다.</p>
-<table><thead><tr><th>번호</th><th>접수번호</th><th>예정일</th><th>행정동</th><th>신청인</th><th>배출 위치</th><th>품목</th><th>배정</th><th>확인</th></tr></thead>
-<tbody>{''.join(trs)}</tbody></table>
-<footer>출력 {e(d['printed_at'])}</footer></body></html>"""
-        return self.send_bytes(page.encode(), "text/html; charset=utf-8")
+        return self.send_bytes(PH.requests_page(d).encode(), "text/html; charset=utf-8")
 
     def put_print(self, html_: str) -> str:
         t = secrets.token_urlsafe(12)
@@ -3075,109 +2918,52 @@ data-stamp="{e(stamp)}">이 배차표에 팀 목록 QR 첨부</button>
 
     @staticmethod
     def _doc(title: str, body: str, cls: str = "") -> str:
-        return (f'<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>{_h.escape(title)}</title>'
-                f'<link rel="stylesheet" href="/doc.css"><script src="/print.js" defer></script></head><body class="{cls}">'
-                f'<div class="tools"><button type="button" id="print">인쇄</button></div>{body}</body></html>')
+        return PH.doc(title, body, cls)
 
     def receipt_html(self, rid: str) -> str:
-        """접수증(신청인 보관용): 접수번호·부과번호·품목·금액(계산→감면→부과)·배출일·배출 장소 안내·문의처."""
-        e = _h.escape
+        """접수증(신청인 보관용). 본문은 print_html.receipt_body 가 만들고, 여기서는 자료를 읽고 출력 기록을 남긴다."""
         c = CON
         r = S.get_request(c, rid)
-        st, ps, cfg = r["state"], r["payment"], S.settings(c)
-        won = lambda v: "미확정" if v is None else f"{v:,}원"
-        items = "".join(f'<tr><td>{e(l["name"])} {e(l["spec"])}</td><td class="r">{l["qty_confirmed"]}{e(l["unit_label"])}</td>'
-                        f'<td class="r">{won(l["price"] * l["qty_confirmed"]) if l["price"] is not None else "금액 확인 대기"}</td></tr>' for l in st["lines"] if l["qty_confirmed"])
-        appt = f' {r["appt_start"]}~{r["appt_end"] or ""}' if r["appt_start"] else ""
-        red = (f'<tr><th>감면</th><td>{e(ps["reduction_label"] or "")} {ps["reduction_rate"]}% · −{won(ps["reduction"])}</td></tr>') if ps["reduction_rate"] else ""
-        body = f"""<section class="receipt"><h1>대형폐기물 배출 접수증 <small>(신청인 보관용)</small></h1>
-<table class="kv"><tr><th>접수번호</th><td class="big">{e(r["receipt_no"])}</td></tr><tr><th>부과번호</th><td>{e(r.get("levy_no") or "")}</td></tr>
-<tr><th>접수일</th><td>{e(S._kst_date(r["received_at"]) or "")}</td></tr><tr><th>배출일(수거 예정일)</th><td class="big">{e(r["planned_date"] or "미정 (정해지면 안내)")}{e(appt)}</td></tr>
-<tr><th>행정동</th><td>{e(r["dong"] or "")}</td></tr><tr><th>배출 위치</th><td>{e(r["spot_note"] or "")}</td></tr></table>
-<h2>품목</h2><table><thead><tr><th>품목·규격</th><th>수량</th><th>금액</th></tr></thead><tbody>{items}</tbody></table>
-<table class="kv"><tr><th>계산 금액</th><td>{won(ps["calculated"])}</td></tr>{red}<tr><th>부과 금액</th><td class="big">{won(ps["levied"])}</td></tr><tr><th>납부 안내</th><td>{e(cfg["payment_guide"])}</td></tr></table>
-<h2>배출 장소 안내</h2><p>{e(cfg["disposal_guide"])}</p><h2>문의처</h2><p>{e(cfg["contact_info"])}</p>
-<p class="foot">출력 {dt_now()} · 금액 확인 대기 품목이 있으면 확정 뒤 안내합니다. 이 접수증은 납부 영수증이 아닙니다.</p></section>"""
+        body = PH.receipt_body(r, S.settings(c), received_date=S._kst_date(r["received_at"]), printed_at=dt_now())
         with S.tx(c):
             S.audit(c, "request", rid, "PRINT_RECEIPT", None)
             PV.record_access(c, "PRINT", rid, 1, "접수증")
         return self._doc(f"접수증 {r['receipt_no']}", body)
 
     def labels_html(self, ids) -> str:
-        """배출 표지(물건 부착용, A4 한 장에 6개): 접수번호·동·배출일·품목·수량, 큰 글씨, 접수번호만 담은 QR."""
+        """배출 표지(물건 부착용, A4 한 장에 6개). 취소된 접수와 뽑을 수량이 없는 접수는 뺀다."""
         from pc_tool import qr_png_data_uri
-        e = _h.escape
         c = CON
-        ids = S._ids(c, ids)
-        # A4 20쪽씩 미리 본다. 뒷부분도 최초 조회 시점의 품목·수량으로 인쇄한다.
-        batch_size = 120
-        labels, templates, printed_ids = [], [], []
-        label_count = 0
-        for rid in ids:
+        entries, printed_ids = [], []
+        for rid in S._ids(c, ids):
             r = S.one(c, "SELECT * FROM request WHERE id=?", (rid,))
             if r["status"] == "CANCELLED":
                 continue
-            qr = qr_png_data_uri(r["receipt_no"], "M")[0]
             st = S.derive(c, r)
             revisit = st["has_field_records"] and st["remaining_total"] > 0  # 재방문이면 남은 수량만, 아니면 확인 수량만큼
             quantity = "remaining" if revisit else "qty_confirmed"
-            total = sum(line[quantity] for line in st["lines"])
-            if not total:
+            if not sum(line[quantity] for line in st["lines"]):
                 continue
             printed_ids.append(rid)
-            day = r["planned_date"]
-            day_label = day[5:].replace("-", "월 ") + "일" if day else "배출일 미정"
-            first = 1
-            for line in st["lines"]:
-                count = line[quantity]
-                if not count:
-                    continue
-                head = f'<div class="label"><div class="lh"><b class="rno">{e(r["receipt_no"])}</b><span>'
-                tail = (f'/{total}</span></div><div class="lday">{e(day_label)}</div>'
-                        f'<div class="ldong">{e(r["dong"] or "")}</div><div class="litem">{e(line["name"])} <small>{e(line["spec"])}</small></div>'
-                        f'<img class="lqr" src="{qr}" alt="접수번호 QR"><div class="lnote">대형폐기물 배출 표지 · 물건에 붙여 주세요</div></div>')
-                visible = min(count, batch_size - len(labels))
-                labels.extend(f'{head}{n}{tail}' for n in range(first, first + visible))
-                templates.append(f'<template data-count="{count}" data-first="{first}" data-total="{total}">{head}{first}{tail}</template>')
-                first += count
-            label_count += total
-        if not labels:
+            entries.append({"receipt_no": r["receipt_no"], "planned_date": r["planned_date"], "dong": r["dong"],
+                            "qr": qr_png_data_uri(r["receipt_no"], "M")[0],
+                            "lines": [{"name": line["name"], "spec": line["spec"], "count": line[quantity]} for line in st["lines"] if line[quantity]]})
+        if not entries:
             raise S.UserError("표지를 뽑을 접수가 없습니다(취소된 접수는 제외).")
+        # A4 20쪽씩 미리 본다. 뒷부분도 최초 조회 시점의 품목·수량으로 인쇄한다.
+        pages, label_count = PH.label_pages(entries)
         with S.tx(c):
             for rid in printed_ids:
                 S.audit(c, "request", rid, "PRINT_LABEL", None)
             PV.record_access(c, "PRINT", printed_ids[0] if len(printed_ids) == 1 else "", len(printed_ids), f"배출 표지 {label_count}장")
-        pages = "".join(f'<div class="sheet">{"".join(labels[i:i + 6])}</div>' for i in range(0, len(labels), 6))
-        if label_count > batch_size:
-            pages = (f'<div class="tools" id="label-batches" data-size="{batch_size}" data-count="{label_count}">'
-                     f'<button type="button" id="label-prev" disabled>이전 묶음</button> '
-                     f'<span id="label-range" aria-live="polite">전체 {label_count:,}장 중 1~{batch_size}장</span> '
-                     '<button type="button" id="label-next">다음 묶음</button> · 현재 묶음만 인쇄합니다.</div>'
-                     f'{"".join(templates)}<div id="label-sheets">{pages}</div>')
         return self._doc("배출 표지", pages, "labels")
 
     def monthly_html(self, start: str, end: str, basis: str) -> str:
         """월보(통계 인쇄): 개인정보 없음. 제목은 설정에서 바꿈."""
-        e = _h.escape
         c = CON
         d = S.stats(c, start, end, basis)
         title = S.settings(c)["monthly_report_title"]
-        T, bs = d["totals"], d["totals"]["by_status"]
-        won = lambda v: f"{v:,}"
-        def tbl(head, rows_):
-            return "<table><thead><tr>" + "".join(f"<th>{e(h)}</th>" for h in head) + "</tr></thead><tbody>" + "".join(
-                "<tr>" + "".join(f'<td class="{"r" if isinstance(v, (int, float)) else ""}">{e(won(v) if isinstance(v, int) else str(v))}</td>' for v in r_) + "</tr>" for r_ in rows_) + "</tbody></table>"
-        body = f"""<section class="report"><h1>{e(title)}</h1><p>기간 {e(start)} ~ {e(end)} · 집계 기준 {e(d["basis_label"])} · 출력 {dt_now()}</p>
-<h2>요약</h2>{tbl(["건수", "수거 완료", "재방문·보류", "취소", "계산 금액", "감면액", "부과 금액", "납부 기록", "하차(m³)"],
-                 [[T["requests"], bs.get("DONE", 0), bs.get("PARTIAL", 0) + bs.get("NOT_COLLECTED", 0) + bs.get("ON_HOLD", 0), bs.get("CANCELLED", 0), T["calculated"], T["reduction"], T["levied"], T["paid"], T["unload_m3"]]])}
-<h2>월별 추이</h2>{tbl(["월", "건수", "완료", "재방문·보류", "취소", "부과 금액", "납부 기록"], [[m["month"], m["count"], m["done"], m["revisit"], m["cancelled"], m["levied"], m["paid"]] for m in d["months"]])}
-<h2>행정동별</h2>{tbl(["행정동", "건수", "완료", "재방문·보류", "취소", "부과 금액"], [[x["dong"] or "(동 미지정)", x["planned"], x["done"], x["revisit"], x["cancelled"], x["levied"]] for x in d["dongs"]])}
-<h2>품목 분류별</h2>{tbl(["분류", "확인 수량", "수거 수량", "계산 금액"], [[x["category"], x["requested"], x["collected"], x["amount"]] for x in d["categories"]])}
-<h2>세입(납부 방법별, 납부일 기준)</h2>{tbl(["납부 방법", "납부 건수", "납부액", "환불액", "순수입"], [[x["method"], x["pay_n"], x["pay"], x["refund"], x["net"]] for x in d["revenue"]["methods"]])}
-<h2>감면</h2>{tbl(["감면 사유", "감면율(%)", "건수", "감면액"], [[x["label"], x["rate"], x["count"], x["amount"]] for x in d["reductions"]])}
-<h2>접수 경로별</h2>{tbl(["경로", "건수", "완료", "취소"], [[x["channel"], x["planned"], x["done"], x["cancelled"]] for x in d["channels"]])}
-<h2>품목별 (전체)</h2>{tbl(["품목", "규격", "확인 수량", "수거 수량"], [[x["name"], x["spec"], f'{x["requested"]}{x["unit_label"]}', f'{x["collected"]}{x["unit_label"]}'] for x in d["items"]])}
-<p class="foot">이름·연락처·주소는 담지 않았습니다. 금액 단위: 원.</p></section>"""
+        body = PH.monthly_body(d, title, start=start, end=end, printed_at=dt_now())
         with S.tx(c):
             S.audit(c, "report", "monthly", "PRINT", {"start": start, "end": end, "basis": basis})
         return self._doc(title, body)
