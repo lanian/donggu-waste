@@ -9,7 +9,7 @@ import * as P from '../proto.js';
 import * as S from '../store.js';
 import { pendingGuestRecords } from './guest-list.js';
 import { BUILTIN_FEES } from '../fees-data.js';
-import { deriveStop } from '../fees.js';
+import { deriveStop, itemLabel } from '../fees.js';
 import { won } from '../fees.js';
 import { LOCK_CHOICES, TEXT_SIZES, addrRoute, ago, allStops, ask, autoLockStatus, btn, commit, currentTextSize, errMsg, go, h, isDark, isSolo, needBackup, prefs, render, savedToast, setAutoLockEnabled, setLockMs, setMapEnabled, setPrefs, setSt, setTextSize, sheet, smsTemplates, st, stopCamera, tabBar, toast, outbox, say, msgBox, ui, unsent, workerName } from '../core.js';
 import { CHECKS, installCard, runningAsApp } from '../widgets.js';
@@ -271,7 +271,7 @@ function soloFeeCard() {
     ...review.map((r) => {
       const price = h('input', { type: 'number', inputmode: 'numeric', min: 1, placeholder: '원', value: ov[r.id] ? ov[r.id].price : '' });
       const why = h('input', { type: 'text', placeholder: '근거 (예: 청소과 확인 11/3)', value: ov[r.id] ? ov[r.id].reason : '' });
-      return h('div', { class: 'line' }, h('div', { class: 'lhead' }, h('strong', {}, `${r.name} ${r.spec}`), h('em', { class: 'badge ' + (ov[r.id] ? 'ok' : 'warn') }, ov[r.id] ? `확정 ${won(ov[r.id].price)}` : '확인 대기')),
+      return h('div', { class: 'line' }, h('div', { class: 'lhead' }, h('strong', {}, itemLabel(r)), h('em', { class: 'badge ' + (ov[r.id] ? 'ok' : 'warn') }, ov[r.id] ? `확정 ${won(ov[r.id].price)}` : '확인 대기')),
         h('p', { class: 'small' }, r.note || ''), h('div', { class: 'grid2' }, price, why),
         h('div', { class: 'grid2' },
           btn('저장', async () => {

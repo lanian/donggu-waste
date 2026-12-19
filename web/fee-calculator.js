@@ -1,5 +1,5 @@
 // PC·모바일 공용 계산 전용 도구. 요금표와 화면 메모리만 사용한다.
-import { feeQuoteText, quoteFees, searchFees, won } from './fees.js';
+import { feeQuoteText, itemLabel, quoteFees, searchFees, won } from './fees.js';
 
 function node(tag, attrs = {}, ...children) {
   const el = document.createElement(tag);
@@ -115,7 +115,7 @@ export function feeCalculator({ table, state = {}, source = '', isActive = () =>
         quoteFees(table, [{ fee_rate_id: row.id, qty: next }]);
         item.qty = next;
       } else state.items.push({ fee_rate_id: row.id, qty: count, name: row.name, spec: row.spec, unit_label: row.unit_label });
-      actionMessage.textContent = `${row.name} ${row.spec} ${count}${row.unit_label || '개'} 담았습니다.`;
+      actionMessage.textContent = `${itemLabel(row)} ${count}${row.unit_label || '개'} 담았습니다.`;
       addQty.removeAttribute('aria-invalid'); drawCart();
     } catch (e) {
       actionMessage.textContent = e.message; addQty.setAttribute('aria-invalid', 'true'); addQty.focus();
@@ -124,7 +124,7 @@ export function feeCalculator({ table, state = {}, source = '', isActive = () =>
   function drawResults() {
     const matched = (state.q.trim() ? searchFees(table, state.q) : table.rows).filter((row) => !state.category || row.category === state.category);
     resultCount.textContent = `${matched.length}개 규격${matched.length > state.visible ? ` · ${Math.min(state.visible, matched.length)}개 표시` : ''}`;
-    results.replaceChildren(...matched.slice(0, state.visible).map((row) => button('', () => add(row), 'fc-result', { 'aria-label': `계산에 추가: ${row.name} ${row.spec}` })));
+    results.replaceChildren(...matched.slice(0, state.visible).map((row) => button('', () => add(row), 'fc-result', { 'aria-label': `계산에 추가: ${itemLabel(row)}` })));
     [...results.children].forEach((el, i) => {
       const row = matched[i], line = quoteFees(table, [{ fee_rate_id: row.id, qty: 1 }]).lines[0];
       el.append(node('span', { class: 'fc-result-copy' }, node('strong', {}, row.name), node('span', {}, row.spec),

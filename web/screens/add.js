@@ -1,5 +1,5 @@
 // 휴대폰 화면: 현장 품목 추가
-import { deriveStop } from '../fees.js';
+import { deriveStop, itemLabel } from '../fees.js';
 import { isUnlocked } from '../store.js';
 import { ERR, addEvent, ask, btn, commit, errMsg, feeTable, findStop, go, h, sheet, st, toast, ui } from '../core.js';
 import { pickScreen } from '../widgets.js';
@@ -113,7 +113,7 @@ function screenAdd(id) {
         addEventListener('hashchange', leaveChoice, { once: true });
         let r;
         try {
-          r = await sheet({ title: '같은 품목이 있습니다', text: '이미 현장에서 추가한 품목입니다: ' + dups.map((it) => { const p0 = prevOf(it); return `${it.name} ${it.spec} ${p0.qty_confirmed} → ${p0.qty_confirmed + it.qty}${it.unit_label}`; }).join(', '),
+          r = await sheet({ title: '같은 품목이 있습니다', text: '이미 현장에서 추가한 품목입니다: ' + dups.map((it) => { const p0 = prevOf(it); return `${itemLabel(it)} ${p0.qty_confirmed} → ${p0.qty_confirmed + it.qty}${it.unit_label}`; }).join(', '),
             choices: [{ label: '기존 행에 더하기', value: 'merge', cls: 'primary' }, { label: '따로 한 줄 더 추가', value: 'sep' }], cancel: '돌아가기', signal: controller.signal });
         } finally { removeEventListener('hashchange', leaveChoice); }
         if (!r || !current()) { writes.delete(id); op.notify?.(); return; }

@@ -1,6 +1,6 @@
 // 공식 수수료표([별표 1]) 검색·계산 규칙 테스트
 import { readFileSync } from 'node:fs';
-import { searchFees, deriveStop, chosungOf, matchText, applyReduction, LABEL } from '../web/fees.js';
+import { searchFees, deriveStop, chosungOf, matchText, applyReduction, LABEL, itemLabel, quoteFees, feeQuoteText } from '../web/fees.js';
 import { LABELS } from '../web/labels-data.js';
 import { BUILTIN_FEES as T } from '../web/fees-data.js';
 
@@ -72,4 +72,16 @@ ok(applyReduction(3015, 50, 7).reduction === 1507 && applyReduction(3015, 50).re
 ok(same(LABEL.contact, LABELS.contact) && same(LABEL.sticker, LABELS.sticker) && LABEL.reason[''] === '사유 선택'
   && same(Object.keys(LABEL.reason).slice(1), Object.keys(LABELS.reason)) && Object.keys(LABEL.outcome).every((k) => LABEL.outcome[k] === LABELS.status[k]),
   '휴대폰 표시 이름(연락·사유·스티커·결과) = data/labels.json');
+
+// 품목 문구: 규격이 비면(null·없음·빈칸) 이름만. 복원한 옛 자료나 요금표 밖 품목에서 'null'이 문구에 섞이지 않게 한다
+ok(itemLabel({ name: '의자', spec: '회전식 의자' }) === '의자 회전식 의자' && itemLabel({ name: '의자', spec: '회전식 의자' }, ' · ') === '의자 · 회전식 의자',
+  '품목 문구: 이름과 규격을 잇고 구분 글자를 바꿀 수 있음');
+ok([null, undefined, '', '   '].every((spec) => itemLabel({ name: '가상 의자', spec }) === '가상 의자') && itemLabel({ name: '가상 의자' }, ' · ') === '가상 의자',
+  '품목 문구: 규격이 null·없음·빈칸이면 이름만 (null·undefined 글자 없음)');
+ok(itemLabel({ name: null, spec: '1인용' }) === '1인용' && itemLabel({}) === '' && itemLabel(null) === '' && itemLabel({ name: ' 가상 책상 ', spec: ' 대형 ' }) === '가상 책상 대형',
+  '품목 문구: 이름이 비면 규격만, 둘 다 없으면 빈 글자, 앞뒤 빈칸 정리');
+const bare = { version_id: 'v-test', rows: [{ id: 'x1', category: '가상', name: '가상 선반', spec: null, unit_label: '개', price: 1000, status: 'CONFIRMED' }] };
+const bareText = feeQuoteText(quoteFees(bare, [{ fee_rate_id: 'x1', qty: 2 }]));
+ok(bareText.includes('가상 선반 · 2개') && !/null|undefined/.test(bareText), '수수료 계산 문구: 규격 없는 품목은 이름만');
+ok(searchFees(bare, '선반').length === 1 && searchFees(bare, 'null').length === 0, "품목 검색: 규격이 없는 행을 'null'로 찾지 않음");
 console.log(`\n통과 ${n}개`);

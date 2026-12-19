@@ -34,7 +34,7 @@ export function searchFees(table, query) {
   tokens = tokens.map(norm).filter(Boolean);
   const out = [];
   table.rows.forEach((r, order) => {
-    const name = norm(r.name), hay = norm(`${r.name} ${r.spec} ${r.category}`), hayC = chosungOf(hay), nameC = chosungOf(name);
+    const name = norm(r.name), hay = norm(`${itemLabel(r)} ${r.category || ''}`), hayC = chosungOf(hay), nameC = chosungOf(name);
     if (!tokens.every((t) => (isChosung(t) ? hayC.includes(t) : hay.includes(t)))) return;
     const rank = tokens.some((t) => t === name || t === nameC) ? 0 : tokens.some((t) => (isChosung(t) ? nameC.startsWith(t) : name.includes(t))) ? 1 : 2;
     out.push({ row: r, rank, order });
@@ -42,6 +42,8 @@ export function searchFees(table, query) {
   return out.sort((a, b) => a.rank - b.rank || a.order - b.order).map((x) => x.row);
 }
 
+// 품목 이름과 규격을 한 문구로. 규격이 비면(null·없음·빈칸) 이름만 — 복원한 옛 자료·요금표 밖 품목에서 'null'이 문구에 섞이지 않게 한다
+export const itemLabel = (item, sep = ' ') => [item?.name, item?.spec].map((v) => (v == null ? '' : String(v).trim())).filter(Boolean).join(sep);
 export const won = (n) => (n == null ? '미확정' : n.toLocaleString('ko-KR') + '원');
 export const qtyText = (count, unit = '개') => unit.endsWith('당') ? `${unit} ${count}` : `${count}${unit}`;
 
@@ -88,7 +90,7 @@ export function quoteFees(table, items) {
 
 export function feeQuoteText(quote, source = '') {
   return ['수수료 계산 (감면 전)', `요금표 ${quote.version}`, source,
-    ...quote.lines.map((line) => `${line.name} ${line.spec} · ${line.qty}${line.unit_label} · ${line.amount == null ? '금액 확인 대기' : `${won(line.unit_price)} × ${line.qty} = ${won(line.amount)}`}`),
+    ...quote.lines.map((line) => `${itemLabel(line)} · ${line.qty}${line.unit_label} · ${line.amount == null ? '금액 확인 대기' : `${won(line.unit_price)} × ${line.qty} = ${won(line.amount)}`}`),
     quote.pendingCount ? `확정 소계 ${won(quote.confirmedSubtotal)}\n합계 금액 확인 대기 (${quote.pendingCount}종)` : `합계 ${won(quote.total)}`,
   ].filter(Boolean).join('\n');
 }

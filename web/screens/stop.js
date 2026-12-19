@@ -7,7 +7,7 @@ import * as S from '../store.js';
 import { LABEL } from '../fees.js';
 import { applyReduction } from '../fees.js';
 import { deriveStop } from '../fees.js';
-import { feeExtra } from '../fees.js';
+import { feeExtra, itemLabel } from '../fees.js';
 import { needsFeeNotice } from '../fees.js';
 import { won } from '../fees.js';
 import { finalUnloadState } from '../final-unload.js';
@@ -536,7 +536,7 @@ async function screenStop(id) {
   const lines = h('section', { class: 'card' }, h('h2', {}, '품목'),
     ...d.lines.map((l) => h('div', { class: 'line ' + (l.kind === 'FIELD' ? 'field' : 'orig'), 'data-item-line': l.line_id },
       h('div', { class: 'lhead' },
-        h('div', { class: 'lname' }, h('em', { class: 'badge ' + (l.kind === 'FIELD' ? 'field' : 'neutral') }, l.kind === 'FIELD' ? '현장 추가' : '처음 접수'), h('strong', {}, `${l.name} ${l.spec}`)),
+        h('div', { class: 'lname' }, h('em', { class: 'badge ' + (l.kind === 'FIELD' ? 'field' : 'neutral') }, l.kind === 'FIELD' ? '현장 추가' : '처음 접수'), h('strong', {}, itemLabel(l))),
         l.price == null ? h('span', { class: 'amt pending' }, '확인 대기') : h('span', { class: 'amt', 'aria-label': `금액 ${won(l.price * l.qty_confirmed)}` }, won(l.price * l.qty_confirmed))),
       h('div', { class: 'price' }, l.price == null ? '금액 확인 대기' : `${won(l.price)} / ${l.unit_label} × ${l.qty_confirmed}`),
       ...quantityRows(l),

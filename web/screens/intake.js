@@ -1,7 +1,7 @@
 // 휴대폰 화면: 단독 모드 접수 등록·수정·주소 검색
 import * as J from '../juso.js';
 import { BUILTIN_FEES } from '../fees-data.js';
-import { deriveStop } from '../fees.js';
+import { deriveStop, itemLabel } from '../fees.js';
 import { won } from '../fees.js';
 import { isUnlocked } from '../store.js';
 import { addEvent, addrRoute, allStops, backBtn, btn, commit, digits, dongOf, errMsg, feeTable, fieldEditable, findStop, fmtPhone, go, h, isSolo, nextSeq, normAddr, pcWorkDate, registeredNow, render, say, st, stepFlush, stepper, toast, todayKST, ui, withWorker } from '../core.js';
@@ -187,7 +187,7 @@ function screenIntake(id) {
   const drawItems = () => {
     pickButton.textContent = f.items.length ? '+ 품목 더 담기' : '+ 품목 담기';
     itemsBox.replaceChildren(...(f.items.length ? f.items.map((it, i) => h('div', { class: 'line orig' },
-      h('div', { class: 'lhead' }, h('div', { class: 'lname' }, h('strong', {}, `${it.name} ${it.spec}`)),
+      h('div', { class: 'lhead' }, h('div', { class: 'lname' }, h('strong', {}, itemLabel(it))),
         it.price_status === 'CONFIRMED' ? h('span', { class: 'amt' }, won(it.unit_price * it.qty)) : h('span', { class: 'amt pending' }, '확인 대기')),
       locked.has(it.line_id) ? h('em', { class: 'badge neutral' }, '현장 기록 있음') : null,
       h('div', { class: 'price' }, it.price_status === 'CONFIRMED' ? `${won(it.unit_price)} / ${it.unit_label}` : it.unit_price != null ? `금액 확인 대기 (원문 ${won(it.unit_price)} / ${it.unit_label})` : '금액 확인 대기'),

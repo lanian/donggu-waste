@@ -2,7 +2,7 @@
 import * as NAV from './nav.js';
 import * as P from './proto.js';
 import * as S from './store.js';
-import { qtyText, quickFeeChoices, searchFees, won } from './fees.js';
+import { itemLabel, qtyText, quickFeeChoices, searchFees, won } from './fees.js';
 import { addEvent, btn, camera, commit, go, h, isIOS, launchApp, lineFromRow, quantityValue, render, sheet, st, toast, ui } from './core.js';
 
 let photoViewerController = null;
@@ -171,7 +171,7 @@ function pickScreen({ items, state: P, table, locked = new Set(), onChange = () 
   const catLabel = (c) => ({ 가전제품류: '가전', 가구류: '가구', 생활용품: '생활' })[c] || c;
   const openSpecs = async (cat, name, subset = null) => {
     const rows = subset || table.rows.filter((r) => r.category === cat && r.name === name);
-    if (rows.length === 1) { bump(rows[0], 1); toast(`${name} ${rows[0].spec} — ${qtyText(qtyOf(rows[0].id), rows[0].unit_label)}`); return; }
+    if (rows.length === 1) { bump(rows[0], 1); toast(`${itemLabel({ name, spec: rows[0].spec })} — ${qtyText(qtyOf(rows[0].id), rows[0].unit_label)}`); return; }
     const box = h('div', { class: 'pick-list sheet-list' });
     redrawSheet = () => box.replaceChildren(...rows.map((r) => row(r, true)));
     redrawSheet();
@@ -207,7 +207,7 @@ function pickScreen({ items, state: P, table, locked = new Set(), onChange = () 
     st.feeFavs = [...fv]; await commit(); draw();
   };
   const row = (r, specOnly = false) => {
-    const n = qtyOf(r.id), name = `${r.name} ${r.spec}`.trim();
+    const n = qtyOf(r.id), name = itemLabel(r);
     const fixed = n - (lineOf(r.id)?.qty || 0);
     const fav = (st.feeFavs || []).includes(r.id);
     const confirmed = r.status === 'CONFIRMED' && r.price != null;
