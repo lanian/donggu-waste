@@ -1,0 +1,16 @@
+# 저장소에는 LF로 저장하고 작업 폴더도 LF로 맞춘다.
+# 작업 폴더가 CRLF면 편집 도구·스크립트가 LF로 쓴 파일과 섞여 파일 전체가 바뀐 것처럼 보인다.
+* text=auto eol=lf
+
+# Windows 명령·PowerShell 파일은 CRLF로 꺼낸다(명령 파일은 LF면 줄을 잘못 읽을 수 있다).
+*.cmd text eol=crlf
+*.bat text eol=crlf
+*.ps1 text eol=crlf
+
+# 글자가 아닌 파일
+*.png binary
+*.woff2 binary
+*.xlsx binary
+*.odt binary
+*.hwp binary
+*.gz binary

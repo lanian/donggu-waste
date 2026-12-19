@@ -340,9 +340,17 @@ jobs:
         with: { python-version: '${{ env.PYTHON_VERSION }}', cache: pip, cache-dependency-path: .github/requirements-e2e.txt }
       - run: pip install -r .github/requirements-e2e.txt   # pc/requirements.txt 와 같은 버전 + Playwright (해시 고정)
       - name: Playwright Chromium 설치
+        # 실행기의 외부 apt 저장소가 잠깐 막히면(403) 이 단계에서 멈춘다 → 30초 간격으로 세 번까지 시도
         run: |
-          python -m playwright install --with-deps chromium
-          sudo apt-get install -y --no-install-recommends fonts-noto-cjk   # 화면 캡처의 한글 표시용
+          for attempt in 1 2 3; do
+            if python -m playwright install --with-deps chromium &&
+               sudo apt-get install -y --no-install-recommends fonts-noto-cjk; then   # 글꼴은 화면 캡처의 한글 표시용
+              exit 0
+            fi
+            echo "::warning::브라우저 설치 실패 (${attempt}번째 시도)"
+            [ "$attempt" = 3 ] || sleep 30
+          done
+          exit 1
       - name: 시험이 쓸 브라우저 지정 (CHROME)
         # 시험은 CHROME 환경변수(기본 /usr/bin/google-chrome)로 브라우저를 고른다 → Playwright 가 받은 Chromium 으로
         run: |
