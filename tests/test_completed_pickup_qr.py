@@ -206,7 +206,7 @@ class CompletedPickupQRTest(fixture.UsageHTTPCase):
     def test_phone_keeps_its_previous_results_and_can_send_them_after_reissue(self):
         from playwright.sync_api import sync_playwright
         from pc_tool import qr_png_data_uri
-        from test_review_ui import mobile_server
+        from support.servers import mobile_server
         from test_workflow_mobile import open_mobile, seed
 
         done, line = self.request()

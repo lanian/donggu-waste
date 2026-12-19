@@ -15,7 +15,7 @@ from playwright.sync_api import expect, sync_playwright
 
 from device_approval_fixture import ApprovalApp
 from test_dong_work_e2e import api
-from test_review_ui import mobile_server, pc_server, PIN
+from support.servers import mobile_server, pc_server, PIN
 from test_workflow_mobile import dgproto, open_mobile, seed
 
 

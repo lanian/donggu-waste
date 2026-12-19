@@ -6,7 +6,7 @@ from pathlib import Path
 import tempfile
 from urllib.parse import parse_qs, urlparse
 from playwright.sync_api import expect, sync_playwright
-from test_review_ui import pc_server
+from support.servers import pc_server
 
 
 def check_map(page, card, first, other, team, *, total, team_total, teams, excluded=None):

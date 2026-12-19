@@ -11,7 +11,7 @@ from device_approval_fixture import ApprovalApp
 
 from test_dong_work_e2e import api
 from test_reports_labels_bundle import frozen_server
-from test_review_ui import ROOT, mobile_server, pc_server
+from support.servers import ROOT, mobile_server, pc_server
 from test_workflow_mobile import open_mobile
 
 

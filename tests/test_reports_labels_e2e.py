@@ -10,7 +10,7 @@ import zlib
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from playwright.sync_api import expect, sync_playwright
-from test_review_ui import pc_server
+from support.servers import pc_server
 
 ROOT = Path(__file__).resolve().parent.parent
 

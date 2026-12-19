@@ -9,7 +9,7 @@ from zipfile import ZipFile
 
 from playwright.sync_api import expect, sync_playwright
 from test_reports_labels_e2e import ROOT, usage_backup
-from test_review_ui import pc_server
+from support.servers import pc_server
 
 
 def main(exe=None):

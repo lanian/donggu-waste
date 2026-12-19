@@ -7,7 +7,7 @@ import os
 
 from playwright.sync_api import expect, sync_playwright
 from test_dong_work_e2e import api
-from test_review_ui import pc_server
+from support.servers import pc_server
 
 LAT, LON = 35.151234, 126.921234
 OLD = '광주광역시 동구 계림1동 가상길 1'

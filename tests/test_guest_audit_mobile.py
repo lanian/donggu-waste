@@ -10,7 +10,7 @@ from playwright.sync_api import expect, sync_playwright
 
 from test_guest_list_workflow import install_camera
 from test_guest_record_history import collection_fixture, put
-from test_review_ui import mobile_server
+from support.servers import mobile_server
 from test_workflow_mobile import open_mobile, route, seed
 from dgpc import area, assign, core, guest_work, service, store
 

@@ -10,7 +10,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from playwright.sync_api import expect, sync_playwright
 
 from guest_pickup_checks import check_pickup_items
-from test_review_ui import PIN, mobile_server
+from support.servers import PIN, mobile_server
 from test_workflow_mobile import open_mobile, route, seed
 
 

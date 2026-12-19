@@ -13,7 +13,7 @@ from pathlib import Path
 from cryptography.hazmat.primitives.asymmetric import ec
 from playwright.sync_api import expect, sync_playwright
 
-from test_review_ui import PIN, mobile_server
+from support.servers import PIN, mobile_server
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "pc"))
 import dgproto

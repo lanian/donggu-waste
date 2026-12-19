@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
-from test_review_ui import mobile_server
+from support.servers import mobile_server
 from test_workflow_mobile import daylist, event, open_mobile, seed, stop
 
 

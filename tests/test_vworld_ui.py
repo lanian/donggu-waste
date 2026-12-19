@@ -6,7 +6,7 @@ import threading
 from unittest.mock import patch
 
 from playwright.sync_api import expect, sync_playwright
-from test_review_ui import pc_server
+from support.servers import pc_server
 from test_dong_order_ui import api
 from vworld_fixture import FAKE_KEY, fake_vworld
 

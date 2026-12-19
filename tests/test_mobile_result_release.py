@@ -10,7 +10,7 @@ import sys
 
 from playwright.sync_api import expect, sync_playwright
 
-from test_review_ui import mobile_server, unlock
+from support.servers import mobile_server, unlock
 from test_workflow_mobile import daylist, event, open_mobile, seed, stop
 
 CODE = "ABCDEFGH"

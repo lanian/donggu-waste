@@ -9,7 +9,7 @@ import tempfile
 
 from playwright.sync_api import expect, sync_playwright
 from test_dong_work_e2e import api
-from test_review_ui import pc_server
+from support.servers import pc_server
 from test_reports_labels_bundle import frozen_server
 
 ROOT = Path(__file__).resolve().parent.parent

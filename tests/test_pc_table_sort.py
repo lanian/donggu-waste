@@ -403,7 +403,7 @@ def screens_smoke(page, url, rid):
 
 def ui_main():
     from playwright.sync_api import sync_playwright
-    from test_review_ui import pc_server
+    from support.servers import pc_server
     import dgproto as P
     PW = "table-sort-fixture-password-123"
     with pc_server() as url, sync_playwright() as pw:

@@ -5,7 +5,7 @@ from playwright.sync_api import expect, sync_playwright
 
 from test_mobile_add_save import disk_state, release, writes
 from test_mobile_final_unload_home import open_nav, picked_up
-from test_review_ui import mobile_server, unlock
+from support.servers import mobile_server, unlock
 from test_workflow_mobile import daylist, event, open_mobile, seed, stop
 
 

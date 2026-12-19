@@ -18,8 +18,8 @@ from pathlib import Path
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from playwright.sync_api import expect, sync_playwright
 
-import test_review_ui
-from test_review_ui import mobile_server, unlock
+from support import servers
+from support.servers import mobile_server, unlock
 from test_workflow_mobile import open_mobile, route, seed
 
 ICONS = Path(__file__).resolve().parent.parent / 'web' / 'icons'
@@ -502,7 +502,7 @@ def main(argv=None):
     parser.add_argument('--web', type=Path, help='확인할 web 폴더 (기본: 이 작업 폴더)')
     args = parser.parse_args(argv)
     if args.web:
-        test_review_ui.ROOT = args.web.resolve().parent
+        servers.ROOT = args.web.resolve().parent
     with mobile_server() as url, sync_playwright() as pw, tempfile.TemporaryDirectory() as tmp:
         browser = pw.chromium.launch(executable_path=os.getenv('CHROME') or pw.chromium.executable_path)
         try:

@@ -11,7 +11,7 @@ from urllib.parse import parse_qs, urlsplit
 from playwright.sync_api import expect, sync_playwright
 
 from test_dong_work_e2e import api
-from test_review_ui import pc_server
+from support.servers import pc_server
 from test_workflow_mobile import dgproto
 
 

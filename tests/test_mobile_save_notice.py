@@ -16,7 +16,7 @@ import sys
 from playwright.sync_api import expect, sync_playwright
 
 from test_mobile_result_release import SHARE_STUB, break_storage, disk_state, memory_state, restore_storage, route
-from test_review_ui import mobile_server, unlock
+from support.servers import mobile_server, unlock
 from test_workflow_mobile import daylist, event, open_mobile, seed, stop
 
 NOT_SAVED = "아직 저장되지 않았습니다"

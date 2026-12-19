@@ -7,7 +7,7 @@ import unittest
 import urllib.error
 import urllib.request
 
-from test_review_ui import pc_server
+from support.servers import pc_server
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "pc"))

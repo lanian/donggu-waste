@@ -17,7 +17,7 @@ from playwright.sync_api import expect, sync_playwright
 from device_approval_fixture import ApprovalApp
 
 from test_label_usage_api import UsageHTTPCase
-from test_review_ui import PIN, ROOT
+from support.servers import PIN, ROOT
 from dgpc import devices
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))

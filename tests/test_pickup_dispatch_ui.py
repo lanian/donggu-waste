@@ -8,7 +8,7 @@ from playwright.sync_api import expect, sync_playwright
 
 from test_dong_work_e2e import api
 from test_reports_labels_bundle import frozen_server
-from test_review_ui import pc_server
+from support.servers import pc_server
 
 
 DAY = '2099-01-05'

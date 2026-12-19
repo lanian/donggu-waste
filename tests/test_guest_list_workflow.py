@@ -6,7 +6,7 @@ import os
 from playwright.sync_api import expect, sync_playwright
 
 from test_dong_work_e2e import api
-from test_review_ui import PIN, ROOT, mobile_server, pc_server
+from support.servers import PIN, ROOT, mobile_server, pc_server
 
 
 def send_camera_image(phone, image):

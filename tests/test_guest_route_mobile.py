@@ -4,7 +4,7 @@ import os
 from playwright.sync_api import expect, sync_playwright
 from dispatch_map_checks import check_cached_map, check_other_maps, check_qr_map
 
-from test_review_ui import PIN, mobile_server
+from support.servers import PIN, mobile_server
 from test_workflow_mobile import route, seed
 
 

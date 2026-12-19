@@ -6,7 +6,7 @@ import tempfile
 
 from playwright.sync_api import expect, sync_playwright
 
-from test_review_ui import PIN, mobile_server
+from support.servers import PIN, mobile_server
 from test_workflow_mobile import daylist, open_mobile, seed, stop
 
 

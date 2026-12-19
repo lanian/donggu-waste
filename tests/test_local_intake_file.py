@@ -10,7 +10,7 @@ from uuid import UUID
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from playwright.sync_api import expect, sync_playwright
 
-from test_review_ui import mobile_server
+from support.servers import mobile_server
 
 
 PASSWORD = 'synthetic-file-password'

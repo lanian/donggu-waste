@@ -17,7 +17,7 @@ from urllib.parse import unquote, urlsplit
 
 from PIL import Image
 from playwright.sync_api import expect, sync_playwright
-from test_review_ui import PIN
+from support.servers import PIN
 from test_workflow_mobile import seed, stop
 
 

@@ -6,7 +6,7 @@ import unittest
 
 from playwright.sync_api import expect, sync_playwright
 from test_dong_work_e2e import ROOT, api
-from test_review_ui import PIN, mobile_server, pc_server
+from support.servers import PIN, mobile_server, pc_server
 from test_workflow_mobile import seed, stop
 
 

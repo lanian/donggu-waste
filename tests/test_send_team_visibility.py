@@ -5,7 +5,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
-from test_review_ui import pc_server
+from support.servers import pc_server
 
 
 DAY, NEXT = '2030-05-10', '2030-05-11'

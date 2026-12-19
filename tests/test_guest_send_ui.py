@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 
 from playwright.sync_api import expect, sync_playwright
 
-from test_review_ui import pc_server
+from support.servers import pc_server
 from test_send_team_visibility import DAY, NEXT, batch
 
 

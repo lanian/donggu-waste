@@ -8,7 +8,7 @@ from playwright.sync_api import expect, sync_playwright
 
 from test_dong_work_e2e import api
 from test_local_intake_file import PASSWORD, read_file
-from test_review_ui import PIN, mobile_server, pc_server, unlock
+from support.servers import PIN, mobile_server, pc_server, unlock
 
 
 KST = timezone(timedelta(hours=9))

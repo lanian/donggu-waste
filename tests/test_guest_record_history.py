@@ -7,7 +7,7 @@ from playwright.sync_api import expect, sync_playwright
 
 from test_guest_list_workflow import install_camera
 from test_guest_mobile_guards import guest_qr
-from test_review_ui import PIN, mobile_server, unlock
+from support.servers import PIN, mobile_server, unlock
 from test_workflow_mobile import open_mobile, route, seed
 
 

@@ -13,7 +13,7 @@ from playwright.sync_api import expect, sync_playwright
 
 import test_guest_work_ack as fixtures
 from dgpc import guest_work
-from test_review_ui import mobile_server
+from support.servers import mobile_server
 from test_workflow_mobile import open_mobile, route, seed
 
 

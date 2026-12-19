@@ -11,7 +11,7 @@ from PIL import Image
 from local_intake_flow_checks import check_local_intake_roundtrip
 from test_dong_work_e2e import api
 from test_guest_list_workflow import add_visit, assign_visit, open_scanner, read_screen_frames, send_camera_image
-from test_review_ui import mobile_server, pc_server
+from support.servers import mobile_server, pc_server
 
 
 def check_previous_day(browser, pc, office, site, day):
