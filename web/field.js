@@ -259,6 +259,20 @@ export function backupPhotoIds(st) {
   return [...new Set(ids.filter(Boolean))];
 }
 
+// ------------------------------------------------------------ 사진 저장 실패 뒤 처리 (core.js flushPhotos)
+// 찍은 사진은 잠금을 풀고 암호화 저장하기 전까지 메모리에만 있다. 저장에 실패했다고 바로 버리면 증거 사진을 잃는다.
+// - 저장 실패(converted: JPEG로 바꾼 뒤 암호화 저장이 실패): 버리지 않는다. 간격을 두고 계속 다시 저장한다.
+// - 변환 실패(그림 파일을 읽지 못함): 기다렸다 다시 해도 될 가능성이 낮다. 간격을 두고 몇 번만 더 해 본 뒤
+//   다시 찍기 안내로 넘긴다(읽지 못하는 원본은 붙잡고 있어도 저장할 수 없고, 대기 사진이 남으면 앱 업데이트가 막힌다).
+export const PHOTO_RETRY_MS = [2000, 8000, 30000, 60000];  // n번째 실패 뒤 기다릴 시간. 마지막 값은 그 뒤로 계속 쓴다
+export const PHOTO_CONVERT_TRIES = 3;                      // 변환은 이만큼 실패하면 다시 찍기 안내
+/** fails번째 실패(1부터) 뒤 할 일: { action: 'retry', delayMs } 또는 { action: 'retake' }. */
+export function photoRetryPlan({ converted, fails }) {
+  const n = Math.max(1, Math.floor(Number(fails)) || 1);
+  if (!converted && n >= PHOTO_CONVERT_TRIES) return { action: 'retake' };
+  return { action: 'retry', delayMs: PHOTO_RETRY_MS[Math.min(n, PHOTO_RETRY_MS.length) - 1] };
+}
+
 export const PHOTO_UPLOAD_LIMIT = 40 * 1024 * 1024; // PC server.MAX_BODY
 export const PHOTO_BATCH_BUDGET = 30 * 1024 * 1024;
 export const PHOTO_EMPTY_PAYLOAD_BYTES = JSON.stringify({ schema: 'dg.photos/1', photos: [] }).length;

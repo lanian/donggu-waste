@@ -4,7 +4,7 @@ import * as L from '../load.js';
 import * as S from '../store.js';
 import { LABEL, deriveStop, isStopDone, matchText, needsResult } from '../fees.js';
 import * as NAV from '../nav.js';
-import { END_OF_DAY_H, ago, ask, btn, cancelAsked, commit, dial, dongOf, flushPhotos, go, h, isSolo, outbox, pcStops, pcWorkDate, pendingPhotos, render, savedToast, st, toast, todayKST, ui, workerName } from '../core.js';
+import { END_OF_DAY_H, ago, ask, btn, cancelAsked, clearRetakes, commit, dial, dongOf, findStop, flushPhotos, go, h, isSolo, outbox, pcStops, pcWorkDate, pendingPhotos, photoRetakes, render, savedToast, st, toast, todayKST, ui, workerName } from '../core.js';
 import { CHECKS, doInstall, installEvt, navBtn, runningAsApp } from '../widgets.js';
 
 // 방문 순서 목록에서 지금 지점 다음의 기록할 곳. 뒤쪽에 없으면 앞 번호로 돌아가 찾는다(지금 지점은 빼고).
@@ -222,11 +222,25 @@ function setupCard() {
 }
 // 홈 위 알림(지금 할 일 아래): 저장 대기 사진, 자료 보존 거절, 설치 안내, 보낼 기록(PC), 배터리, 보관 기간(단독).
 // 주 단추(primary)는 두지 않는다 — 화면의 주 행동은 '지금 할 일' 하나다.
+// 다시 찍어야 하는 사진(끝내 저장하지 못해 원본이 없음): 접수마다 바로 가는 단추.
+// 붙일 접수를 찾지 못했거나 목록에서 빠진 접수의 사진은 다시 찍을 곳이 없으므로 확인만 받고 안내를 지운다.
+function retakeJumps(retakes) {
+  const out = [], known = (r) => !!(r.stopId && findStop(r.stopId));
+  for (const id of new Set(retakes.filter(known).map((r) => r.stopId))) {
+    const s = findStop(id), name = s.seq ? `${s.seq}번` : '접수';
+    out.push(btn(`${name} 다시 찍기`, () => go(`#/stop/${id}`), 'close-jump', { 'aria-label': `${name} 사진 다시 찍으러 가기` }));
+  }
+  if (retakes.some((r) => !known(r))) out.push(btn('확인', async () => { await clearRetakes((r) => !known(r)); render(); }, 'close-jump', { 'aria-label': '접수를 찾지 못한 사진 안내 지우기' }));
+  return out;
+}
 async function homeBanners() {
-  const out = [];
+  const out = [], retakes = photoRetakes();
   if (pendingPhotos.length) out.push(h('section', { class: 'card callout warn pending-photo', role: 'alert' },
     h('p', {}, h('strong', {}, `저장 대기 사진 ${pendingPhotos.length}장`), ' — 아직 암호화 저장되지 않았습니다. 앱을 닫지 마세요.'),
-    btn('사진 다시 저장', async () => { await flushPhotos(); render(); }, 'big')));
+    btn('사진 다시 저장', async () => { await flushPhotos(true); render(); }, 'big')));
+  if (retakes.length) out.push(h('section', { class: 'card callout bad photo-retake', role: 'alert' },
+    h('p', {}, h('strong', {}, `다시 찍어야 하는 사진 ${retakes.length}장`), ' — 저장하지 못해 남아 있지 않습니다.'),
+    h('span', { class: 'close-jumps', role: 'group', 'aria-label': '다시 찍을 사진 바로 가기' }, ...retakeJumps(retakes))));
   if (st.storagePersisted === false && !st.persistHintOff) out.push(h('section', { class: 'card callout warn persist-banner', role: 'status' },
     h('p', {}, h('strong', {}, '자료 보존이 허락되지 않았습니다.'), ' 휴대폰 저장 공간이 모자라면 브라우저가 이 앱의 자료(보낼 기록·사진)를 지울 수 있습니다.'),
     h('p', { class: 'small' }, '앱을 홈 화면에 설치하고, 결과를 자주 보내 주세요. 설치 뒤 [다시 요청]을 누르면 허락될 수 있습니다.'),
@@ -288,7 +302,7 @@ function closeCheck() {
   const planned = stops.some(({ s }) => !!s.unload_after);
   const loaded = stops.some(({ s, d }) => d.lines.some((l) => l.qty_collected > prior(s, l)));
   const unloads = st.events.filter((e) => e.kind === 'UNLOAD' && kstDay(e.ts) === day).length;
-  return { unrecorded, unloads, unloadMissing: (planned || loaded) && !unloads, photos: pendingPhotos.length };
+  return { unrecorded, unloads, unloadMissing: (planned || loaded) && !unloads, photos: pendingPhotos.length, retakes: photoRetakes() };
 }
 function closeCheckBox() {
   const c = closeCheck(), items = [], brief = [];
@@ -304,7 +318,12 @@ function closeCheckBox() {
   }
   if (c.photos) {
     brief.push(`저장 대기 사진 ${c.photos}장`);
-    items.push(h('li', { class: 'close-photos' }, h('strong', {}, `저장 대기 사진 ${c.photos}장`), btn('사진 다시 저장', async () => { await flushPhotos(); render(); }, 'close-go')));
+    items.push(h('li', { class: 'close-photos' }, h('strong', {}, `저장 대기 사진 ${c.photos}장`), btn('사진 다시 저장', async () => { await flushPhotos(true); render(); }, 'close-go')));
+  }
+  if (c.retakes.length) {
+    brief.push(`다시 찍을 사진 ${c.retakes.length}장`);
+    items.push(h('li', { class: 'close-retakes' }, h('strong', {}, `다시 찍을 사진 ${c.retakes.length}장`),
+      h('span', { class: 'close-jumps', role: 'group', 'aria-label': '다시 찍을 사진 바로 가기' }, ...retakeJumps(c.retakes))));
   }
   if (!items.length) return h('p', { class: 'callout ok close-check', role: 'status' }, '✓ 마감 점검 이상 없음');
   // 퇴근 무렵(END_OF_DAY_H 이후)에는 펼쳐 두고, 그 전에는 한 줄 요약으로 접어 둔다(눌러 펼침)

@@ -171,6 +171,8 @@ const ERR = {
   STORAGE_LOW: '저장 공간이 부족합니다. 결과를 먼저 보내 주세요.',
   STORAGE_LOW_PHOTO: '저장 공간이 부족해 사진을 아직 저장하지 못했습니다. 사진은 지우지 않고 대기 중입니다 — 앱을 닫지 말고, 결과·사진을 보내 휴대폰 공간을 비운 뒤 첫 화면의 [사진 다시 저장]을 누르세요.',
   PHOTO_SAVE_FAIL: '사진이 저장되지 않았습니다. 다시 찍어 주세요.',
+  PHOTO_SAVE_WAIT: '사진을 아직 저장하지 못했습니다. 사진은 지우지 않고 대기 중이며 잠시 뒤 다시 저장합니다 — 앱을 닫지 마세요.',
+  PHOTO_NO_STOP: '사진을 붙일 접수를 찾지 못했습니다. 다시 찍어 주세요.',
   NOT_SAVED: '아직 저장되지 않았습니다. 앱을 닫지 말고 화면 위 저장 실패 안내를 따라 주세요.',
   RESULT_FILE_UNSAVED: '확인 정보를 저장하지 못해 결과 파일을 보내지 않았습니다. 저장 공간을 확인한 뒤 다시 만들어 주세요.',
   FEE_VERSION_MISSING: 'PC와 앱의 수수료표 버전이 다릅니다. 앱을 업데이트하거나 담당자에게 문의하세요.',
@@ -527,32 +529,78 @@ function camInput(phase) {
   return (camInputs[phase] = input);
 }
 // 사진 저장은 한 번에 하나의 흐름만(photoFlushing). 잠금은 이 흐름이 끝날 때까지 기다린다.
-// 잠김·저장 공간 부족으로 실패하면 사진을 대기열에 그대로 두고(버리지 않음) 잠금 해제·공간 확보 뒤 다시 저장한다.
-let photoFlushing = null;
+// 저장하지 못한 사진은 버리지 않는다. 잠김·저장 공간 부족이면 대기열에 그대로 두고 잠금 해제·공간 확보 뒤 다시 저장하고,
+// 그 밖의 저장 오류는 간격을 두고 다시 저장한다(F.photoRetryPlan). 간격은 흐름 안에서 기다리지 않고 타이머로 둔다
+// (흐름이 길어지면 그만큼 잠금이 늦어진다). 다시 시도할 때가 안 된 사진은 건너뛰어 뒤에 찍은 사진을 막지 않는다.
+// 그림 파일을 끝내 읽지 못했거나 붙일 접수가 없어진 사진만 원본을 놓고 다시 찍기 안내(st.photoRetakes)로 남긴다.
+let photoFlushing = null, photoRetryTimer = null, photoForce = false;
 const isQuota = (e) => !!e && (e.name === 'QuotaExceededError' || e.code === 'STORAGE_LOW' || (e.inner && e.inner.name === 'QuotaExceededError'));
-function flushPhotos() {
-  if (photoFlushing) return photoFlushing.then(() => (pendingPhotos.length && S.isUnlocked() && st && !locking ? flushPhotos() : 0));
+const photoWritable = () => S.isUnlocked() && !!st && !locking;
+const photoDue = (p, force) => force || !(p.retryAt > Date.now());
+// force: 사람이 [사진 다시 저장]을 눌렀을 때. 기다리는 간격을 무시하고 대기 사진을 모두 다시 저장해 본다.
+function flushPhotos(force = false) {
+  if (force) photoForce = true;
+  if (photoFlushing) return photoFlushing.then(() => {
+    if (photoWritable() && pendingPhotos.some((p) => photoDue(p, photoForce))) return flushPhotos();
+    photoForce = false;
+    return 0;
+  });
   photoFlushing = flushPhotosNow().finally(() => { photoFlushing = null; });
   return photoFlushing;
 }
 async function flushPhotosNow() {
-  let n = 0;
-  while (pendingPhotos.length && S.isUnlocked() && st && !locking) {
-    const p = pendingPhotos[0];
+  const force = photoForce;
+  photoForce = false;
+  let n = 0, changed = false;
+  for (const p of [...pendingPhotos]) {
+    if (!photoWritable()) break;
+    if (!photoDue(p, force)) continue;
+    const done = () => { const i = pendingPhotos.indexOf(p); if (i >= 0) pendingPhotos.splice(i, 1); };
     const stop = findStop(p.stopId);
-    if (!stop) { pendingPhotos.shift(); toast('사진을 붙일 접수를 찾지 못했습니다. 다시 찍어 주세요.', 'bad'); continue; }
-    try { await savePhoto(stop, p.phase, p.file, p.lineId, p); pendingPhotos.shift(); n++; }
-    catch (e) {
+    if (!stop) { done(); changed = true; await addRetake(p, 'NO_STOP'); continue; }
+    try {
+      await savePhoto(stop, p.phase, p.file, p.lineId, p);
+      done(); n++;
+      if (photoWritable()) await clearRetakes((r) => r.stopId === p.stopId && r.phase === p.phase);  // 같은 자리를 다시 찍었으면 안내를 거둔다
+    } catch (e) {
       if (e && e.code === 'LOCKED') break;  // 잠금 해제 뒤 afterUnlock에서 다시
       if (isQuota(e)) { toast(ERR.STORAGE_LOW_PHOTO, 'bad'); break; }  // 대기열에 남김
+      if (!photoWritable()) break;
       p.fails = (p.fails || 0) + 1;
-      if (p.fails < 3) continue;  // 일시 오류는 몇 번 더
-      pendingPhotos.shift(); toast(ERR.PHOTO_SAVE_FAIL, 'bad');  // 읽을 수 없는 그림 파일 등
+      if (p.fails === 1) changed = true;  // 화면의 '저장 중'을 '저장하지 못함'으로 바꾼다. 그 뒤 실패는 표시가 같아 다시 그리지 않는다(적던 글을 건드리지 않게)
+      const plan = F.photoRetryPlan({ converted: !!p.bytes, fails: p.fails });
+      if (plan.action === 'retake') { done(); changed = true; await addRetake(p, 'UNREADABLE'); continue; }  // 읽을 수 없는 그림 파일
+      p.retryAt = Date.now() + plan.delayMs;
+      if (p.bytes && !p.warned) { p.warned = true; toast(ERR.PHOTO_SAVE_WAIT, 'bad'); }
     }
   }
+  schedulePhotoRetry();
   if (n) toast(n > 1 ? `사진 ${n}장을 저장했습니다` : '사진을 저장했습니다');
-  if (n && S.isUnlocked() && st && !locking) await render();
+  if ((n || changed) && photoWritable()) await render();
   if (reloadWanted && !pendingPhotos.length) setTimeout(reloadWhenSafe, 0);
+}
+// 가장 먼저 다시 시도할 사진에 맞춰 한 번만 예약한다. 그때 잠겨 있으면 넘어가고, 잠금 해제(afterUnlock) 때 다시 저장한다.
+function schedulePhotoRetry() {
+  clearTimeout(photoRetryTimer);
+  photoRetryTimer = null;
+  const at = Math.min(...pendingPhotos.map((p) => p.retryAt || Infinity));
+  if (!Number.isFinite(at)) return;
+  photoRetryTimer = setTimeout(() => { photoRetryTimer = null; if (photoWritable()) flushPhotos().catch(() => {}); }, Math.max(0, at - Date.now()));
+}
+// 다시 찍어야 하는 사진 안내: 사진 원본은 없고 어느 접수의 어느 단계였는지만 암호화 상태에 남긴다(앱을 다시 열어도 보이게).
+// 같은 접수·단계의 사진이 새로 저장되거나 사람이 [확인]을 누르면 지운다.
+const photoRetakes = () => (st && Array.isArray(st.photoRetakes) ? st.photoRetakes : []);
+function addRetake(p, why) {
+  p.file = null; p.bytes = null;
+  st.photoRetakes = [...photoRetakes(), { id: crypto.randomUUID(), stopId: p.stopId || null, phase: p.phase, lineId: p.lineId || null, at: p.at || new Date().toISOString(), why }];
+  toast(why === 'NO_STOP' ? ERR.PHOTO_NO_STOP : ERR.PHOTO_SAVE_FAIL, 'bad');
+  return commit();
+}
+function clearRetakes(match) {
+  const left = photoRetakes().filter((r) => !match(r));
+  if (!st || left.length === photoRetakes().length) return true;
+  st.photoRetakes = left;
+  return commit();
 }
 
 const dongOf = (s) => (s.dong || '').trim();
@@ -811,11 +859,11 @@ export {
   allStops, appLogo, applyPrefs, applyTextSize, ask, autoLockStatus, backBtn, backName, backTo, btn, camInput, camInputs,
   camera, cancelAsked, changeReqs, clearLiveMap, clearPhotoUrls, commit, commitListReceipt, currentTextSize, dial, digits,
   dongOf, emptyState, errMsg, feeMemo, feeTable, fieldEditable, findStop, flowSteps,
-  flushPhotos, flushPhotosNow, flushSteps, fmtPhone, footBar, go, h, handoff,
+  clearRetakes, flushPhotos, flushPhotosNow, flushSteps, fmtPhone, footBar, go, h, handoff,
   handoffUntil, hiddenAt, isDark, isIOS, isQuota, isSolo, lastActive, launchApp,
   lineFromRow, liveMap, loadState, lockMs, lockNow, locking, msgBox, onLock, outbox, lowSpaceWarned, mdOf,
   mergePrefs, needBackup, nextSeq, normAddr, openExternal, ro, openSheets, pcStops, pcWorkDate, pendingPhotos,
-  photoFlushing, photoUrls, prefs, reduceMotion, registeredNow, reloadWanted, reloadWhenSafe, render,
+  photoFlushing, photoRetakes, photoUrls, prefs, reduceMotion, registeredNow, reloadWanted, reloadWhenSafe, render,
   quantityInput, quantityValue,
   routeStopId, saveBanner, saveFailed, savePhoto, savedToast, saving, say, sessionChan, setLiveMap, setLockMs, setMapEnabled,
   setAutoLockEnabled, setPrefs, setRegisteredNow, setRender, setSt, setTextSize, settleWrites, sheet, smsTemplates, st,

@@ -11,7 +11,7 @@ import { feeExtra } from '../fees.js';
 import { needsFeeNotice } from '../fees.js';
 import { won } from '../fees.js';
 import { finalUnloadState } from '../final-unload.js';
-import { addEvent, ask, backBtn, backName, btn, camInput, cancelAsked, changeReqs, commit, dial, digits, dongOf, errMsg, fieldEditable, findStop, flushSteps, fmtPhone, go, h, handoff, isSolo, msgBox, nextSeq, onLock, openExternal, pcStops, pcWorkDate, pendingPhotos, photoUrls, quantityInput, reduceMotion, render, ro, saveFailed, savedToast, saving, say, sheet, smsTemplates, st, stepper, toast, todayKST, ui } from '../core.js';
+import { addEvent, ask, backBtn, backName, btn, camInput, cancelAsked, changeReqs, clearRetakes, commit, dial, digits, dongOf, errMsg, fieldEditable, findStop, flushPhotos, flushSteps, fmtPhone, go, h, handoff, isSolo, msgBox, nextSeq, onLock, openExternal, pcStops, pcWorkDate, pendingPhotos, photoRetakes, photoUrls, quantityInput, reduceMotion, render, ro, saveFailed, savedToast, saving, say, sheet, smsTemplates, st, stepper, toast, todayKST, ui } from '../core.js';
 import { NO_LOC, navBtn, nearbyPanel, sameDisposalAddress, viewPhoto } from '../widgets.js';
 import { loadChip, needsResult, nextToVisit, stateBadge, stopState } from './stoplist.js';
 import { intermediateUnload } from './unload.js';
@@ -619,9 +619,21 @@ async function screenStop(id) {
       photoUrls.push(u); img.src = u;
     }).catch((error) => { if (error?.code !== 'LOCKED') previewFailed(); });
   }
-  const waiting = pendingPhotos.filter((p) => p.stopId === id).length;
+  // 저장 대기 사진: 한 번이라도 저장에 실패했으면 '저장 중'이 아니라 아직 저장하지 못했다고 알리고 바로 다시 저장할 수 있게 한다.
+  const mine = pendingPhotos.filter((p) => p.stopId === id), waiting = mine.length;
+  const waitBox = !waiting ? null : mine.some((p) => p.fails)
+    ? h('div', { class: 'callout warn pending-photo', role: 'alert' },
+      h('p', {}, `사진 ${waiting}장을 아직 저장하지 못했습니다. 잠시 뒤 다시 저장합니다 — 앱을 닫지 마세요.`),
+      btn('사진 다시 저장', async () => { await flushPhotos(true); if (current()) render(); }))
+    : h('p', { class: 'callout info pending-photo', role: 'status' }, `사진 ${waiting}장 저장 중…`);
+  // 끝내 저장하지 못한 사진: 원본이 없으므로 다시 찍어야 한다. 같은 단계를 다시 찍어 저장하면 안내가 사라진다.
+  const retakes = photoRetakes().filter((r) => r.stopId === id);
+  const retakeBox = !retakes.length ? null : h('div', { class: 'callout bad photo-retake', role: 'alert' },
+    h('p', {}, h('strong', {}, `저장하지 못한 사진 ${retakes.length}장`),
+      ` (${[...new Set(retakes.map((r) => (r.phase === 'BEFORE' ? '수거 전' : '수거 후')))].join(' · ')}) — 그림 파일을 읽지 못해 남아 있지 않습니다. 위 단추로 다시 찍어 주세요.`),
+    btn('다시 찍지 않고 안내 지우기', async () => { await clearRetakes((r) => r.stopId === id); if (current()) render(); }, 'ghost'));
   const photos = h('section', { class: 'card' }, h('h2', {}, `사진 ${d.photos.length}장`), d.lines.length > 1 ? photoFor : null, h('div', { class: 'grid2' }, photoIn('BEFORE'), photoIn('AFTER')),
-    waiting ? h('p', { class: 'callout info pending-photo', role: 'status' }, `사진 ${waiting}장 저장 중…`) : null, thumbs,
+    waitBox, retakeBox, thumbs,
     h('p', { class: 'small' }, '사진은 앱 안에만 암호화 저장되며 갤러리에 남지 않습니다. 찍은 시각(과 허용했으면 위치)이 함께 기록됩니다.'));
 
   const msg = msgBox();
