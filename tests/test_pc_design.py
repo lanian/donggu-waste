@@ -19,6 +19,7 @@ import urllib.request
 
 from playwright.sync_api import expect, sync_playwright
 
+from support.browser import launch_browser
 from support.servers import pc_server
 
 
@@ -268,7 +269,7 @@ def main():
     output = Path(os.environ.get("DG_DESIGN_DIR") or tempfile.mkdtemp(prefix="dg-design-"))
     expect.set_options(timeout=15000)
     with sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=os.environ.get("CHROME") or pw.chromium.executable_path, headless=True)
+        browser = launch_browser(pw)
         try:
             run(browser, output, args.label, args.baseline, args.quick, args.behaviors_only)
         finally:

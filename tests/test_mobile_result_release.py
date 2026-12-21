@@ -11,7 +11,7 @@ import sys
 from playwright.sync_api import expect, sync_playwright
 
 from support.servers import mobile_server, unlock
-from test_workflow_mobile import daylist, event, open_mobile, seed, stop
+from support.mobile import daylist, event, open_mobile, seed, stop
 
 CODE = "ABCDEFGH"
 passed = 0

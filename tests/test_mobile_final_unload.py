@@ -1,12 +1,12 @@
 """모바일 중간·최종 하차 기록과 다음 길안내의 저장 경계."""
-import os
 
 from playwright.sync_api import expect, sync_playwright
 
 from test_mobile_add_save import disk_state, release, writes
 from test_mobile_final_unload_home import open_nav, picked_up
+from support.browser import launch_browser
 from support.servers import mobile_server, unlock
-from test_workflow_mobile import daylist, event, open_mobile, seed, stop
+from support.mobile import daylist, event, open_mobile, seed, stop
 
 
 def final_case(browser, url, *, recorded_result=True, prior_day=False):
@@ -225,7 +225,7 @@ def intermediate_unload_plan_bounds(browser, url):
 
 if __name__ == '__main__':
     with mobile_server() as url, sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=os.environ.get('CHROME') or pw.chromium.executable_path)
+        browser = launch_browser(pw)
         try:
             intermediate_unload_before_next_visit(browser, url)
             intermediate_unload_plan_bounds(browser, url)

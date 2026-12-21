@@ -5,8 +5,9 @@ import os
 from pathlib import Path
 import tempfile
 from playwright.sync_api import expect, sync_playwright
+from support.browser import launch_browser
 from support.servers import PIN, mobile_server, pc_server
-from test_workflow_mobile import open_mobile, seed
+from support.mobile import open_mobile, seed
 
 ROOT = Path(__file__).resolve().parent.parent
 TABLE = json.loads((ROOT / 'data/fee_table.json').read_text(encoding='utf-8'))
@@ -185,7 +186,7 @@ def main(args):
     output = Path(os.environ.get('DG_TEST_DIR') or tempfile.mkdtemp(prefix='dg-fee-calculator-')) / 'shots'
     output.mkdir(parents=True, exist_ok=True)
     with sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=os.environ.get('CHROME') or pw.chromium.executable_path, headless=True)
+        browser = launch_browser(pw)
         try:
             if args.only in ('all', 'pc'):
                 pc_test(browser, output, args.exe)

@@ -33,7 +33,7 @@ npm run vendor                            # node_modules → web/vendor 복사 (
 
 - 시험은 두 형태다. 프레임워크 없는 스크립트(`ok(cond, msg)` 누적, 첫 실패에서 중단 — 일부는 `python tests/x.py 경우이름`으로 경우를 고름)와 unittest(`python tests/x.py 클래스.메서드`로 하나만). 한 부분만 보려면 해당 파일을 직접 실행한다.
 - **새 시험 파일은 `ci.yml`에 넣는다**(단위·로직 단계 또는 e2e 행렬). 어디에도 없으면 한 번도 자동 실행되지 않으므로 `check_test_lists.py`가 CI에서 실패시킨다. unittest 파일은 끝에 `if __name__ == "__main__": unittest.main()`이 있어야 한다(없으면 시험 0개로 통과).
-- 여러 시험이 함께 쓰는 도우미(휴대폰 정적 서버·PC 서버·PIN 잠금 해제)는 `tests/support/servers.py`에 둔다. 시험 파일을 다른 시험에서 라이브러리처럼 가져다 쓰지 않는다.
+- 여러 시험이 함께 쓰는 도우미는 `tests/support/`에 둔다: `servers.py`(휴대폰 정적 서버·PC 서버·PIN 잠금 해제), `mobile.py`(휴대폰 열기·가상 상태 넣기·가상 방문 만들기), `pc_api.py`(로그인한 세션으로 PC API 호출), `browser.py`(`launch_browser(pw)` — `CHROME` 또는 Playwright Chromium). 시험 파일을 다른 시험에서 라이브러리처럼 가져다 쓰지 않는다.
 - 시험은 임시 폴더를 `DG_STATE`로, `DG_DB_KEY=test-db-key-not-for-production`을 쓴다. `DG_TEST_DIR`로 작업 폴더(화면 캡처는 `shots/`)를 지정할 수 있다.
 - `package.json` 스크립트·`interop.mjs`는 `python3`를 부르고, 그 Python에 `sqlcipher3`가 있어야 한다. Windows에서 `python3`는 보통 전역(WindowsApps) Python이라 실패한다 → `.venv/Scripts/python.exe`를 같은 폴더에 `python3.exe`로 복사하고 `PATH="$PWD/.venv/Scripts:$PATH"`로 실행. `npm run vendor`는 `cp`를 써서 Git Bash에서만 된다. 한글 출력이 깨지면 `PYTHONUTF8=1`.
 

@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import tempfile
 from playwright.sync_api import expect, sync_playwright
+from support.browser import launch_browser
 from support.servers import pc_server
 
 
@@ -21,7 +22,7 @@ def main(exe=None):
     chair = next(r for r in fees if r['name'] == '의자' and r['spec'] == '고정식 의자')
     wardrobe = next(r for r in fees if r['name'] == '장롱' and r['unit_label'] == '쪽' and r['status'] == 'CONFIRMED')
     with server as url, sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=os.environ.get('CHROME') or pw.chromium.executable_path, headless=True)
+        browser = launch_browser(pw)
         context = browser.new_context(viewport={'width': 1440, 'height': 1000}, service_workers='block')
         page = context.new_page()
         errors, sent = [], []

@@ -6,17 +6,14 @@
 from __future__ import annotations
 
 import os
-import sys
 import tempfile
 from pathlib import Path
 
 from cryptography.hazmat.primitives.asymmetric import ec
 from playwright.sync_api import expect, sync_playwright
 
-from support.servers import PIN, mobile_server
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "pc"))
-import dgproto
+from support.mobile import action, daylist, dgproto, event, go_home, open_mobile, seed, stop
+from support.servers import mobile_server
 
 passed = 0
 
@@ -27,90 +24,6 @@ def ok(condition, message):
         raise AssertionError("실패: " + message)
     passed += 1
     print("  ✓", message, flush=True)
-
-
-def open_mobile(browser, url):
-    ctx = browser.new_context(service_workers="block", viewport={"width": 390, "height": 844})
-    page = ctx.new_page()
-    page.goto(url)
-    page.get_by_placeholder("숫자 6자리 이상").fill(PIN)
-    page.get_by_placeholder("한 번 더", exact=True).fill(PIN)
-    page.get_by_role("button", name="PIN 설정", exact=True).click()
-    expect(page.get_by_role("button", name="이 휴대폰만으로 사용")).to_be_visible()
-    page.evaluate("""async () => {
-        const P = await import('./proto.js');
-        const keys = await P.generateDeviceKeys(), pc = await P.generateDeviceKeys();
-        window.__workflowDevice = { id: P.randomBytes(16), ...keys };
-        window.__workflowPc = { pcKexPub: await P.exportRaw(pc.kex.publicKey), pcSignPub: await P.exportRaw(pc.sign.publicKey) };
-    }""")
-    return ctx, page
-
-
-def route(page, hash_):
-    page.evaluate("""async hash => {
-        const C = await import('./core.js');
-        if (location.hash !== hash) {
-            const changed = new Promise(resolve => addEventListener('hashchange', resolve, { once: true }));
-            location.hash = hash;
-            await changed;
-        }
-        // 앱의 hashchange 처리 뒤에 시작해야 여기서 기다리는 렌더가 교체되지 않는다.
-        await C.render();
-    }""", hash_)
-
-
-def seed(page, patch=None, registered=True):
-    """PIN으로 열린 실제 저장소에 가상 업무 상태를 저장하고 앱 라우터로 그린다."""
-    dates = page.evaluate("""async ({ patch, registered }) => {
-        const C = await import('./core.js'), S = await import('./store.js'), F = await import('./field.js');
-        if (registered) {
-            await S.putRaw('device', window.__workflowDevice);
-            await S.putRaw('pc', window.__workflowPc);
-        } else { await S.delRaw('device'); await S.delRaw('pc'); }
-        const state = { ...C.emptyState(), mode: 'PC', setupHidden: true, storagePersisted: true,
-            mapEnabled: false, worker: '가상 작업자', ...patch };
-        F.ensureGen(state);
-        state.events = state.events.map((e, i) => ({ event_id: crypto.randomUUID(), gen: state.gen,
-            seq: i + 1, ts: new Date().toISOString(), req_ver: 1, assign_ver: 1, body: {}, ...e }));
-        state.seq = Math.max(state.seq, ...state.events.map(e => e.seq));
-        C.setSt(state);
-        C.pendingPhotos.length = 0;
-        Object.assign(C.ui, { filter: 'ALL', soloView: 'TODAY', stopQ: '', dong: '', reorder: false, receipt: null });
-        await C.commit();
-        return { today: C.todayKST(), yesterday: C.todayKST(-1), tomorrow: C.todayKST(1) };
-    }""", {"patch": patch or {}, "registered": registered})
-    route(page, "#/home")
-    return dates
-
-
-def stop(number, date, **extra):
-    return {"request_id": f"workflow-{number}", "receipt_no": f"가상-{number}", "seq": number,
-            "req_ver": 1, "assign_ver": 1, "status": "ASSIGNED", "planned_date": date,
-            "name": f"가상 주민 {number}", "phone": "01000000000", "address": f"가상시 가상동 시험길 {number}",
-            "dong": "가상동", "items": [{"line_id": f"line-{number}", "name": "가상 의자", "spec": "시험용",
-            "unit": "EA", "unit_label": "개", "qty": 1, "price_status": "CONFIRMED", "unit_price": 1000,
-            "amount": 1000}], **extra}
-
-
-def daylist(date, stops):
-    return {"work_date": date, "crew": "가상 수거팀", "assign_ver": 1, "stops": stops}
-
-
-def event(number, kind="ATTEMPT", **body):
-    return {"request_id": f"workflow-{number}", "kind": kind, "body": body or {"outcome": "PARTIAL"}}
-
-
-def action(page, label):
-    card = page.locator(".next-action")
-    expect(card).to_have_count(1, timeout=2000)
-    expect(card.get_by_role("heading", name="지금 할 일", exact=True)).to_be_visible()
-    expect(card.get_by_role("button")).to_have_count(1)
-    expect(card.get_by_role("button", name=label, exact=True)).to_be_visible()
-    return card.get_by_role("button", name=label, exact=True)
-
-
-def go_home(page):
-    page.evaluate("async () => { location.hash = '#/home'; await (await import('./core.js')).render(); }")
 
 
 def photo_recovery_regressions(browser):

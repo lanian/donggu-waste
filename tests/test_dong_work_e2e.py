@@ -7,26 +7,19 @@ from pathlib import Path
 import tempfile
 
 from playwright.sync_api import expect, sync_playwright
-from support.servers import pc_server
+from support.browser import launch_browser
+from support.pc_api import api
+from support.servers import ROOT, pc_server
 
-ROOT = Path(__file__).resolve().parent.parent
 DAY = "2099-01-05"
 PASSWORD = "dong-e2e-initial-123"
-
-
-def api(context, url, path, body=None, status=200):
-    options = {"headers": {"X-DG-CSRF": "1"}, "timeout": 30000}
-    response = (context.request.get(url + "api/" + path, **options) if body is None else
-                context.request.post(url + "api/" + path, data=body, **options))
-    assert response.status == status, (path, response.status, response.text())
-    return response.json()
 
 
 def main():
     shots = Path(os.environ.get("DG_TEST_DIR") or tempfile.mkdtemp(prefix="dg-dong-real-e2e-")) / "shots"
     shots.mkdir(parents=True, exist_ok=True)
     with pc_server() as url, sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=os.environ.get("CHROME") or pw.chromium.executable_path, headless=True)
+        browser = launch_browser(pw)
         admin = browser.new_context(service_workers="block")
         scoped = browser.new_context(service_workers="block", viewport={"width": 1440, "height": 900})
         page = scoped.new_page()

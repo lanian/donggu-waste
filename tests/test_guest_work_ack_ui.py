@@ -1,6 +1,5 @@
 """PC 보류 건만 재검토한 뒤 같은 파일에서 확인 QR을 받는다."""
 import json
-import os
 import re
 import base64
 from datetime import datetime
@@ -13,8 +12,9 @@ from playwright.sync_api import expect, sync_playwright
 
 import test_guest_work_ack as fixtures
 from dgpc import guest_work
+from support.browser import launch_browser
 from support.servers import mobile_server
-from test_workflow_mobile import open_mobile, route, seed
+from support.mobile import open_mobile, route, seed
 
 
 def main():
@@ -29,7 +29,7 @@ def main():
         envelope = case.work(pack, entries)["file"]
         url = f"http://127.0.0.1:{case.port}/"
         with mobile_server() as site, sync_playwright() as p, TemporaryDirectory() as tmp:
-            browser = p.chromium.launch(executable_path=os.getenv("CHROME") or p.chromium.executable_path)
+            browser = launch_browser(p)
             page = browser.new_page()
             page.context.add_cookies([{"name":"dg_s", "value":case.worker_token, "url":url}])
             page.goto(url + "#/results")

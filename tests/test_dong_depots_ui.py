@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import tempfile
 from playwright.sync_api import expect, sync_playwright
+from support.browser import launch_browser
 from support.servers import pc_server
 
 
@@ -17,7 +18,7 @@ def main(exe=None):
     shots = Path(os.environ.get('DG_TEST_DIR') or tempfile.mkdtemp(prefix='dg-depots-ui-')) / 'shots'
     shots.mkdir(parents=True, exist_ok=True)
     with server as url, sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=os.environ.get('CHROME') or pw.chromium.executable_path, headless=True, args=['--enable-unsafe-swiftshader'])
+        browser = launch_browser(pw, args=['--enable-unsafe-swiftshader'])
         context = browser.new_context(service_workers='block', viewport={'width': 1500, 'height': 1000})
         # A local empty basemap exercises actual MapLibre pins/GeoJSON without a provider call.
         context.route('https://tiles.openfreemap.org/**', lambda route: route.fulfill(json={'version': 8, 'sources': {}, 'layers': [{'id': 'bg', 'type': 'background', 'paint': {'background-color': '#f4f6fa'}}]}))

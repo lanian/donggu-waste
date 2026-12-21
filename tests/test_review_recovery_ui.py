@@ -1,19 +1,20 @@
 """가상 자료·실제 앱으로 PC 알림 이동, 휴대폰 초기 스크립트 장애/보관함 지연과 수동 재시도를 확인한다."""
 import json
-import os
 import re
 import unittest
 
 from playwright.sync_api import expect, sync_playwright
-from test_dong_work_e2e import ROOT, api
+from support.browser import launch_browser
+from support.pc_api import api
+from support.servers import ROOT
 from support.servers import PIN, mobile_server, pc_server
-from test_workflow_mobile import seed, stop
+from support.mobile import seed, stop
 
 
 class RecoveryUI(unittest.TestCase):
     def setUp(self):
         pw = self.enterContext(sync_playwright())
-        browser = pw.chromium.launch(executable_path=os.environ.get('CHROME') or pw.chromium.executable_path, headless=True)
+        browser = launch_browser(pw)
         self.addCleanup(browser.close)
         self.context = browser.new_context(service_workers="block", viewport={"width": 390, "height": 844})
         self.page = self.context.new_page()

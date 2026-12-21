@@ -1,11 +1,11 @@
 """임시 PC에서 전화 접수의 행정동 자동 선택·수동 보정·저장·추가 현장시간을 검증한다."""
 import argparse
-import os
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import expect, sync_playwright
-from test_dong_work_e2e import api
+from support.browser import launch_browser
+from support.pc_api import api
 from support.servers import pc_server
 
 
@@ -91,7 +91,7 @@ def main(exe=None):
     else:
         server = pc_server()
     with server as url, sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=os.environ.get('CHROME') or pw.chromium.executable_path)
+        browser = launch_browser(pw)
         ctx = browser.new_context(service_workers='block')
         ctx.route('**/*', lambda route: route.continue_() if route.request.url.startswith(url) else route.abort())
         page = ctx.new_page()

@@ -10,10 +10,11 @@ from playwright.sync_api import expect, sync_playwright
 
 from device_approval_fixture import ApprovalApp
 
-from test_dong_work_e2e import api
+from support.browser import launch_browser
+from support.pc_api import api
 from test_osrm_runtime import loopback
 from support.servers import ROOT, mobile_server, pc_server
-from test_workflow_mobile import open_mobile, seed
+from support.mobile import open_mobile, seed
 
 
 def check_field_fees(browser, sheet, app, mobile_url, fee):
@@ -73,7 +74,7 @@ def main(exe=None):
     else:
         server = pc_server()
     with server as pc_url, mobile_server() as mobile_url, sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=os.environ.get('CHROME') or pw.chromium.executable_path, headless=True)
+        browser = launch_browser(pw)
         pc = browser.new_context(service_workers='block')
         phone, app = open_mobile(browser, mobile_url)
         try:

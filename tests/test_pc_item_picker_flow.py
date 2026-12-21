@@ -8,7 +8,8 @@ from pathlib import Path
 import tempfile
 
 from playwright.sync_api import expect, sync_playwright
-from test_dong_work_e2e import api
+from support.browser import launch_browser
+from support.pc_api import api
 from support.servers import pc_server
 from test_reports_labels_bundle import frozen_server
 
@@ -21,7 +22,7 @@ def main(exe=None):
     shots.mkdir(parents=True, exist_ok=True)
     fixture = frozen_server(exe) if exe else pc_server()
     with fixture as url, sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=os.environ.get("CHROME") or pw.chromium.executable_path, headless=True)
+        browser = launch_browser(pw)
         context = browser.new_context(service_workers="block", viewport={"width": 1440, "height": 900})
         # 실제 지도 서비스 운영은 이 품목 선택 시험의 범위가 아니다.
         context.route("https://tiles.openfreemap.org/styles/**", lambda route: route.fulfill(json={"version": 8, "sources": {}, "layers": [{"id": "fixture", "type": "background", "paint": {"background-color": "#edf2f6"}}]}))

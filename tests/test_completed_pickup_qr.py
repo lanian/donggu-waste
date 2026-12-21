@@ -3,13 +3,13 @@ import base64
 import hashlib
 import http.client
 import json
-import os
 import unittest
 import uuid
 
 import test_label_usage_api as fixture
 import dgproto as P
 from dgpc import assign as AS, core as C, service as S
+from support.browser import launch_browser
 
 
 class CompletedPickupQRTest(fixture.UsageHTTPCase):
@@ -207,14 +207,14 @@ class CompletedPickupQRTest(fixture.UsageHTTPCase):
         from playwright.sync_api import sync_playwright
         from pc_tool import qr_png_data_uri
         from support.servers import mobile_server
-        from test_workflow_mobile import open_mobile, seed
+        from support.mobile import open_mobile, seed
 
         done, line = self.request()
         batch = self.assign(done)
         before = P.expand_daylist(self.full_qr(batch), S.FEE_ROWS)
         self.collect_pc(done, 3)
         with mobile_server() as url, sync_playwright() as pw:
-            browser = pw.chromium.launch(executable_path=os.environ.get('CHROME') or pw.chromium.executable_path, headless=True)
+            browser = launch_browser(pw)
             _, app = open_mobile(browser, url)
             code = app.evaluate("""async (registration) => {
                 const P = await import('./proto.js');

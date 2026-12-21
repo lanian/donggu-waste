@@ -10,6 +10,7 @@ import tempfile
 
 from playwright.sync_api import expect, sync_playwright
 from test_dong_order_ui import api
+from support.browser import launch_browser
 from support.servers import pc_server
 
 PASSED = 0
@@ -40,7 +41,7 @@ def main():
     output.mkdir(parents=True, exist_ok=True)
     errors, writes = [], []
     with pc_server() as url, sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=os.environ.get("CHROME") or pw.chromium.executable_path, headless=True)
+        browser = launch_browser(pw)
         context = browser.new_context(viewport={"width": 900, "height": 900}, service_workers="block")
         context.route("https://tiles.openfreemap.org/**", lambda route: route.fulfill(json={
             "version": 8, "sources": {}, "layers": [{"id": "background", "type": "background", "paint": {"background-color": "#dde6e8"}}]}))

@@ -1,7 +1,6 @@
 """실제 본청·동별 화면에서 자동 하차 배차를 확정하고 지도와 암호화된 휴대폰 목록을 확인한다."""
 import argparse
 import json
-import os
 from pathlib import Path
 import time
 
@@ -9,10 +8,11 @@ from playwright.sync_api import expect, sync_playwright
 
 from device_approval_fixture import ApprovalApp
 
-from test_dong_work_e2e import api
+from support.browser import launch_browser
+from support.pc_api import api
 from test_reports_labels_bundle import frozen_server
 from support.servers import ROOT, mobile_server, pc_server
-from test_workflow_mobile import open_mobile
+from support.mobile import open_mobile
 
 
 CREW = '가상 반입팀'
@@ -130,7 +130,7 @@ def check_day(admin, url, phone, day, stops, batch_id, ids, roads):
 
 def main(exe=None, roads=False):
     with (frozen_server(exe.resolve()) if exe else pc_server()) as url, mobile_server() as mobile_url, sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=os.environ.get('CHROME') or pw.chromium.executable_path)
+        browser = launch_browser(pw)
         try:
             admin, scoped = (browser.new_context(service_workers='block') for _ in range(2))
             admin.route('https://tiles.openfreemap.org/**', lambda r: r.fulfill(json={'version': 8, 'sources': {}, 'layers': []}))

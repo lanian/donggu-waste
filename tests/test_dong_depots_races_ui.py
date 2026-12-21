@@ -1,6 +1,6 @@
 """설정 행의 이전 인증 응답/재전송/화면 이동이 새 초안을 덮지 않는지 확인."""
-import os
 from playwright.sync_api import expect, sync_playwright
+from support.browser import launch_browser
 from test_reports_labels_ui import fixture_server
 
 FIXTURE = r"""async () => {
@@ -31,7 +31,7 @@ FIXTURE = r"""async () => {
 
 def main():
     with fixture_server() as url, sync_playwright() as pw:
-        browser=pw.chromium.launch(executable_path=os.environ.get('CHROME') or pw.chromium.executable_path,headless=True)
+        browser=launch_browser(pw)
         page=browser.new_page()
         try:
             for phase in ('before', 'late200', 'late401', 'same_user_other_screen'):

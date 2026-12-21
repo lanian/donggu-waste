@@ -16,6 +16,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import expect, sync_playwright
+from support.browser import launch_browser
 
 ROOT = Path(__file__).resolve().parent.parent
 UI = ROOT / 'pc' / 'ui'
@@ -985,7 +986,7 @@ def main():
     shots.mkdir(parents=True, exist_ok=True)
     fake = FakeApi()
     with fixture_server(fake) as url, sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=os.environ.get('CHROME') or pw.chromium.executable_path, headless=True)
+        browser = launch_browser(pw)
         try:
             local_setup(browser)
             number_pairing(browser)

@@ -1,16 +1,16 @@
 """미등록 휴대폰에서 오프라인 방문 순서, 수거지·하차 지도, 구형 QR 주소 복사를 확인한다."""
-import os
 
 from playwright.sync_api import expect, sync_playwright
 from dispatch_map_checks import check_cached_map, check_other_maps, check_qr_map
 
+from support.browser import launch_browser
 from support.servers import PIN, mobile_server
-from test_workflow_mobile import route, seed
+from support.mobile import route, seed
 
 
 def main():
     with mobile_server() as site, sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=os.getenv('CHROME') or pw.chromium.executable_path)
+        browser = launch_browser(pw)
         ctx = browser.new_context(viewport={'width':360,'height':740})
         phone = ctx.new_page()
         requests = []

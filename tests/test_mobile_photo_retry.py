@@ -21,7 +21,7 @@ from playwright.sync_api import expect, sync_playwright
 
 from test_mobile_result_release import disk_state, memory_state, route
 from support.servers import mobile_server, unlock
-from test_workflow_mobile import daylist, open_mobile, seed, stop
+from support.mobile import daylist, open_mobile, seed, stop
 
 STOP = "workflow-1"
 WAITING = "지우지 않고 대기 중"

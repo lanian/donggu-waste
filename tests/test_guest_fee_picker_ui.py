@@ -7,14 +7,15 @@ import unittest
 from playwright.sync_api import expect, sync_playwright
 
 from guest_pickup_checks import work_list
+from support.browser import launch_browser
 from support.servers import mobile_server
-from test_workflow_mobile import open_mobile, route, seed
+from support.mobile import open_mobile, route, seed
 
 
 class GuestFeePickerTests(unittest.TestCase):
     def test_large_draft_filter_limit_and_selection_review(self):
         with mobile_server() as url, sync_playwright() as pw:
-            with pw.chromium.launch(executable_path=os.getenv("CHROME") or pw.chromium.executable_path) as browser:
+            with launch_browser(pw) as browser:
                 ctx, page = open_mobile(browser, url)
                 page.set_viewport_size({"width": 320, "height": 568})
                 page.set_default_timeout(10000)
@@ -83,7 +84,7 @@ class GuestFeePickerTests(unittest.TestCase):
 
     def test_multiple_items_from_catalogue(self):
         with mobile_server() as url, sync_playwright() as pw:
-            with pw.chromium.launch(executable_path=os.getenv("CHROME") or pw.chromium.executable_path) as browser:
+            with launch_browser(pw) as browser:
                 for pickup, width in ((False, 320), (True, 390)):
                     with self.subTest(pickup=pickup):
                         ctx, page = open_mobile(browser, url)
@@ -201,7 +202,7 @@ class GuestFeePickerTests(unittest.TestCase):
 
     def test_intake_draft_and_added_collection(self):
         with mobile_server() as url, sync_playwright() as pw:
-            browser = pw.chromium.launch(executable_path=os.getenv("CHROME") or pw.chromium.executable_path)
+            browser = launch_browser(pw)
             try:
                 ctx, page = open_mobile(browser, url)
                 dates = seed(page, {}, registered=False)

@@ -1,7 +1,7 @@
 """가상 CSV로 세입·대사의 반입 및 다시 열기 흐름을 확인한다."""
-import os
 
 from playwright.sync_api import expect, sync_playwright
+from support.browser import launch_browser
 
 from test_recon_exceptions import ReconExceptionTest
 from dgpc import service as S
@@ -16,7 +16,7 @@ def main():
                                VALUES ('old', 'legacy-summary', ?, 'legacy', 3, 1, '{"MATCH":1,"AMOUNT_DIFF":2}')""", (S.now(),))
         root = f'http://127.0.0.1:{fixture.port}/'
         with sync_playwright() as pw:
-            browser = pw.chromium.launch(executable_path=os.environ.get('CHROME') or pw.chromium.executable_path, headless=True)
+            browser = launch_browser(pw)
             ctx = browser.new_context(service_workers='block', viewport={'width': 1440, 'height': 900})
             ctx.route('**/*', lambda route: route.continue_() if route.request.url.startswith(root) else route.abort())
             name, value = fixture.worker_cookie.split('=', 1)

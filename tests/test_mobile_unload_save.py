@@ -6,8 +6,9 @@ import tempfile
 
 from playwright.sync_api import expect, sync_playwright
 from test_mobile_add_save import disk_state, release, writes
+from support.browser import launch_browser
 from support.servers import mobile_server, unlock
-from test_workflow_mobile import daylist, open_mobile, seed, stop
+from support.mobile import daylist, open_mobile, seed, stop
 
 
 def case(browser, url, mode='PC'):
@@ -256,7 +257,7 @@ def main(only='all'):
     shots = Path(os.environ.get('DG_TEST_DIR') or tempfile.mkdtemp(prefix='dg-unload-save-')) / 'shots'
     shots.mkdir(parents=True, exist_ok=True)
     with mobile_server() as url, sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=os.environ.get('CHROME') or pw.chromium.executable_path, headless=True)
+        browser = launch_browser(pw)
         try:
             if only in ('all', 'numeric'):
                 invalid_case(browser, url, shots)

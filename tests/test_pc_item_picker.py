@@ -13,6 +13,7 @@ import threading
 import unittest
 
 from playwright.sync_api import expect, sync_playwright
+from support.browser import launch_browser
 
 ROOT = Path(__file__).resolve().parent.parent
 SHOTS = Path(os.environ.get("DG_ITEM_DIR") or tempfile.mkdtemp(prefix="dg-item-picker-")) / "shots"
@@ -73,7 +74,7 @@ class ItemPickerTests(unittest.TestCase):
         cls.server_context = source_server()
         cls.url = cls.server_context.__enter__()
         cls.pw = sync_playwright().start()
-        cls.browser = cls.pw.chromium.launch(executable_path=os.environ.get("CHROME") or cls.pw.chromium.executable_path, headless=True)
+        cls.browser = launch_browser(cls.pw)
         SHOTS.mkdir(parents=True, exist_ok=True)
 
     @classmethod

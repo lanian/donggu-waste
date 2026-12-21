@@ -1,16 +1,16 @@
 """임시 PC 서버와 Chrome에서 수거팀 삭제 확인·취소·재시도·다른 행 초안을 검증한다."""
-import os
 import unittest
 
 from playwright.sync_api import expect, sync_playwright
-from test_dong_work_e2e import api
+from support.browser import launch_browser
+from support.pc_api import api
 from support.servers import pc_server
 
 
 class CrewDeleteUI(unittest.TestCase):
     def test_delete_preserves_other_rows_and_removes_team_from_bootstrap(self):
         with (pc_server() as url, sync_playwright() as pw,
-              pw.chromium.launch(executable_path=os.environ.get("CHROME") or pw.chromium.executable_path) as browser):
+              launch_browser(pw) as browser):
             ctx = browser.new_context(service_workers="block")
             api(ctx, url, "setup", {"username": "crew_admin", "password": "crew-delete-test-123", "display_name": "시험 관리자"})
             cid = api(ctx, url, "crews", {"name": "가상 A팀"})["id"]

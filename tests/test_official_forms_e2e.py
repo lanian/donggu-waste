@@ -9,6 +9,7 @@ from zipfile import ZipFile
 
 from playwright.sync_api import expect, sync_playwright
 from test_reports_labels_e2e import ROOT, usage_backup
+from support.browser import launch_browser
 from support.servers import pc_server
 
 
@@ -23,7 +24,7 @@ def main(exe=None):
     shots = output / 'shots'
     shots.mkdir(exist_ok=True)
     with server as url, sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=os.environ.get('CHROME') or pw.chromium.executable_path, headless=True)
+        browser = launch_browser(pw)
         context = browser.new_context(service_workers='block', viewport={'width': 1440, 'height': 1000}, accept_downloads=True)
         page = context.new_page()
         errors = []

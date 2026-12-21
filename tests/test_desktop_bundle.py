@@ -14,6 +14,7 @@ import urllib.request
 import urllib.error
 from unittest.mock import patch
 from vworld_fixture import FAKE_KEY, fake_vworld
+from support.browser import launch_browser
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -23,7 +24,7 @@ def check_theme_ui(url):
     from playwright.sync_api import expect, sync_playwright
     from test_pc_theme import appearance, login, logout
     with sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=os.environ.get("CHROME") or pw.chromium.executable_path, headless=True)
+        browser = launch_browser(pw)
         context = browser.new_context(service_workers="block", color_scheme="light")
         page = context.new_page()
         try:

@@ -7,6 +7,7 @@ from pathlib import Path
 import tempfile
 
 from playwright.sync_api import expect, sync_playwright
+from support.browser import launch_browser
 from support.servers import pc_server
 
 passed = 0
@@ -49,7 +50,7 @@ def main():
     shots = Path(os.environ.get("DG_TEST_DIR") or tempfile.mkdtemp(prefix="dg-dong-order-ui-")) / "shots"
     shots.mkdir(parents=True, exist_ok=True)
     with pc_server() as url, sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=os.environ.get("CHROME") or pw.chromium.executable_path, headless=True)
+        browser = launch_browser(pw)
         context = browser.new_context(viewport={"width": 1440, "height": 1000}, service_workers="block")
         page = context.new_page()
         page.set_default_timeout(10000)

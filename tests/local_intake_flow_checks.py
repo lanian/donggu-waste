@@ -1,12 +1,12 @@
 """개인 수거폰에서 배차 없이 작성한 접수를 업무 PC로 옮기는 브라우저 회귀."""
-import os
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from playwright.sync_api import expect, sync_playwright
 
-from test_dong_work_e2e import api
+from support.browser import launch_browser
+from support.pc_api import api
 from test_local_intake_file import PASSWORD, read_file
 from support.servers import PIN, mobile_server, pc_server, unlock
 
@@ -173,7 +173,7 @@ def check_local_intake_roundtrip(browser, pc, office, site, tmp):
 
 def main():
     with pc_server() as office, mobile_server() as site, sync_playwright() as pw, TemporaryDirectory() as tmp:
-        with pw.chromium.launch(executable_path=os.getenv("CHROME") or pw.chromium.executable_path) as browser:
+        with launch_browser(pw) as browser:
             with browser.new_context() as pc:
                 api(pc, office, "setup", {"username": "local_intake_test", "display_name": "가상 접수 담당자",
                                           "password": "local-intake-test-fixture"})

@@ -4,7 +4,7 @@ from pathlib import Path
 
 from playwright.sync_api import expect
 
-from test_workflow_mobile import daylist, open_mobile, route, seed, stop
+from support.mobile import daylist, open_mobile, route, seed, stop
 
 
 def check_qr_map(phone, work):

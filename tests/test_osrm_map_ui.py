@@ -2,12 +2,12 @@
 import argparse
 from datetime import date, timedelta
 from io import BytesIO
-import os
 from statistics import mean, median
 from urllib.parse import urlsplit
 
 from PIL import Image
 from playwright.sync_api import expect, sync_playwright
+from support.browser import launch_browser
 
 from test_osrm_map_api import DEPOT, END, UNLOAD, RouteMapHTTPTest, point
 from test_osrm_runtime import loopback
@@ -276,7 +276,7 @@ def main(confirmed_only=False, final_unload_only=False):
         with loopback(provider) as (url, _), sync_playwright() as pw:
             S.save_settings(fixture.con, {'osrm_url': url, 'external': {'travel_method': 'OSRM'}})
             origin = f'http://127.0.0.1:{fixture.port}/'
-            browser = pw.chromium.launch(executable_path=os.environ.get('CHROME') or pw.chromium.executable_path, headless=True)
+            browser = launch_browser(pw)
             ctx = browser.new_context(service_workers='block', viewport={'width': 1440, 'height': 1000})
             ctx.route('**/*', lambda r: r.continue_() if r.request.url.startswith(origin) else r.abort())
             ctx.route('https://tiles.openfreemap.org/**', lambda r: r.fulfill(json={'version': 8, 'sources': {}, 'layers': []}))

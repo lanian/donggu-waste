@@ -10,8 +10,9 @@ from playwright.sync_api import expect, sync_playwright
 
 from test_guest_list_workflow import install_camera
 from test_guest_record_history import collection_fixture, put
+from support.browser import launch_browser
 from support.servers import mobile_server
-from test_workflow_mobile import open_mobile, route, seed
+from support.mobile import open_mobile, route, seed
 from dgpc import area, assign, core, guest_work, service, store
 
 BACKUP_PASSWORD = "fake-guest-backup-72"
@@ -24,7 +25,7 @@ class GuestAuditMobileTests(unittest.TestCase):
         cls.addClassCleanup(stack.close)
         cls.url = stack.enter_context(mobile_server())
         pw = stack.enter_context(sync_playwright())
-        cls.browser = pw.chromium.launch(executable_path=os.environ.get("CHROME") or pw.chromium.executable_path)
+        cls.browser = launch_browser(pw)
         stack.callback(cls.browser.close)
 
     def setUp(self):

@@ -16,7 +16,7 @@ from pathlib import Path
 from playwright.sync_api import expect, sync_playwright
 
 from support.servers import mobile_server, unlock
-from test_workflow_mobile import daylist, event, open_mobile, route, seed, stop
+from support.mobile import daylist, event, open_mobile, route, seed, stop
 
 passed = 0
 SHOTS = Path(os.environ.get("DG_TEST_DIR") or tempfile.mkdtemp(prefix="dg-mobile-ui-phase2-")) / "shots"

@@ -2,7 +2,6 @@
 from contextlib import ExitStack
 from datetime import date, timedelta
 import json
-import os
 import re
 import unittest
 from urllib.parse import parse_qs, urlsplit
@@ -10,7 +9,9 @@ from uuid import uuid4
 
 from playwright.sync_api import expect, sync_playwright
 
-from test_dong_work_e2e import ROOT, api
+from support.browser import launch_browser
+from support.pc_api import api
+from support.servers import ROOT
 from support.servers import pc_server
 
 
@@ -21,7 +22,7 @@ class IntakeDispatchUsability(unittest.TestCase):
         cls.addClassCleanup(stack.close)
         cls.url = stack.enter_context(pc_server())
         pw = stack.enter_context(sync_playwright())
-        browser = pw.chromium.launch(executable_path=os.environ.get('CHROME') or pw.chromium.executable_path)
+        browser = launch_browser(pw)
         stack.callback(browser.close)
         cls.context = browser.new_context(service_workers='block', viewport={'width': 1280, 'height': 800})
         cls.context.route('https://**/*', lambda route: route.abort())

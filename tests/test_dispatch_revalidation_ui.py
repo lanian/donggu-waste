@@ -1,8 +1,8 @@
 """가상 업무 PC에서 재계산 대상과 취소 후 빈 목록 교체 안내를 확인한다."""
-import os
 import re
 
 from playwright.sync_api import expect, sync_playwright
+from support.browser import launch_browser
 import test_dispatch_revalidation as fixture
 from dgpc import service
 
@@ -15,7 +15,7 @@ def main():
         assert app.issue(batch) == 1
         app.edit(qty=2)
         with sync_playwright() as pw:
-            browser = pw.chromium.launch(executable_path=os.environ.get('CHROME') or pw.chromium.executable_path)
+            browser = launch_browser(pw)
             try:
                 context = browser.new_context(service_workers='block')
                 origin = f'http://127.0.0.1:{app.port}/'

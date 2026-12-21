@@ -1,7 +1,6 @@
 """등록 자료가 없는 휴대폰에서 세 종류의 기록을 남기고 PC용 파일을 복호화한다."""
 import base64
 import json
-import os
 import tempfile
 from datetime import datetime
 from pathlib import Path
@@ -10,8 +9,9 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from playwright.sync_api import expect, sync_playwright
 
 from guest_pickup_checks import check_pickup_items
+from support.browser import launch_browser
 from support.servers import PIN, mobile_server
-from test_workflow_mobile import open_mobile, route, seed
+from support.mobile import open_mobile, route, seed
 
 
 def store_guest(page, dispatch, groups):
@@ -195,7 +195,7 @@ def guest_views(browser, url):
 
 def main():
     with mobile_server() as url, sync_playwright() as pw, tempfile.TemporaryDirectory() as tmp:
-        browser = pw.chromium.launch(executable_path=os.getenv('CHROME') or pw.chromium.executable_path)
+        browser = launch_browser(pw)
         guest_views(browser, url)
         check_pickup_items(browser, url, Path(tmp))
         ctx, page = open_mobile(browser, url)

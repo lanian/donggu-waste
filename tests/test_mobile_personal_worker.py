@@ -6,8 +6,9 @@ import tempfile
 
 from playwright.sync_api import expect, sync_playwright
 
+from support.browser import launch_browser
 from support.servers import PIN, mobile_server
-from test_workflow_mobile import daylist, open_mobile, seed, stop
+from support.mobile import daylist, open_mobile, seed, stop
 
 
 STORAGE_FIXTURE = """() => {
@@ -65,7 +66,7 @@ def main():
     shots = output / 'shots'
     shots.mkdir(parents=True, exist_ok=True)
     with mobile_server() as url, sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=os.environ.get('CHROME') or pw.chromium.executable_path, headless=True)
+        browser = launch_browser(pw)
         context, page = open_mobile(browser, url)
         errors = []
         page.on('pageerror', lambda error: errors.append(str(error)))

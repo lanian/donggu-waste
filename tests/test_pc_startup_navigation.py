@@ -5,10 +5,10 @@
 """
 from __future__ import annotations
 
-import os
 
 from playwright.sync_api import expect, sync_playwright
 
+from support.browser import launch_browser
 from support.servers import pc_server
 
 passed = 0
@@ -106,7 +106,7 @@ def run_suite(browser):
 
 def main():
     with sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=os.environ.get('CHROME') or pw.chromium.executable_path, headless=True)
+        browser = launch_browser(pw)
         try:
             run_suite(browser)
         finally:

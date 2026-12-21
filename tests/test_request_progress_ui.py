@@ -9,7 +9,9 @@ from urllib.parse import urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
-from test_dong_work_e2e import ROOT, api
+from support.browser import launch_browser
+from support.pc_api import api
+from support.servers import ROOT
 from support.servers import pc_server
 
 
@@ -75,7 +77,7 @@ def main(exe=None):
     if shots:
         shots.mkdir(parents=True, exist_ok=True)
     with server as url, sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=os.environ.get('CHROME') or pw.chromium.executable_path, headless=True)
+        browser = launch_browser(pw)
         admin = browser.new_context(service_workers='block', viewport={'width': 1440, 'height': 960})
         scoped = browser.new_context(service_workers='block')
         page = admin.new_page()

@@ -5,6 +5,7 @@ import tempfile
 import unittest
 
 from playwright.sync_api import expect, sync_playwright
+from support.browser import launch_browser
 import test_label_usage_api as fixture
 from dgpc import area
 
@@ -17,7 +18,7 @@ class UsageUITests(fixture.UsageHTTPCase):
         other, other_line = self.request(dong="동명동")
         self.result(other, other_line, 0, "NOT_COLLECTED")
         self.pw = sync_playwright().start()
-        self.browser = self.pw.chromium.launch(executable_path=os.environ.get("CHROME") or self.pw.chromium.executable_path, headless=True)
+        self.browser = launch_browser(self.pw)
         self.context = self.browser.new_context(viewport={"width": 1440, "height": 900}, service_workers="block")
         self.url = f"http://127.0.0.1:{self.port}/"
         self.context.add_cookies([{"name": "dg_s", "value": self.admin_cookie.split("=", 1)[1], "url": self.url}])

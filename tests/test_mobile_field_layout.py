@@ -7,10 +7,11 @@ from pathlib import Path
 import tempfile
 
 from playwright.sync_api import expect, sync_playwright
+from support.browser import launch_browser
 from support.servers import PIN, mobile_server
 from test_mobile_collection_save import open_case
 from test_mobile_intake_save import FAIL_WRITE, form
-from test_workflow_mobile import open_mobile, seed, stop
+from support.mobile import open_mobile, seed, stop
 
 
 def display(page, height=844):
@@ -308,7 +309,7 @@ def main():
     shots=output/'shots';shots.mkdir(parents=True,exist_ok=True)
     failures=[]
     with mobile_server() as url,sync_playwright() as pw:
-        browser=pw.chromium.launch(executable_path=os.environ.get('CHROME') or pw.chromium.executable_path,headless=True)
+        browser=launch_browser(pw)
         try:
             for name,case in [('numeric',numeric_case),('short',short_case),('picker',picker_case),('intake',intake_case),('aggregate',aggregate_case)]:
                 if args.case not in ('all',name): continue

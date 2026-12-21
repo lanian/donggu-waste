@@ -1,10 +1,10 @@
 """휴대폰 폭의 현장접수에서 필수 입력, 오류 초점, 품목 왕복을 실제 원본 화면으로 확인한다."""
-import os
 
 from playwright.sync_api import expect, sync_playwright
 
+from support.browser import launch_browser
 from support.servers import mobile_server
-from test_workflow_mobile import open_mobile, seed
+from support.mobile import open_mobile, seed
 
 
 def check(browser, url, width, *, large=False):
@@ -61,7 +61,7 @@ def check(browser, url, width, *, large=False):
 
 if __name__ == '__main__':
     with mobile_server() as url, sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=os.environ.get('CHROME') or pw.chromium.executable_path)
+        browser = launch_browser(pw)
         try:
             check(browser, url, 390)
             check(browser, url, 360, large=True)

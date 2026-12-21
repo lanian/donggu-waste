@@ -7,8 +7,9 @@ from playwright.sync_api import expect, sync_playwright
 
 from test_guest_list_workflow import install_camera
 from test_guest_mobile_guards import guest_qr
+from support.browser import launch_browser
 from support.servers import PIN, mobile_server, unlock
-from test_workflow_mobile import open_mobile, route, seed
+from support.mobile import open_mobile, route, seed
 
 
 def uid(n):
@@ -320,7 +321,7 @@ def check_field_intake_access(browser, url):
 
 def main():
     with mobile_server() as url, sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=os.getenv('CHROME') or pw.chromium.executable_path)
+        browser = launch_browser(pw)
         ctx, page = open_mobile(browser, url)
         try:
             day = seed(page, registered=False)

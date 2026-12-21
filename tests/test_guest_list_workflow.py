@@ -1,11 +1,11 @@
 """미등록 개인폰이 PC 화면의 두 QR을 실제로 판독하고 오프라인에서 다시 조회한다."""
 import base64
 import json
-import os
 
 from playwright.sync_api import expect, sync_playwright
 
-from test_dong_work_e2e import api
+from support.browser import launch_browser
+from support.pc_api import api
 from support.servers import PIN, ROOT, mobile_server, pc_server
 
 
@@ -153,7 +153,7 @@ def add_visit(pc, office, day, crew, *, dong=""):
 
 def main():
     with mobile_server() as pwa, pc_server() as office, sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=os.environ.get("CHROME") or pw.chromium.executable_path)
+        browser = launch_browser(pw)
         phone_ctx = browser.new_context(viewport={"width": 360, "height": 640})
         pc = browser.new_context()
         try:

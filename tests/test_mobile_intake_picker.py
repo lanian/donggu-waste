@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 
 from playwright.sync_api import expect, sync_playwright
+from support.browser import launch_browser
 from support.servers import PIN, mobile_server
 from test_mobile_intake_save import form
 
@@ -263,7 +264,7 @@ def main():
     shots.mkdir(parents=True, exist_ok=True)
     failures = []
     with mobile_server() as url, sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=os.environ.get('CHROME') or pw.chromium.executable_path, headless=True)
+        browser = launch_browser(pw)
         try:
             for name, case in [('quick', quick_case), ('search', search_case), ('quantity', quantity_case),
                                ('pending', pending_case), ('approved-rate', approved_rate_case), ('layout', layout_case)]:

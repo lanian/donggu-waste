@@ -14,15 +14,16 @@ from cryptography.hazmat.primitives.asymmetric import ec, utils
 from playwright.sync_api import expect, sync_playwright
 
 from device_approval_fixture import ApprovalApp
-from test_dong_work_e2e import api
+from support.browser import launch_browser
+from support.pc_api import api
 from support.servers import mobile_server, pc_server, PIN
-from test_workflow_mobile import dgproto, open_mobile, seed
+from support.mobile import dgproto, open_mobile, seed
 
 
 class DevicePairUI(unittest.TestCase):
     def test_existing_team_device_requires_explicit_replacement(self):
         with (pc_server() as url, sync_playwright() as pw,
-              pw.chromium.launch(executable_path=os.environ.get("CHROME") or pw.chromium.executable_path) as browser):
+              launch_browser(pw) as browser):
             ctx = browser.new_context(service_workers="block")
             api(ctx, url, "setup", {"username": "phone_links", "password": "phone-links-123-test", "display_name": "연결 담당"})
             def device(label):
@@ -70,7 +71,7 @@ class DevicePairUI(unittest.TestCase):
 
     def test_pc_registration_methods_without_relay(self):
         with (pc_server() as url, sync_playwright() as pw,
-              pw.chromium.launch(executable_path=os.environ.get("CHROME") or pw.chromium.executable_path) as browser):
+              launch_browser(pw) as browser):
             ctx = browser.new_context(service_workers="block")
             api(ctx, url, "setup", {"username": "pair_ui", "password": "pair-ui-123-test", "display_name": "등록 담당"})
             page = ctx.new_page()

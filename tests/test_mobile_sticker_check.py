@@ -9,8 +9,9 @@ import tempfile
 from playwright.sync_api import expect, sync_playwright
 
 from test_mobile_collection_save import disk_state, hold_failed_write, open_case as open_collection_case, open_sticker_options
+from support.browser import launch_browser
 from support.servers import mobile_server
-from test_workflow_mobile import open_mobile, seed, stop as virtual_stop
+from support.mobile import open_mobile, seed, stop as virtual_stop
 
 ROOT = Path(__file__).resolve().parents[1]
 NAMES = ('가상 의자', '가상 책상', '가상 서랍장', '가상 옷장', '가상 침대', '가상 소파', '가상 식탁', '가상 선반')
@@ -580,7 +581,7 @@ def main(case):
     output = Path(os.environ.get('DG_TEST_DIR') or tempfile.mkdtemp(prefix='dg-mobile-sticker-')) / 'shots'
     output.mkdir(parents=True, exist_ok=True)
     with mobile_server() as url, sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=os.environ.get('CHROME') or pw.chromium.executable_path, headless=True)
+        browser = launch_browser(pw)
         try:
             for name, fn in [('semantics', semantics_case), ('number', number_case), ('ownership', ownership_case), ('pending', pending_case), ('accepted', accepted_case), ('queued', queued_case), ('layout', layout_case), ('jump', jump_case)]:
                 if case in ('all', name):

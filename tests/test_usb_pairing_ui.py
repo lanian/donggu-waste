@@ -1,18 +1,18 @@
 """임시 PC에서 USB 연결 재시도와 수거폰·관리자 6자리 입력을 검증한다."""
-import os
 import unittest
 from contextlib import contextmanager
 
 from playwright.sync_api import expect, sync_playwright
 
-from test_dong_work_e2e import api
+from support.browser import launch_browser
+from support.pc_api import api
 from support.servers import pc_server
 
 
 @contextmanager
 def device_settings():
     with (pc_server() as url, sync_playwright() as pw,
-          pw.chromium.launch(executable_path=os.environ.get("CHROME") or pw.chromium.executable_path) as browser):
+          launch_browser(pw) as browser):
         ctx = browser.new_context(service_workers="block")
         password = "usb-ui-password-test"
         api(ctx, url, "setup", {"username": "usb_ui", "password": password, "display_name": "등록 담당"})

@@ -1,11 +1,11 @@
 """가상 업무 PC의 한도 화면에서 부피와 무게를 각각 보정한다."""
 import argparse
 import json
-import os
 from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
-from test_dong_work_e2e import api
+from support.browser import launch_browser
+from support.pc_api import api
 from support.servers import pc_server
 
 
@@ -88,7 +88,7 @@ def main(exe=None):
     catalog = json.loads((Path(__file__).resolve().parents[1] / 'data/fee_table.json').read_text(encoding='utf-8'))['rows']
     wardrobe = next(r for r in catalog if r['name'] == '장롱' and r['spec'] == '90cm 이상 1쪽당')['id']
     with server as url, sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=os.environ.get('CHROME') or pw.chromium.executable_path)
+        browser = launch_browser(pw)
         ctx = browser.new_context(service_workers='block', viewport={'width': 1280, 'height': 850})
         ctx.route('**/*', lambda r: r.continue_() if r.request.url.startswith(url) else r.abort())
         try:

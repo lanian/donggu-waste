@@ -1,10 +1,10 @@
 """목록 전송의 기본 표시·빈 갱신 수신 확인·날짜 및 변경팀 바로가기. 실제 PC 라우터에 합성 전송 자료를 제공한다."""
-import os
 import re
 from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
+from support.browser import launch_browser
 from support.servers import pc_server
 
 
@@ -33,7 +33,7 @@ def main():
                   bundles=[previous_qr], stops=[visit]),
             batch('old', '가상 이력팀', stops=[visit], status='SUPERSEDED')]
     with pc_server() as url, sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=os.getenv('CHROME') or pw.chromium.executable_path)
+        browser = launch_browser(pw)
         try:
             ctx = browser.new_context(service_workers='block')
             setup = ctx.request.post(url + 'api/setup', headers={'X-DG-CSRF': '1'},

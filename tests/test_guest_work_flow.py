@@ -1,5 +1,4 @@
 """새 개인폰에서 받은 팀 배차로 일한 뒤 담당자가 결과 파일을 읽어 반영한다."""
-import os
 from datetime import date, datetime, timedelta
 from io import BytesIO
 from pathlib import Path
@@ -9,7 +8,8 @@ from playwright.sync_api import expect, sync_playwright
 from PIL import Image
 
 from local_intake_flow_checks import check_local_intake_roundtrip
-from test_dong_work_e2e import api
+from support.browser import launch_browser
+from support.pc_api import api
 from test_guest_list_workflow import add_visit, assign_visit, open_scanner, read_screen_frames, send_camera_image
 from support.servers import mobile_server, pc_server
 
@@ -65,7 +65,7 @@ def check_previous_day(browser, pc, office, site, day):
 
 def main():
     with pc_server() as office, mobile_server() as site, sync_playwright() as pw, TemporaryDirectory() as tmp:
-        browser = pw.chromium.launch(executable_path=os.getenv("CHROME") or pw.chromium.executable_path)
+        browser = launch_browser(pw)
         try:
             pc = browser.new_context()
             mobile = browser.new_context(viewport={"width": 360, "height": 640})

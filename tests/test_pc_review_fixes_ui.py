@@ -18,6 +18,7 @@ from playwright.sync_api import expect, sync_playwright
 
 from device_approval_fixture import ApprovalApp
 
+from support.browser import launch_browser
 from support.servers import pc_server
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -434,7 +435,7 @@ def main():
     output = Path(os.environ.get("DG_TEST_DIR") or tempfile.mkdtemp(prefix="dg-pc-review-fixes-"))
     output.mkdir(parents=True, exist_ok=True)
     with pc_server() as url, sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=os.environ.get("CHROME") or pw.chromium.executable_path, headless=True)
+        browser = launch_browser(pw)
         section("12 다른 PC 첫 화면", remote_first_setup, browser, url)  # 관리자를 만들기 전(첫 설정 필요 상태)에 본다
         admin = new_context(browser)
         api(admin, url, "setup", {"username": "review_admin", "display_name": "가상 검토관리자", "password": PW})

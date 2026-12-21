@@ -1,17 +1,17 @@
 """첫 관리자·수거폰이 종이 팀 목록 QR로 현장 업무를 시작한다. 임시 DB만 사용한다."""
-import os
 import re
 
 from playwright.sync_api import expect, sync_playwright
 
-from test_dong_work_e2e import api
+from support.browser import launch_browser
+from support.pc_api import api
 from test_guest_list_workflow import add_visit, install_camera, send_camera_image
 from support.servers import PIN, mobile_server, pc_server
 
 
 def main():
     with mobile_server() as pwa, pc_server() as office, sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=os.getenv("CHROME") or pw.chromium.executable_path)
+        browser = launch_browser(pw)
         pc = browser.new_context(device_scale_factor=3)
         mobile = browser.new_context(viewport={"width": 360, "height": 640})
         try:

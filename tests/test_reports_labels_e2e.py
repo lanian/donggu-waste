@@ -10,6 +10,7 @@ import zlib
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from playwright.sync_api import expect, sync_playwright
+from support.browser import launch_browser
 from support.servers import pc_server
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -34,7 +35,7 @@ def usage_backup(fee):
 
 def main():
     with pc_server() as url, sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=os.environ.get("CHROME") or pw.chromium.executable_path, headless=True)
+        browser = launch_browser(pw)
         context = browser.new_context(service_workers="block", viewport={"width": 1440, "height": 900})
         page = context.new_page()
         errors = []

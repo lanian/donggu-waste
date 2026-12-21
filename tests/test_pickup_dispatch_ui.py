@@ -1,12 +1,12 @@
 """가상 아파트 이사 접수 3건으로 본청·동 담당의 실제 배차 계산과 시간표를 확인한다."""
 import argparse
-import os
 from pathlib import Path
 import time
 
 from playwright.sync_api import expect, sync_playwright
 
-from test_dong_work_e2e import api
+from support.browser import launch_browser
+from support.pc_api import api
 from test_reports_labels_bundle import frozen_server
 from support.servers import pc_server
 
@@ -121,7 +121,7 @@ def check_dispatch(context, url, crew_id, dong_id, visits, *, scoped, bundled_ro
 
 def main(exe=None, bundled_roads=False):
     with (frozen_server(exe.resolve()) if exe else pc_server()) as url, sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=os.environ.get('CHROME') or pw.chromium.executable_path)
+        browser = launch_browser(pw)
         try:
             admin = browser.new_context(service_workers='block')
             scoped = browser.new_context(service_workers='block')

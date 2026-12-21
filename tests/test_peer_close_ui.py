@@ -1,12 +1,12 @@
 """두 독립 시험 서버에서 실제 Chrome으로 본청의 마감 보류·동별 숫자·날짜 재조회를 확인한다."""
 import datetime as dt
 import json
-import os
 from pathlib import Path
 import tempfile
 import unittest
 
 from playwright.sync_api import expect, sync_playwright
+from support.browser import launch_browser
 from test_peer_offices import Office, ROOT
 
 
@@ -26,7 +26,7 @@ class PeerCloseUI(unittest.TestCase):
             hq = Office(Path(temp) / "hq", "가상 본청", "*")
             dong = Office(Path(temp) / "dong", "가상 A동 PC", "가상A동")
             with (hq.running(), dong.running(),
-                  pw.chromium.launch(executable_path=os.environ.get("CHROME") or pw.chromium.executable_path) as browser):
+                  launch_browser(pw) as browser):
                 day = hq.api("bootstrap")["today"]
                 old = (dt.date.fromisoformat(day) - dt.timedelta(days=90)).isoformat()
                 dong.approve(hq, "가상A동")
@@ -71,7 +71,7 @@ class PeerCloseUI(unittest.TestCase):
             a = Office(Path(temp) / "a", "가상 원본 PC", "가상A동")
             b = Office(Path(temp) / "b", "가상 담당 PC", "가상B동")
             with (hq.running(), a.running(), b.running(),
-                  pw.chromium.launch(executable_path=os.environ.get("CHROME") or pw.chromium.executable_path) as browser):
+                  launch_browser(pw) as browser):
                 for left, right in ((hq, a), (hq, b), (a, b)):
                     left.approve(right, right.scope)
                     right.approve(left, left.scope)

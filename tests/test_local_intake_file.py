@@ -1,7 +1,6 @@
 """가상 현장 접수에 대한 휴대폰 암호 파일과 수동 정리 동작."""
 import hashlib
 import json
-import os
 import unittest
 import zlib
 from pathlib import Path
@@ -10,6 +9,7 @@ from uuid import UUID
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from playwright.sync_api import expect, sync_playwright
 
+from support.browser import launch_browser
 from support.servers import mobile_server
 
 
@@ -38,7 +38,7 @@ class LocalIntakeFileTest(unittest.TestCase):
         cls.addClassCleanup(server.__exit__, None, None, None)
         pw = sync_playwright().start()
         cls.addClassCleanup(pw.stop)
-        cls.browser = pw.chromium.launch(executable_path=os.getenv('CHROME') or pw.chromium.executable_path)
+        cls.browser = launch_browser(pw)
         cls.addClassCleanup(cls.browser.close)
 
     def setUp(self):

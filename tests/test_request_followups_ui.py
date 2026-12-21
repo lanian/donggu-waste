@@ -1,10 +1,11 @@
 """가상 접수와 실제 PC 서버로 오늘 현황·동별 후속조치 브라우저 흐름 확인."""
 import json
-import os
 import uuid
 
 from playwright.sync_api import expect, sync_playwright
-from test_dong_work_e2e import ROOT, api
+from support.browser import launch_browser
+from support.pc_api import api
+from support.servers import ROOT
 from support.servers import pc_server
 
 PASSWORD = "followup-ui-test-only-123"
@@ -25,7 +26,7 @@ def null_text_nodes(container):
 def main():
     null_nodes = {}
     with pc_server() as url, sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=os.environ.get("CHROME") or pw.chromium.executable_path, headless=True)
+        browser = launch_browser(pw)
         admin = browser.new_context(service_workers="block")
         scoped = browser.new_context(service_workers="block")
         for ctx in (admin, scoped):

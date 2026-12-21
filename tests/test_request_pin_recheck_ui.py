@@ -3,10 +3,10 @@
 실행: python tests/test_request_pin_recheck_ui.py (CHROME=Chromium 실행 파일)
 임시 PC 서버·임시 암호화 DB·가상 접수만 쓴다. 외부 요청(지도 조각 포함)은 모두 막는다.
 """
-import os
 
 from playwright.sync_api import expect, sync_playwright
-from test_dong_work_e2e import api
+from support.browser import launch_browser
+from support.pc_api import api
 from support.servers import pc_server
 
 LAT, LON = 35.151234, 126.921234
@@ -49,7 +49,7 @@ def save(page, why):
 
 def main():
     with pc_server() as url, sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=os.environ.get('CHROME') or pw.chromium.executable_path)
+        browser = launch_browser(pw)
         ctx = browser.new_context(service_workers='block', viewport={'width': 1440, 'height': 1000})
         ctx.route('**/*', lambda route: route.continue_() if route.request.url.startswith(url) else route.abort())
         page = ctx.new_page()

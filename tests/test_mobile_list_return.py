@@ -6,8 +6,9 @@ from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
 
+from support.browser import launch_browser
 from support.servers import PIN, mobile_server
-from test_workflow_mobile import daylist, event, open_mobile, seed, stop
+from support.mobile import daylist, event, open_mobile, seed, stop
 
 
 def prepare(page, mode, finder=False):
@@ -104,7 +105,7 @@ def main():
     output = Path(os.environ.get('DG_TEST_DIR') or tempfile.mkdtemp(prefix='dg-list-return-'))
     output.mkdir(parents=True, exist_ok=True)
     with mobile_server() as url, sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=os.environ.get('CHROME') or pw.chromium.executable_path, headless=True)
+        browser = launch_browser(pw)
         context, page = open_mobile(browser, url)
         errors = []
         page.on('pageerror', lambda error: errors.append(str(error)))

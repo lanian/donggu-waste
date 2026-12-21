@@ -7,8 +7,9 @@ from pathlib import Path
 import tempfile
 
 from playwright.sync_api import expect, sync_playwright
+from support.browser import launch_browser
 from support.servers import PIN, ROOT, mobile_server
-from test_workflow_mobile import open_mobile, seed, stop
+from support.mobile import open_mobile, seed, stop
 
 
 def open_case(browser, url, qty=1, previous=0, two_lines=False):
@@ -443,7 +444,7 @@ def main(case):
     output = Path(os.environ.get('DG_TEST_DIR') or tempfile.mkdtemp(prefix='dg-mobile-collection-save-')) / 'shots'
     output.mkdir(parents=True, exist_ok=True)
     with mobile_server() as url, sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=os.environ.get('CHROME') or pw.chromium.executable_path, headless=True)
+        browser = launch_browser(pw)
         try:
             for name, fn in [('quantity', quantity_case), ('prior', prior_case), ('increase', increase_case), ('optional-sticker', optional_sticker_case), ('save', save_case), ('late', late_case), ('flush', flush_case), ('help', help_case), ('copy', help_copy_case), ('help-quantity', help_quantity_case), ('multi-write', multi_write_case), ('queued-failure', queued_failure_case), ('direct-help', direct_write_help_case)]:
                 if case in ('all', name):

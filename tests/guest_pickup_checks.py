@@ -9,7 +9,6 @@
 import argparse
 import base64
 import json
-import os
 import re
 import sys
 import tempfile
@@ -18,9 +17,10 @@ from pathlib import Path
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from playwright.sync_api import expect, sync_playwright
 
+from support.browser import launch_browser
 from support import servers
 from support.servers import mobile_server, unlock
-from test_workflow_mobile import open_mobile, route, seed
+from support.mobile import open_mobile, route, seed
 
 ICONS = Path(__file__).resolve().parent.parent / 'web' / 'icons'
 ROW_CONTROLS = ('전량 수거', '미수거', '수거 수량 줄이기', '수거 수량 늘리기')
@@ -504,7 +504,7 @@ def main(argv=None):
     if args.web:
         servers.ROOT = args.web.resolve().parent
     with mobile_server() as url, sync_playwright() as pw, tempfile.TemporaryDirectory() as tmp:
-        browser = pw.chromium.launch(executable_path=os.getenv('CHROME') or pw.chromium.executable_path)
+        browser = launch_browser(pw)
         try:
             check_pickup_items(browser, url, Path(tmp))
         finally:

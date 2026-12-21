@@ -1,16 +1,16 @@
 """단독 마감 설정 전환, 기존 회차의 확인자, 팀장 화면과 마감 배지를 실제 PC 화면에서 확인한다."""
-import os
 import unittest
 
 from playwright.sync_api import expect, sync_playwright
-from test_dong_work_e2e import api
+from support.browser import launch_browser
+from support.pc_api import api
 from support.servers import pc_server
 
 
 class SoloCloseUI(unittest.TestCase):
     def test_solo_and_reviewed_closes_across_setting_changes(self):
         with (pc_server() as url, sync_playwright() as pw,
-              pw.chromium.launch(executable_path=os.environ.get("CHROME") or pw.chromium.executable_path) as browser):
+              launch_browser(pw) as browser):
             admin = browser.new_context(service_workers="block")
             lead = browser.new_context(service_workers="block")
             password = "solo-close-test-123"

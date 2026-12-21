@@ -6,6 +6,7 @@ from pathlib import Path
 import tempfile
 
 from playwright.sync_api import expect, sync_playwright
+from support.browser import launch_browser
 from support.servers import PIN, mobile_server
 from test_mobile_collection_save import open_case
 
@@ -225,7 +226,7 @@ def main():
     shots.mkdir(parents=True, exist_ok=True)
     failures = []
     with mobile_server() as url, sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=os.environ.get('CHROME') or pw.chromium.executable_path, headless=True)
+        browser = launch_browser(pw)
         try:
             for name, case in [('dirty', dirty_case), ('overwrite', overwrite_case), ('stale', stale_prompt_case), ('derive', derivation_case), ('consumer', consumer_case), ('queued-help', queued_help_case)]:
                 if args.case not in ('all', name):

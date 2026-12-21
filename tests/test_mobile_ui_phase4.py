@@ -19,7 +19,7 @@ from pathlib import Path
 from playwright.sync_api import expect, sync_playwright
 
 from support.servers import mobile_server
-from test_workflow_mobile import daylist, event, open_mobile, seed, stop
+from support.mobile import daylist, event, open_mobile, seed, stop
 
 passed = 0
 ROOT = Path(__file__).resolve().parents[1]

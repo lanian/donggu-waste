@@ -2,13 +2,13 @@
 from contextlib import ExitStack
 from datetime import date, timedelta
 import json
-import os
 from pathlib import Path
 import re
 import unittest
 
 from playwright.sync_api import expect, sync_playwright
-from test_dong_work_e2e import api
+from support.browser import launch_browser
+from support.pc_api import api
 from support.servers import pc_server
 
 
@@ -19,7 +19,7 @@ class OfficeWorkflowUI(unittest.TestCase):
         cls.addClassCleanup(stack.close)
         cls.url = stack.enter_context(pc_server())
         pw = stack.enter_context(sync_playwright())
-        browser = stack.enter_context(pw.chromium.launch(executable_path=os.environ.get("CHROME") or pw.chromium.executable_path))
+        browser = stack.enter_context(launch_browser(pw))
         cls.ctx = browser.new_context(service_workers="block", viewport={"width": 1440, "height": 900})
         stack.callback(cls.ctx.close)
         def call(path, body=None):

@@ -17,8 +17,9 @@ from urllib.parse import unquote, urlsplit
 
 from PIL import Image
 from playwright.sync_api import expect, sync_playwright
+from support.browser import launch_browser
 from support.servers import PIN
-from test_workflow_mobile import seed, stop
+from support.mobile import seed, stop
 
 
 WEB = Path(__file__).resolve().parent.parent / 'web'
@@ -302,7 +303,7 @@ def main():
     output = Path(os.environ.get('DG_TEST_DIR') or tempfile.mkdtemp(prefix='dg-mobile-update-')) / 'shots'
     output.mkdir(parents=True, exist_ok=True)
     with sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=os.environ.get('CHROME') or pw.chromium.executable_path, headless=True)
+        browser = launch_browser(pw)
         try:
             first_document_case(browser, output)
             controlled_document_case(browser, output)

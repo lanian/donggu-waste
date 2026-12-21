@@ -1,18 +1,18 @@
 """휴대폰 기본 등록의 오프라인 파일 저장과 운영체제 공유창을 검증한다."""
-import os
 import unittest
 
 from playwright.sync_api import expect, sync_playwright
 
+from support.browser import launch_browser
 from support.servers import mobile_server
-from test_workflow_mobile import dgproto, open_mobile, route, seed
+from support.mobile import dgproto, open_mobile, route, seed
 
 
 class RegistrationFileTest(unittest.TestCase):
     def setUp(self):
         url = self.enterContext(mobile_server())
         pw = self.enterContext(sync_playwright())
-        browser = pw.chromium.launch(executable_path=os.environ.get("CHROME") or pw.chromium.executable_path)
+        browser = launch_browser(pw)
         self.addCleanup(browser.close)
         self.context, self.page = open_mobile(browser, url)
         seed(self.page, {"worker": "가상 작업자", "requests": [{"id": "가상 접수", "name": "가상 주민"}]})

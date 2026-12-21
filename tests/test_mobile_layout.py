@@ -6,8 +6,9 @@ from pathlib import Path
 import tempfile
 
 from playwright.sync_api import expect, sync_playwright
+from support.browser import launch_browser
 from support.servers import mobile_server
-from test_workflow_mobile import open_mobile, seed, stop
+from support.mobile import open_mobile, seed, stop
 
 
 def open_case(browser, url, solo=False):
@@ -251,7 +252,7 @@ def main():
     shots.mkdir(parents=True, exist_ok=True)
     failures = []
     with mobile_server() as url, sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=os.environ.get('CHROME') or pw.chromium.executable_path, headless=True)
+        browser = launch_browser(pw)
         try:
             for name, case in [('collection', collection_case), ('error', error_case), ('picker', picker_case), ('auto-hc', auto_hc_case)]:
                 if args.case not in ('all', name):

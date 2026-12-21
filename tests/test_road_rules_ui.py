@@ -1,8 +1,8 @@
 """PC 도로 통행 정보 화면과 작업 폴링을 가상 HTTP 응답으로 확인한다."""
-import os
 from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import expect, sync_playwright
+from support.browser import launch_browser
 
 from test_pc_session_revocation import SessionHTTPTestCase
 
@@ -285,7 +285,7 @@ def main():
         origin = f'http://127.0.0.1:{fixture.port}/'
         name, value = fixture.admin_cookie.split('=', 1)
         with sync_playwright() as pw:
-            browser = pw.chromium.launch(executable_path=os.environ.get('CHROME') or pw.chromium.executable_path, headless=True)
+            browser = launch_browser(pw)
             for case in (rollback_without_edit_kit, apply_and_rollback, changed_road_requires_preview,
                          stale_and_offline, status_errors):
                 with browser.new_context(viewport={'width': 1440, 'height': 1050}, service_workers='block') as context:

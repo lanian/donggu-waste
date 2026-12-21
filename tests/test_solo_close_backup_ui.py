@@ -2,18 +2,18 @@
 
 실행: python tests/test_solo_close_backup_ui.py (CHROME=Chromium 실행 파일). 임시 PC 서버·임시 암호화 DB·가상 접수만 쓴다.
 """
-import os
 import unittest
 
 from playwright.sync_api import expect, sync_playwright
-from test_dong_work_e2e import api
+from support.browser import launch_browser
+from support.pc_api import api
 from support.servers import pc_server
 
 
 class SoloCloseBackupUI(unittest.TestCase):
     def test_backup_failure_is_shown_with_the_round_and_retry_keeps_one_round(self):
         with (pc_server() as url, sync_playwright() as pw,
-              pw.chromium.launch(executable_path=os.environ.get("CHROME") or pw.chromium.executable_path) as browser):
+              launch_browser(pw) as browser):
             admin = browser.new_context(service_workers="block", viewport={"width": 1440, "height": 1000})
             admin.route("**/*", lambda route: route.continue_() if route.request.url.startswith(url) else route.abort())
             api(admin, url, "setup", {"username": "solo_backup_admin", "password": "solo-backup-test-123", "display_name": "가상 담당"})

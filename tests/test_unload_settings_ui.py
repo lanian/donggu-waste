@@ -1,10 +1,10 @@
 """가상 PC 설정 화면에서 자동 중간 하차와 기존 차량당 횟수 제한의 저장·복원을 확인한다."""
 import argparse
-import os
 from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
-from test_dong_work_e2e import api
+from support.browser import launch_browser
+from support.pc_api import api
 from support.servers import pc_server
 
 
@@ -15,7 +15,7 @@ def main(exe=None):
     else:
         server = pc_server()
     with server as url, sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=os.environ.get('CHROME') or pw.chromium.executable_path)
+        browser = launch_browser(pw)
         ctx = browser.new_context(service_workers='block')
         ctx.route('**/*', lambda route: route.continue_() if route.request.url.startswith(url) else route.abort())
         try:

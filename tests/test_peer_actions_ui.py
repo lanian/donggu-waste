@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from playwright.sync_api import expect, sync_playwright
+from support.browser import launch_browser
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_peer_ui import DONGS, FakeApi, NODE_A, TODAY, fixture_server, open_page, record
@@ -65,7 +66,7 @@ class PeerActionUiTests(unittest.TestCase):
     def setUpClass(cls):
         cls.pw = sync_playwright().start()
         cls.addClassCleanup(cls.pw.stop)
-        cls.browser = cls.pw.chromium.launch(executable_path=os.environ.get('CHROME') or cls.pw.chromium.executable_path, headless=True)
+        cls.browser = launch_browser(cls.pw)
         cls.addClassCleanup(cls.browser.close)
 
     def setUp(self):

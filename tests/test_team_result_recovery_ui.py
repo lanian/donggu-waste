@@ -1,7 +1,7 @@
 """실제 로컬 PC 서버에서 오늘 현황과 마감 점검의 팀 상태를 확인."""
-import os
 
 from playwright.sync_api import expect, sync_playwright
+from support.browser import launch_browser
 from test_team_result_recovery import DAY, TeamRecoveryTest
 from dgpc import server as SV, service as S
 
@@ -16,7 +16,7 @@ def main():
             receipts = [fixture.request()[0] for _ in range(2)]
         root = f"http://127.0.0.1:{fixture.port}/"
         with sync_playwright() as pw:
-            browser = pw.chromium.launch(executable_path=os.environ.get("CHROME") or pw.chromium.executable_path, headless=True)
+            browser = launch_browser(pw)
             ctx = browser.new_context(service_workers="block", viewport={"width": 1440, "height": 900})
             ctx.route("**/*", lambda route: route.continue_() if route.request.url.startswith(root) else route.abort())
             name, value = fixture.admin_cookie.split("=", 1)

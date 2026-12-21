@@ -13,7 +13,7 @@ import unittest
 from playwright.sync_api import expect, sync_playwright
 
 from support.servers import PIN, mobile_server
-from test_workflow_mobile import open_mobile, seed
+from support.mobile import open_mobile, seed
 
 ROOT = Path(__file__).resolve().parent.parent
 

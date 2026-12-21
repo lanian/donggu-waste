@@ -16,8 +16,9 @@ from playwright.sync_api import expect, sync_playwright
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "pc"))
 import dgproto
+from support.browser import launch_browser
 from support.servers import mobile_server
-from test_workflow_mobile import daylist, event, open_mobile, route, seed, stop
+from support.mobile import daylist, event, open_mobile, route, seed, stop
 
 
 def guest_qr(payload):
@@ -122,7 +123,7 @@ def nearby_lists(page, today):
 
 def main():
     with mobile_server() as url, sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=os.environ.get("CHROME") or pw.chromium.executable_path)
+        browser = launch_browser(pw)
         ctx, page = open_mobile(browser, url)
         try:
             today = page.evaluate("async () => (await import('./core.js')).todayKST()")

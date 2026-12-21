@@ -1,10 +1,10 @@
 """PC에서 등록 선택형 업무 QR과 조회 QR을 발급하고, 수거팀 결과를 확인한 뒤 반영한다."""
 import json
-import os
 from datetime import datetime, timedelta, timezone
 
 from playwright.sync_api import expect, sync_playwright
 
+from support.browser import launch_browser
 from support.servers import pc_server
 from test_send_team_visibility import DAY, NEXT, batch
 
@@ -127,7 +127,7 @@ def main():
     frames = ['DGV1.' + '0A $:+-*9' * 118, 'DGV1.SECOND-2']
     calls = []
     with pc_server() as url, sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=os.getenv('CHROME') or pw.chromium.executable_path)
+        browser = launch_browser(pw)
         try:
             ctx = browser.new_context(service_workers='block')
             setup = ctx.request.post(url + 'api/setup', headers={'X-DG-CSRF': '1'},

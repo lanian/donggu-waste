@@ -1,13 +1,13 @@
 """옛 정적 파일 허용 목록을 유지한 서버에서도 새 PC 진입점이 열린다."""
-import os
 
 from playwright.sync_api import expect, sync_playwright
+from support.browser import launch_browser
 from support.servers import pc_server
 
 
 def main():
     with pc_server() as url, sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=os.environ.get("CHROME") or pw.chromium.executable_path, headless=True)
+        browser = launch_browser(pw)
         context = browser.new_context(service_workers="block")
         blocked = []
         def legacy_missing_entry(route):

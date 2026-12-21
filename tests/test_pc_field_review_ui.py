@@ -14,6 +14,7 @@ import time
 import urllib.request
 
 from playwright.sync_api import expect, sync_playwright
+from support.browser import launch_browser
 from support.servers import review_workdir, stop_pc_server
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -147,7 +148,7 @@ def main(session_only=False):
     output = Path(os.environ.get('DG_TEST_DIR') or tempfile.mkdtemp(prefix='dg-field-review-ui-'))
     (output / 'shots').mkdir(parents=True, exist_ok=True)
     with field_server() as (url, fixtures), sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=os.environ.get('CHROME') or pw.chromium.executable_path, headless=True)
+        browser = launch_browser(pw)
         context = browser.new_context(service_workers='block', viewport={'width': 1440, 'height': 1000})
         page = context.new_page()
         page.set_default_timeout(12000)

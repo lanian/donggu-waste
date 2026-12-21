@@ -2,7 +2,6 @@
 import base64
 import hashlib
 import hmac
-import os
 import time
 import unittest
 import uuid
@@ -10,9 +9,10 @@ from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
-from test_dong_work_e2e import api
+from support.browser import launch_browser
+from support.pc_api import api
 from support.servers import pc_server
-from test_workflow_mobile import dgproto
+from support.mobile import dgproto
 
 
 def token(secret, offset=0):
@@ -26,7 +26,7 @@ def token(secret, offset=0):
 class DeviceApprovalUI(unittest.TestCase):
     def test_file_fingerprint_enrollment_approval_and_recovery(self):
         with (pc_server() as url, sync_playwright() as pw,
-              pw.chromium.launch(executable_path=os.environ.get("CHROME") or pw.chromium.executable_path) as browser):
+              launch_browser(pw) as browser):
             ctx = browser.new_context(service_workers="block")
             password = "test-admin-otp-9876"
             api(ctx, url, "setup", {"username": "approval_test", "password": password, "display_name": "가상 관리자"})

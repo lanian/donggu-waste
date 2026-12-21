@@ -1,6 +1,6 @@
 """원본 서식 UI: 지연 응답·다운로드·오류 재시도·권한의 Chromium 회귀."""
-import os
 from playwright.sync_api import expect, sync_playwright
+from support.browser import launch_browser
 from test_reports_labels_ui import fixture_server
 
 FIXTURE = r"""async (role) => {
@@ -33,7 +33,7 @@ FIXTURE = r"""async (role) => {
 
 def main():
     with fixture_server() as url, sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=os.environ.get('CHROME') or pw.chromium.executable_path, headless=True)
+        browser = launch_browser(pw)
         context = browser.new_context(service_workers='block')
         page = context.new_page()
         errors = []

@@ -5,7 +5,7 @@ from playwright.sync_api import expect, sync_playwright
 
 from test_mobile_intake_save import FAIL_WRITE
 from support.servers import mobile_server
-from test_workflow_mobile import daylist, open_mobile, seed, stop
+from support.mobile import daylist, open_mobile, seed, stop
 
 
 def assert_tappable(button):

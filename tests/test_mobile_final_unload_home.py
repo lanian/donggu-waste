@@ -1,12 +1,12 @@
 """모바일 홈의 최종 하차·복귀 안내를 가상 배차와 실제 암호화 저장소에서 검증한다."""
-import os
 import re
 from urllib.parse import unquote
 
 from playwright.sync_api import expect, sync_playwright
 
+from support.browser import launch_browser
 from support.servers import mobile_server
-from test_workflow_mobile import action, daylist, event, open_mobile, seed, stop
+from support.mobile import action, daylist, event, open_mobile, seed, stop
 
 
 SITE = {
@@ -91,7 +91,7 @@ def verify_home(page):
 
 def main():
     with mobile_server() as url, sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=os.environ.get('CHROME') or pw.chromium.executable_path, headless=True)
+        browser = launch_browser(pw)
         context, page = open_mobile(browser, url)
         errors = []
         page.on('pageerror', lambda error: errors.append(str(error)))

@@ -14,6 +14,7 @@ import tempfile
 from pathlib import Path
 
 from device_approval_fixture import ApprovalApp
+from support.browser import launch_browser
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "pc"))
@@ -407,7 +408,7 @@ def ui_main():
     import dgproto as P
     PW = "table-sort-fixture-password-123"
     with pc_server() as url, sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=os.environ.get("CHROME") or pw.chromium.executable_path, headless=True)
+        browser = launch_browser(pw)
         ctx = browser.new_context(viewport={"width": 1440, "height": 1000}, service_workers="block")
         ctx.add_init_script("""(() => { window.__lists = []; const real = window.fetch.bind(window);
           window.fetch = (path, opts) => { const s = String(path); if (s.startsWith('/api/requests?')) window.__lists.push(s.slice(5)); return real(path, opts); }; })()""")

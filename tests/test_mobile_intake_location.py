@@ -1,9 +1,9 @@
 """가상 휴대폰 접수에서 이전 주소 좌표와 자동 행정동의 저장·복원을 확인한다."""
-import os
 from urllib.parse import parse_qs, urlsplit
 from playwright.sync_api import expect, sync_playwright
+from support.browser import launch_browser
 from support.servers import mobile_server
-from test_workflow_mobile import daylist, open_mobile, seed, stop
+from support.mobile import daylist, open_mobile, seed, stop
 
 
 def check_search_and_draft(browser, url):
@@ -103,7 +103,7 @@ def check_search_and_draft(browser, url):
 
 def main():
     with mobile_server() as url, sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=os.environ.get('CHROME') or pw.chromium.executable_path)
+        browser = launch_browser(pw)
         for mode in ('SOLO', 'PC'):
             ctx, page = open_mobile(browser, url)
             try:

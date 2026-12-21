@@ -1,9 +1,9 @@
 """외형 저장의 계정 전환·늦은 401·여러 선택 입력 순서 회귀."""
 import argparse
 import json
-import os
 
 from playwright.sync_api import expect, sync_playwright
+from support.browser import launch_browser
 from support.servers import pc_server
 from test_dong_order_ui import api
 from test_pc_theme import KEY, appearance, login, logout
@@ -135,7 +135,7 @@ def main():
     parser.add_argument("--case", choices=("all", "late200", "late401", "queue", "reauth", "refresh", "bootstrap", "loginbody"), default="all")
     args = parser.parse_args()
     with sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=os.environ.get("CHROME") or pw.chromium.executable_path, headless=True)
+        browser = launch_browser(pw)
         try:
             for case in (("late200", "late401", "queue", "reauth", "refresh", "bootstrap", "loginbody") if args.case == "all" else (args.case,)):
                 scenario(browser, case)
