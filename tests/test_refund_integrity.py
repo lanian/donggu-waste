@@ -205,6 +205,81 @@ class RefundIntegrityTests(RefundFixture):
         self.assertEqual(S.payment_status(self.con, self.rid)['status'], 'REFUND_NEEDED')
 
 
+class OverpaidRefundTests(RefundFixture):
+    """과납 환불은 신청·결재 뒤에 부과 금액이 바뀔 수 있다. 결재와 지급은 그때의 과납 금액을 다시 본다."""
+
+    def overpay(self, qty=1, extra=1):
+        """qty개 접수에 extra개 값만큼 더 낸 가상 접수와 자동으로 생긴 환불 건(신청 전)."""
+        self.rid = S.create_request(self.con, {
+            'name': '가상접수', 'phone': '01000009987', 'address': '가상주소', 'dong': '가상환불동',
+            'planned_date': self.day, 'items': [{'fee_rate_id': self.chair, 'qty': qty}]})['id']
+        S.add_payment(self.con, self.rid, {'amount': self.price * (qty + extra), 'method': '현장 카드', 'paid_on': self.day})
+        case = finance.list_refunds(self.con, 'DRAFT')['rows'][0]
+        self.assertEqual((case['cause'], case['amount']), ('OVERPAID', self.price * extra))
+        return case['id']
+
+    def set_qty(self, qty):
+        cur = S.get_request(self.con, self.rid)
+        S.update_request(self.con, self.rid, {
+            'name': '가상접수', 'phone': '01000009987', 'address': '가상주소', 'dong': '가상환불동',
+            'planned_date': self.day, 'items': [{'fee_rate_id': self.chair, 'qty': qty}], 'req_ver': cur['req_ver']}, '수량 정정')
+
+    def assert_paid(self, levied, paid, status):
+        r = S.get_request(self.con, self.rid)
+        self.assertEqual((r['payment']['levied'], r['payment']['paid'], r['payment']['status']), (levied, paid, status))
+        self.assertEqual((r['levied'], r['paid_total'], r['pay_status']), (levied, paid, status))
+
+    def refunds_paid(self):
+        return finance.revenue(self.con, self.day, self.day)['totals']['refund_n']
+
+    def test_unchanged_overpayment_is_refunded(self):
+        self.case = finance.request_refund(self.con, {'case_id': self.overpay()})
+        self.approve()
+        self.assertFalse(finance.list_refunds(self.con, 'APPROVED')['rows'][0].get('review_required'))
+        self.pay()
+        self.assert_paid(self.price, self.price, 'PAID')
+
+    def test_charge_raised_after_approval_blocks_payment(self):
+        self.case = finance.request_refund(self.con, {'case_id': self.overpay()})
+        self.approve()
+        self.set_qty(2)
+        self.assert_paid(2 * self.price, 2 * self.price, 'PAID')
+        with self.assertRaisesRegex(C.UserError, '과납'):
+            self.pay()
+        self.assertEqual(self.refunds_paid(), 0)
+        self.assert_paid(2 * self.price, 2 * self.price, 'PAID')
+        row = finance.list_refunds(self.con, 'APPROVED')['rows'][0]
+        self.assertIn('과납', row['review_required'])
+        finance.cancel_refund(self.con, self.case, '부과 금액 정정')
+        self.assertEqual(finance.list_refunds(self.con, 'OPEN')['rows'], [])
+
+    def test_charge_raised_before_approval_blocks_approval_but_allows_rejection(self):
+        self.case = finance.request_refund(self.con, {'case_id': self.overpay()})
+        self.set_qty(2)
+        self.assertIn('과납', finance.list_refunds(self.con, 'REQUESTED')['rows'][0]['review_required'])
+        with self.assertRaisesRegex(C.UserError, '과납'):
+            self.approve()
+        self.approve(False)
+        self.assertEqual(finance.list_refunds(self.con)['counts']['REJECTED'], 1)
+
+    def test_smaller_overpayment_blocks_the_old_larger_amount(self):
+        self.case = finance.request_refund(self.con, {'case_id': self.overpay(qty=1, extra=2)})
+        self.approve()
+        self.set_qty(2)                      # 과납이 2개 값에서 1개 값으로 줄어듦
+        with self.assertRaisesRegex(C.UserError, f'{self.price:,}원'):
+            self.pay()
+        self.assertEqual(self.refunds_paid(), 0)
+        self.assert_paid(2 * self.price, 3 * self.price, 'OVERPAID_REVIEW')
+
+    def test_part_of_a_larger_overpayment_can_still_be_paid(self):
+        self.case = finance.request_refund(self.con, {'case_id': self.overpay(qty=2, extra=1), 'amount': self.price})
+        self.approve()
+        self.set_qty(1)                      # 과납이 1개 값에서 2개 값으로 늘어남: 결재한 금액은 여전히 과납 안
+        self.assertFalse(finance.list_refunds(self.con, 'APPROVED')['rows'][0].get('review_required'))
+        self.pay()
+        self.assert_paid(self.price, 2 * self.price, 'OVERPAID_REVIEW')
+
+
 class RefundMigrationTests(RefundFixture):
     def setUp(self):
         migrations = [step for step in store.MIGRATIONS if step[0] <= 22]
