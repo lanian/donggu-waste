@@ -342,15 +342,23 @@ jobs:
         with: { python-version: '${{ env.PYTHON_VERSION }}', cache: pip, cache-dependency-path: .github/requirements-e2e.txt }
       - run: pip install -r .github/requirements-e2e.txt   # pc/requirements.txt 와 같은 버전 + Playwright (해시 고정)
       - name: Playwright Chromium 설치
-        # 실행기의 외부 apt 저장소가 잠깐 막히면(403) 이 단계에서 멈춘다 → 30초 간격으로 세 번까지 시도
+        # 실행기의 apt 저장소가 막히거나(403) 내려받기가 멈추면 이 단계가 끝나지 않는다
+        # (2026-12-22: 평소 30초인 단계가 100개 작업 중 3개꼴로 10분 넘게 멈춤).
+        # → 명령마다 시간 제한을 두고 30초 간격으로 세 번까지 시도한다. 받다 만 파일은 다음 시도에서 apt가 이어 받는다.
+        # apt는 root로 도는 timeout 아래에서 실행한다(일반 사용자의 timeout은 sudo 아래 프로세스를 끝내지 못한다).
         run: |
+          install() {
+            sudo env "PATH=$PATH" "LD_LIBRARY_PATH=${LD_LIBRARY_PATH:-}" timeout -k 15 200 python -m playwright install-deps chromium &&
+            timeout -k 15 150 python -m playwright install chromium &&
+            sudo timeout -k 15 200 apt-get install -y --no-install-recommends fonts-noto-cjk   # 글꼴은 화면 캡처의 한글 표시용
+          }
           for attempt in 1 2 3; do
-            if python -m playwright install --with-deps chromium &&
-               sudo apt-get install -y --no-install-recommends fonts-noto-cjk; then   # 글꼴은 화면 캡처의 한글 표시용
-              exit 0
+            if install; then exit 0; fi
+            echo "::warning::브라우저 설치 실패 또는 시간 초과 (${attempt}번째 시도)"
+            if [ "$attempt" != 3 ]; then
+              sleep 30
+              sudo dpkg --configure -a || true   # 시간 초과로 끊긴 설치 정리
             fi
-            echo "::warning::브라우저 설치 실패 (${attempt}번째 시도)"
-            [ "$attempt" = 3 ] || sleep 30
           done
           exit 1
       - name: 시험이 쓸 브라우저 지정 (CHROME)
