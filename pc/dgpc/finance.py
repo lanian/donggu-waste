@@ -472,19 +472,37 @@ def _check_partial(con, rid, amount):
         raise C.UserError(message)
 
 
-def _overpaid_warning(con, rid, amount):
-    """과납 환불을 신청·결재한 뒤 부과·수납 기록이 바뀌어 지금의 과납이 그 금액에 못 미치면 안내 문구, 아니면 빈 글자."""
-    ps = D.payment_status(con, rid)
+def _payment_states(con, rids) -> dict:
+    """여러 접수의 수납 상태를 묶어서 계산한다(환불 목록이 건마다 따로 읽지 않게)."""
+    out = {}
+    for ch in C._chunks(dict.fromkeys(rids)):
+        reqs = C.rows(con, f"SELECT * FROM request WHERE id IN ({','.join('?' * len(ch))})", ch)
+        pre = D.prefetch(con, [r["id"] for r in reqs], ("items", "events", "links", "payments", "partial"))
+        for r in reqs:
+            out[r["id"]] = D.payment_status(con, r["id"], pre, r)
+    return out
+
+
+def _paid_warning(cause, ps, amount):
+    """납부 뒤 취소·과납·기타 환불을 신청·결재한 뒤 부과·수납 기록이 바뀌어 그 금액을 돌려줄 수 없게 됐으면 안내 문구, 아니면 빈 글자.
+    목록의 안내와 결재·지급의 거절이 이 함수 하나를 쓴다(일부 수거 차액은 _partial_warning)."""
+    if not ps:
+        return ""
+    if amount > ps["paid"]:
+        return (f"남은 납부 확인 금액({ps['paid']:,}원)이 환불액({amount:,}원)보다 적습니다(수납 기록이 바뀜). "
+                "이 환불 건을 취소하고 다시 신청하세요.")
+    if cause != "OVERPAID":
+        return ""
     over = ps["paid"] - ps["levied"] if ps["status"] == "OVERPAID_REVIEW" else 0
     if over <= 0:
         return "현재 과납 금액이 없습니다. 부과·수납 기록을 확인하고 기존 신청은 취소해 주세요."
-    if amount > over:
+    if amount > over:  # 부과 금액이 올라 과납이 줄었다. 그대로 지급하면 미납이 생긴다.
         return f"과납 금액이 {over:,}원으로 줄었습니다. 기존 신청은 취소하고 현재 금액으로 다시 신청하세요."
     return ""
 
 
-def _check_overpaid(con, rid, amount):
-    message = _overpaid_warning(con, rid, amount)
+def _check_paid(con, c):
+    message = _paid_warning(c["cause"], D.payment_status(con, c["request_id"]), c["amount"])
     if message:
         raise C.UserError(message)
 
@@ -559,11 +577,13 @@ def list_refunds(con, status: str = "") -> dict:
     for c in C.rows(con, f"SELECT status, COUNT(*) AS n FROM {D.REFUND_LEDGER} GROUP BY status"):
         counts[c["status"]] = c["n"]
     quotes = _partial_quotes(con)
-    for c in out:
-        if c["cause"] == "PARTIAL" and c["status"] in ("REQUESTED", "APPROVED"):
+    waiting = [c for c in out if c["status"] in ("REQUESTED", "APPROVED")]
+    states = _payment_states(con, [c["request_id"] for c in waiting if c["cause"] != "PARTIAL"])
+    for c in waiting:
+        if c["cause"] == "PARTIAL":
             c["review_required"] = _partial_warning(quotes.get(c["request_id"]), c["amount"])
-        elif c["cause"] == "OVERPAID" and c["status"] in ("REQUESTED", "APPROVED"):
-            c["review_required"] = _overpaid_warning(con, c["request_id"], c["amount"])
+        else:
+            c["review_required"] = _paid_warning(c["cause"], states.get(c["request_id"]), c["amount"])
     return {"rows": out, "counts": counts, "partial": partial_candidates(con, quotes=quotes)}
 
 
@@ -622,11 +642,13 @@ def approve_refund(con, cid: str, approve: bool, note: str = ""):
             raise C.UserError("반려 사유를 적어 주세요.")
         if approve and c["cause"] == "PARTIAL":
             _check_partial(con, c["request_id"], c["amount"])
-        elif approve and c["cause"] == "OVERPAID":
-            _check_overpaid(con, c["request_id"], c["amount"])
+        elif approve:
+            _check_paid(con, c)
         con.execute("UPDATE refund_case SET status=?, approved_by=?, approved_at=?, approve_note=? WHERE id=?",
                     ("APPROVED" if approve else "REJECTED", C.ACTOR.get(), C.now(), (note or "").strip()[:200], cid))
         C.audit(con, "refund", cid, "APPROVE" if approve else "REJECT", {"request": c["request_id"], "amount": c["amount"]})
+        if not approve:
+            sync_refunds(con, [c["request_id"]])  # 돌려줄 돈이 남아 있으면 지금 금액의 '신청 전' 건을 바로 다시 만든다
 
 
 def pay_refund(con, cid: str, data: dict) -> dict:
@@ -650,11 +672,7 @@ def pay_refund(con, cid: str, data: dict) -> dict:
         if c["cause"] == "PARTIAL":
             _check_partial(con, c["request_id"], c["amount"])
         else:
-            left = D.payment_status(con, c["request_id"])["paid"]
-            if c["amount"] > left:
-                raise C.UserError(f"남은 납부 확인 금액({left:,}원)이 결재된 환불액({c['amount']:,}원)보다 적습니다(수납 기록이 바뀜). 이 환불 건을 취소하고 다시 신청하세요.")
-            if c["cause"] == "OVERPAID":  # 결재 뒤 부과 금액이 올라 과납이 줄었으면 지급하지 않는다(지급하면 미납이 생김)
-                _check_overpaid(con, c["request_id"], c["amount"])
+            _check_paid(con, c)
         pid = str(uuid.uuid4())
         con.execute("""INSERT INTO payment (id, request_id, kind, amount, method, paid_on, note, recorded_at, source) VALUES (?,?,?,?,?,?,?,?,'환불 결재')""",
                     (pid, c["request_id"], "REFUND", c["amount"], method, paid_on, "환불 결재 지급", C.now()))
@@ -676,6 +694,8 @@ def cancel_refund(con, cid: str, reason: str):
     with C.tx(con):
         con.execute("UPDATE refund_case SET status='VOID', void_reason=? WHERE id=?", (reason.strip()[:200], cid))
         C.audit(con, "refund", cid, "VOID", {"request": c["request_id"], "reason": reason.strip()[:200]})
+        if c["status"] != "DRAFT":  # 신청·결재한 건을 취소: 다시 신청할 수 있게 지금 금액의 '신청 전' 건을 바로 만든다(밤 점검을 기다리지 않게)
+            sync_refunds(con, [c["request_id"]])
 
 
 C.on_dirty("refunds", sync_refunds)

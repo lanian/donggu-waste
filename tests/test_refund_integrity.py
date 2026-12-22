@@ -270,6 +270,10 @@ class OverpaidRefundTests(RefundFixture):
             self.pay()
         self.assertEqual(self.refunds_paid(), 0)
         self.assert_paid(2 * self.price, 3 * self.price, 'OVERPAID_REVIEW')
+        # 안내대로 취소하면 지금의 과납 금액으로 다시 신청할 건이 바로 생긴다(밤 점검을 기다리지 않음).
+        finance.cancel_refund(self.con, self.case, '부과 금액 정정')
+        self.assertEqual([(c['status'], c['cause'], c['amount']) for c in finance.list_refunds(self.con, 'OPEN')['rows']],
+                         [('DRAFT', 'OVERPAID', self.price)])
 
     def test_part_of_a_larger_overpayment_can_still_be_paid(self):
         self.case = finance.request_refund(self.con, {'case_id': self.overpay(qty=2, extra=1), 'amount': self.price})
@@ -278,6 +282,106 @@ class OverpaidRefundTests(RefundFixture):
         self.assertFalse(finance.list_refunds(self.con, 'APPROVED')['rows'][0].get('review_required'))
         self.pay()
         self.assert_paid(self.price, 2 * self.price, 'OVERPAID_REVIEW')
+
+
+class PaidLeftRefundTests(RefundFixture):
+    """납부 뒤 취소·기타 환불은 신청 뒤에 수납 기록이 정정되면 돌려줄 돈이 줄 수 있다. 목록 안내·결재·지급이 같은 기준을 쓴다."""
+
+    def paid_twice(self):
+        """의자 2개 접수에 1개 값씩 두 번 납부한 가상 접수. 두 번째 납부 기록 번호를 돌려준다."""
+        self.rid = S.create_request(self.con, {
+            'name': '가상접수', 'phone': '01000009987', 'address': '가상주소', 'dong': '가상환불동',
+            'planned_date': self.day, 'items': [{'fee_rate_id': self.chair, 'qty': 2}]})['id']
+        for _ in range(2):
+            S.add_payment(self.con, self.rid, {'amount': self.price, 'method': '현장 카드', 'paid_on': self.day})
+        return C.one(self.con, 'SELECT id FROM payment WHERE request_id=? ORDER BY recorded_at DESC, id LIMIT 1', (self.rid,))['id']
+
+    def cancelled(self):
+        pid = self.paid_twice()
+        S.cancel_request(self.con, self.rid, '', 'RESIDENT')
+        case = finance.list_refunds(self.con, 'DRAFT')['rows'][0]
+        self.assertEqual((case['cause'], case['amount']), ('CANCELLED', 2 * self.price))
+        self.case = finance.request_refund(self.con, {'case_id': case['id']})
+        return pid
+
+    def manual(self, amount):
+        pid = self.paid_twice()
+        self.case = finance.request_refund(self.con, {'request_id': self.rid, 'cause': 'MANUAL', 'amount': amount, 'note': '가상 사유'})
+        return pid
+
+    def notice(self, status):
+        return finance.list_refunds(self.con, status)['rows'][0].get('review_required')
+
+    def paid(self):
+        return S.payment_status(self.con, self.rid)['paid']
+
+    def test_cancelled_refund_without_changes_is_paid(self):
+        self.cancelled()
+        self.assertFalse(self.notice('REQUESTED'))
+        self.approve()
+        self.assertFalse(self.notice('APPROVED'))
+        self.pay()
+        self.assertEqual((self.paid(), S.payment_status(self.con, self.rid)['status']), (0, 'NONE'))
+
+    def test_payment_voided_after_approval_shows_notice_and_blocks_payment(self):
+        pid = self.cancelled()
+        self.approve()
+        S.void_payment(self.con, pid, '중복 기록')
+        self.assertIn(f'{self.price:,}원', self.notice('APPROVED'))
+        with self.assertRaisesRegex(C.UserError, '남은 납부 확인 금액'):
+            self.pay()
+        self.assertEqual(self.paid(), self.price)
+        finance.cancel_refund(self.con, self.case, '수납 기록 정정')
+        draft = finance.list_refunds(self.con, 'OPEN')['rows']
+        self.assertEqual([(c['status'], c['amount']) for c in draft], [('DRAFT', self.price)])
+
+    def test_payment_voided_before_approval_blocks_approval_but_allows_rejection(self):
+        pid = self.cancelled()
+        S.void_payment(self.con, pid, '중복 기록')
+        self.assertIn('남은 납부 확인 금액', self.notice('REQUESTED'))
+        with self.assertRaisesRegex(C.UserError, '남은 납부 확인 금액'):
+            self.approve()
+        self.approve(False)
+        page = finance.list_refunds(self.con, 'OPEN')
+        self.assertEqual(page['counts']['REJECTED'], 1)
+        self.assertEqual([(c['status'], c['amount']) for c in page['rows']], [('DRAFT', self.price)])
+
+    def test_cancelling_a_draft_does_not_bring_it_back_at_once(self):
+        # 신청 전 건을 취소한 것은 담당자의 판단이다. 바로 되살리지 않고 전처럼 전체 점검(밤·관리자 단추)에서 다시 본다.
+        self.paid_twice()
+        S.cancel_request(self.con, self.rid, '', 'RESIDENT')
+        draft = finance.list_refunds(self.con, 'DRAFT')['rows'][0]
+        finance.cancel_refund(self.con, draft['id'], '가상 사유')
+        self.assertEqual(finance.list_refunds(self.con, 'OPEN')['rows'], [])
+        self.assertEqual(finance.sync_refunds(self.con)['created'], 1)
+
+    def test_manual_refund_larger_than_remaining_payment_shows_notice(self):
+        pid = self.manual(2 * self.price)
+        S.void_payment(self.con, pid, '중복 기록')
+        self.assertIn('남은 납부 확인 금액', self.notice('REQUESTED'))
+        with self.assertRaisesRegex(C.UserError, '남은 납부 확인 금액'):
+            self.approve()
+
+    def test_manual_refund_within_remaining_payment_has_no_notice(self):
+        pid = self.manual(self.price)
+        S.void_payment(self.con, pid, '중복 기록')
+        self.assertFalse(self.notice('REQUESTED'))
+        self.approve()
+        self.assertFalse(self.notice('APPROVED'))
+        self.pay()
+        self.assertEqual(self.paid(), 0)
+
+    def test_list_reads_many_open_cases_without_a_query_per_case(self):
+        for _ in range(6):
+            self.manual(self.price)
+        seen = []
+        self.con.set_trace_callback(seen.append)
+        try:
+            rows = finance.list_refunds(self.con, 'REQUESTED')['rows']
+        finally:
+            self.con.set_trace_callback(None)
+        self.assertEqual(len(rows), 6)
+        self.assertLess(len(seen), 20, f'환불 건마다 따로 읽음: 질의 {len(seen)}회')
 
 
 class RefundMigrationTests(RefundFixture):

@@ -292,6 +292,7 @@ jobs:
           - test_vworld_ui
           - test_dong_work_e2e
           - test_request_followups_ui
+          - test_refund_notice_ui
           - test_request_progress_ui
           - test_pc_address_dong_ui
           - test_pickup_dispatch_ui
