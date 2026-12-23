@@ -98,6 +98,9 @@ def main(exe=None):
                 expect(dialog).to_contain_text('2026-11-12')
                 dialog.get_by_role('button', name='확인하고 배정', exact=True).click()
                 expect(stock.get_by_label('미배정 장수', exact=True)).to_have_text(f'{remaining}장')
+                # 화면은 실물 확인을 처리하는 동안 다른 확인 단추의 클릭을 받지 않는다(행정동 선택도 그동안 잠긴다).
+                # 장수 글자는 처리 중이 풀리기 직전에 바뀌므로, 선택이 다시 풀릴 때까지 기다린 뒤 다음 단추를 누른다.
+                expect(scope).to_be_enabled()
                 assert get('close?date=2026-11-12')['labels_pending'] == remaining
             repeated = context.request.post(url + 'api/import/solo', headers={'X-DG-CSRF': '1', 'X-DG-Pass': password,
                 'Content-Type': 'application/octet-stream'}, data=backup)
