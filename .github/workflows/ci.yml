@@ -148,6 +148,8 @@ jobs:
       - run: python tests/test_pc_collection.py
       - run: python tests/test_pc_collection_api.py
       - run: python tests/test_unassign_status.py
+      - run: python tests/test_cancel_collected.py
+      - run: python tests/test_desktop_maintenance.py
       - run: python tests/test_date_visibility_api.py
       - run: python tests/test_pc_import_field_review_api.py
       - run: python tests/test_mobile_field_intake_import.py
@@ -487,6 +489,7 @@ jobs:
           python tests/test_desktop_tray.py
           python tests/test_desktop_ui.py
           python tests/test_desktop_review_fixes.py
+          python tests/test_desktop_maintenance.py
           python tests/test_desktop_connection.py
           python tests/test_desktop_diagnostics.py
           python tests/test_desktop_operations.py

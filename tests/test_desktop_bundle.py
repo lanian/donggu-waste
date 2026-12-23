@@ -184,6 +184,61 @@ def main():
                 assert restarted == {"setup_needed": False, "logged_in": False}
                 api("login", {"username": "bundle_admin", "password": "bundle-admin-pass-123"})
                 assert [dong["id"] for dong in api("dongs")] == wanted_dong_order, "재시작 뒤 동 순서 유실"
+                # 관리 명령(복원·관리자 재설정): 백업을 만든 뒤 팀을 하나 더 만들고, 서버를 끈 다음 실제 EXE로 되돌린다.
+                job = api("backup", {"passphrase": "bundle-backup-pass-123"})["job_id"]
+                for _ in range(300):
+                    backup = api("jobs/" + job)
+                    if backup["status"] in ("DONE", "FAILED"):
+                        break
+                    time.sleep(.2)
+                assert backup["status"] == "DONE", backup
+                backup_file = state / "backups" / backup["result"]["name"]
+                assert backup_file.is_file(), "배포 EXE가 만든 백업 파일 없음"
+                api("crews", {"name": "가상 복원 뒤 팀"})
+                process.stdin.write(json.dumps({"command": "stop"}) + "\n")
+                process.stdin.flush()
+                assert process.wait(timeout=20) == 0
+                with socket.socket() as probe:
+                    assert probe.connect_ex(("127.0.0.1", port)) != 0
+                process.stdin.close()
+                tool_env = {**env, "DG_DB_KEY": "bundle-test-only-pass-123", "DG_BACKUP_PASS": "bundle-backup-pass-123", "DG_NEW_PASS": "bundle-reset-pass-456"}
+                tool_env.pop("DG_STATE")  # 자료 폴더는 --state로만 알려 준다
+                report = Path(directory) / "maintenance report.json"
+
+                def maintenance(*arguments):
+                    done = subprocess.run([str(exe), *arguments, "--state", str(state), "--report", str(report)], env=tool_env, cwd=directory,
+                                          stdin=subprocess.DEVNULL, stdout=log, stderr=log, timeout=180)
+                    return done.returncode, json.loads(report.read_text(encoding="utf-8"))
+
+                code, result = maintenance("restore", str(backup_file))
+                assert (code, result["code"]) == (3, "cancelled") and not list(state.glob("pc.db.before-restore-*")), "확인 없이 복원함"
+                code, result = maintenance("restore", str(backup_file), "--yes")
+                assert code == 0 and result["ok"] and "복원 완료" in result["message"], result
+                assert list(state.glob("pc.db.before-restore-*")), "복원 전 DB 보관 누락"
+                code, result = maintenance("reset-admin", "--username", "bundle_admin")
+                assert code == 0 and result["ok"], result
+                assert "bundle-" not in report.read_text(encoding="utf-8"), "보고서에 비밀번호·키가 들어감"
+                process = subprocess.Popen([str(exe), "--desktop-child", "--state", str(state), "--port", str(port)],
+                                           env=env, cwd=directory, stdin=subprocess.PIPE, stdout=log, stderr=log,
+                                           text=True, encoding="utf-8")
+                process.stdin.write(json.dumps({"key": "bundle-test-only-pass-123"}) + "\n")
+                process.stdin.flush()
+                for _ in range(100):
+                    if process.poll() is not None:
+                        raise AssertionError("복원 뒤 배포 EXE 조기 종료")
+                    try:
+                        api("state")
+                        break
+                    except OSError:
+                        time.sleep(.1)
+                else:
+                    raise AssertionError("복원 뒤 배포 EXE 준비 시간 초과")
+                try:
+                    api("login", {"username": "bundle_admin", "password": "bundle-admin-pass-123"})
+                    raise RuntimeError("재설정 전 비밀번호로 로그인됨")
+                except AssertionError:
+                    pass
+                api("login", {"username": "bundle_admin", "password": "bundle-reset-pass-456"})
                 process.stdin.write(json.dumps({"command": "stop"}) + "\n")
                 process.stdin.flush()
                 assert process.wait(timeout=20) == 0

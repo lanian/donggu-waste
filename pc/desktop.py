@@ -13,8 +13,8 @@ import time
 import webbrowser
 
 from desktop_runtime import (APP_TITLE, ChildStartError, DesktopController, DesktopError, child_exit_code, child_main,
-                             create_shortcut, has_saved_configuration, load_state_choice, report_child_failure,
-                             resolve_db_key, save_state_choice)
+                             create_shortcut, has_saved_configuration, instance_mutex_name, load_state_choice,
+                             report_child_failure, resolve_db_key, save_state_choice)
 
 # 실행 앱이 띄우지 않은 기존 서버의 주기 점검 간격. 점검은 /api/state 하나만 GET 하며(업무 화면 파일 전체는 시작·수동
 # 재연결 확인 때만), 서버 접속 기록이 점검 요청으로 넘치지 않게 15초 이상으로 둔다.
@@ -65,6 +65,10 @@ def resolve_initial_profile(options):
 
 
 def main():
+    import desktop_maintenance
+    if len(sys.argv) > 1 and sys.argv[1] in desktop_maintenance.COMMANDS:
+        # 백업 복원·관리자 재설정: 업무 창을 열지 않고 그 일만 하고 끝낸다.
+        return desktop_maintenance.main(sys.argv[1:])
     parser = argparse.ArgumentParser(description=APP_TITLE)
     parser.add_argument("--desktop-child", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--state")
@@ -115,7 +119,7 @@ def main():
         kernel = ctypes.WinDLL("kernel32", use_last_error=True)
         kernel.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
         kernel.CreateMutexW.restype = wintypes.HANDLE
-        mutex = kernel.CreateMutexW(None, False, f"Local\\DongguWasteDesktop-{args.port}")
+        mutex = kernel.CreateMutexW(None, False, instance_mutex_name(args.port))
         if ctypes.get_last_error() == 183:
             user = ctypes.WinDLL("user32", use_last_error=True)
             user.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]

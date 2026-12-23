@@ -133,6 +133,11 @@ def report_child_failure(code, error=None):
         pass
 
 
+def instance_mutex_name(port):
+    """실행 앱 창 하나가 잡는 이름 붙은 뮤텍스. 같은 포트로 창을 두 번 열지 않게 하고, 관리 명령이 창이 열려 있는지 볼 때도 쓴다."""
+    return f"Local\\DongguWasteDesktop-{port}"
+
+
 def app_data_dir(environment=None):
     environment = os.environ if environment is None else environment
     return Path(environment.get("LOCALAPPDATA") or Path.home() / ".local" / "share") / "DongguWaste"

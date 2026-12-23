@@ -255,44 +255,85 @@ def cmd_restore(a):
     if not a.yes and input("계속할까요? (yes 입력): ").strip() != "yes":
         sys.exit("취소했습니다.")
     try:
-        r = store.restore_from(a.file, _backup_pass(False), osrm_pack=a.osrm_pack)
+        lines = restore_backup(a.file, _backup_pass(False), a.osrm_pack)
     except ValueError as e:
         sys.exit(str(e))
+    print("\n".join(lines))
+
+
+# 아래 세 함수는 명령줄(pc_tool)과 실행 앱의 관리 명령(desktop_maintenance)이 함께 쓴다.
+# 물음·출력은 부르는 쪽이 맡고, 여기서는 일을 하고 안내 줄만 돌려준다. 업무 화면을 끈 상태에서만 부른다.
+def restore_backup(file, password: str, osrm_pack=None) -> list[str]:
+    """직접 만든 백업(.dgbak) 복원. 실패하면 ValueError."""
+    return _restored(file, store.restore_from(file, password, osrm_pack=osrm_pack), auto=False)
+
+
+def restore_auto_backup(file, key_file, password: str, osrm_pack=None) -> list[str]:
+    """자동 백업(.dgabk) 복원. 개인키 파일을 읽지 못하면 OSError, 그 밖의 실패는 ValueError·UserError."""
+    from dgpc import backup
+    return _restored(file, backup.restore_auto(Path(file), Path(key_file).read_bytes(), password, osrm_pack=osrm_pack), auto=True)
+
+
+def _restored(file, result: dict, *, auto: bool) -> list[str]:
+    name = os.path.basename(str(file))
     c = store.connect()
-    S.ACTOR.set("cli")
-    with S.tx(c):
-        S.audit(c, "backup", os.path.basename(a.file), "RESTORE", {"file": os.path.basename(a.file), "requests": r["requests"]})
-    print(f"복원 완료: 접수 {r['requests']}건." + (f" 이전 DB 보관: {r['kept']}" if r["kept"] else ""))
-    _restored_roads(r)
-
-
-def _restored_roads(result):
+    try:
+        S.ACTOR.set("cli")
+        with S.tx(c):
+            S.audit(c, "backup", name, "RESTORE", {"file": name, "requests": result["requests"], **({"auto": True} if auto else {})})
+    finally:
+        c.close()
+    lines = [f"복원 완료: 접수 {result['requests']}건." + (f" 이전 DB 보관: {result['kept']}" if result["kept"] else "")]
     if state := result["road_state"]:
-        print(f"도로망 복원 완료: 기준 팩 {state['base_fingerprint'][:12]} · 적용판 {state['active_id']} · 이전판 {state['previous_id'] or '없음'}")
+        lines.append(f"도로망 복원 완료: 기준 팩 {state['base_fingerprint'][:12]} · 적용판 {state['active_id']} · 이전판 {state['previous_id'] or '없음'}")
         if result["kept_roads"]:
-            print(f"복원 전 도로 자료 보관: {result['kept_roads']}")
+            lines.append(f"복원 전 도로 자료 보관: {result['kept_roads']}")
     else:
-        print("이 백업에는 적용 도로망이 없습니다. 업무 시작 전에 별도 보관한 도로 통행 정보와 기준 팩을 확인하세요.")
+        lines.append("이 백업에는 적용 도로망이 없습니다. 업무 시작 전에 별도 보관한 도로 통행 정보와 기준 팩을 확인하세요.")
+    return lines
+
+
+NO_ADMIN = "해당 관리자 아이디가 없습니다."
+
+
+def admin_exists(username: str) -> bool:
+    c = con()
+    try:
+        S.migrate_legacy_login(c)
+        return bool(S.one(c, "SELECT 1 AS x FROM app_user WHERE username=? AND role='ADMIN'", (username,)))
+    finally:
+        c.close()
+
+
+def reset_admin(username: str, password: str) -> str:
+    """관리자 임시 비밀번호 재설정(다음 로그인 때 바꾸게 함). 변경 이력에 남는다. 실패하면 UserError."""
+    import getpass
+    c = con()
+    try:
+        S.migrate_legacy_login(c)
+        u = S.one(c, "SELECT id FROM app_user WHERE username=? AND role='ADMIN'", (username,))
+        if not u:
+            raise S.UserError(NO_ADMIN)
+        S.ACTOR.set("cli")
+        S.set_password(c, u["id"], password, must_change=True)
+        with S.tx(c):
+            c.execute("UPDATE app_user SET active=1 WHERE id=?", (u["id"],))
+            S.audit(c, "user", u["id"], "RESET_ADMIN_CLI", {"username": username, "os_user": getpass.getuser()[:40]})
+    finally:
+        c.close()
+    return "재설정했습니다. 다음 로그인 때 새 비밀번호로 바꾸게 됩니다."
 
 
 def cmd_reset_admin(a):
     """관리자 비밀번호를 잊었을 때: 이 PC의 업무용 Windows 계정(키 저장소에 DB 키가 있는 계정)에서만 열린다. 변경 이력에 남는다."""
     import getpass
-    c = con()
-    S.migrate_legacy_login(c)
-    u = S.one(c, "SELECT id FROM app_user WHERE username=? AND role='ADMIN'", (a.username,))
-    if not u:
-        sys.exit("해당 관리자 아이디가 없습니다.")
+    if not admin_exists(a.username):
+        sys.exit(NO_ADMIN)  # 없는 아이디면 비밀번호를 묻기 전에 알린다
     pw = os.environ.get("DG_NEW_PASS") or getpass.getpass("새 임시 비밀번호(10자 이상): ")
-    S.ACTOR.set("cli")
     try:
-        S.set_password(c, u["id"], pw, must_change=True)
-        with S.tx(c):
-            c.execute("UPDATE app_user SET active=1 WHERE id=?", (u["id"],))
-            S.audit(c, "user", u["id"], "RESET_ADMIN_CLI", {"username": a.username, "os_user": getpass.getuser()[:40]})
+        print(reset_admin(a.username, pw))
     except S.UserError as e:
         sys.exit(str(e))
-    print("재설정했습니다. 다음 로그인 때 새 비밀번호로 바꾸게 됩니다.")
 
 
 def cmd_purge_photos(_):
@@ -407,15 +448,10 @@ def cmd_restore_auto(a):
         sys.exit("취소했습니다.")
     pw = os.environ.get("DG_BACKUP_PASS") or getpass.getpass("백업 개인키 보호 비밀번호: ")
     try:
-        r = backup.restore_auto(Path(a.file), Path(a.key).read_bytes(), pw, osrm_pack=a.osrm_pack)
+        lines = restore_auto_backup(a.file, a.key, pw, a.osrm_pack)
     except (S.UserError, ValueError) as e:
         sys.exit(str(e))
-    c = store.connect()
-    S.ACTOR.set("cli")
-    with S.tx(c):
-        S.audit(c, "backup", os.path.basename(a.file), "RESTORE", {"file": os.path.basename(a.file), "requests": r["requests"], "auto": True})
-    print(f"복원 완료: 접수 {r['requests']}건." + (f" 이전 DB 보관: {r['kept']}" if r["kept"] else ""))
-    _restored_roads(r)
+    print("\n".join(lines))
 
 
 def main(argv=None):
