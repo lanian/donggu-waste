@@ -344,8 +344,8 @@ jobs:
       - name: 브라우저 캐시 키
         id: browser-key
         # 실행기 이미지가 바뀌면(기본 패키지 버전이 달라짐) 캐시한 패키지 파일이 맞지 않을 수 있어 이미지 판을 키에 넣는다.
-        # 캐시 내용이 잘못됐을 때는 맨 앞 번호(b1)를 올려 새로 만든다.
-        run: echo "key=e2e-browser-b1-${ImageOS:-linux}-${ImageVersion:-none}-${{ hashFiles('.github/requirements-e2e.txt') }}" >> "$GITHUB_OUTPUT"
+        # 캐시 내용이 잘못됐을 때는 맨 앞 번호(b2)를 올려 새로 만든다.
+        run: echo "key=e2e-browser-b2-${ImageOS:-linux}-${ImageVersion:-none}-${{ hashFiles('.github/requirements-e2e.txt') }}" >> "$GITHUB_OUTPUT"
       - name: 브라우저 캐시 꺼내기
         id: browser-cache
         uses: actions/cache/restore@v6
@@ -355,6 +355,7 @@ jobs:
             ~/.cache/dg-e2e-debs
           key: ${{ steps.browser-key.outputs.key }}
       - name: Playwright Chromium 설치
+        id: browser-install
         # 화면 시험 작업마다 브라우저(Playwright 서버)·의존 패키지·한글 글꼴(61MB, Ubuntu 패키지 저장소)을 내려받으면
         # 저장소가 느린 날 작업 몇 개가 멈춘다(2026-12-22: 평소 30초인 단계가 118개 작업 중 3개꼴로 10분 넘게 멈춤).
         # → 한 번 내려받은 브라우저와 패키지 파일(.deb)을 캐시에 두고, 캐시가 있으면 내려받지 않고 그 파일로 설치한다.
@@ -364,6 +365,7 @@ jobs:
         # apt는 root로 도는 timeout 아래에서 실행한다(일반 사용자의 timeout은 sudo 아래 프로세스를 끝내지 못한다).
         env:
           DEBS: /home/runner/.cache/dg-e2e-debs
+          SAVE_CACHE: ${{ matrix.suite == 'e2e' && steps.browser-cache.outputs.cache-hit != 'true' }}   # 캐시는 한 작업만 만든다
         run: |
           works() {   # 브라우저가 실제로 뜨고 한글 글꼴이 있는지
             fc-list | grep -q "Noto Sans CJK" &&
@@ -385,14 +387,22 @@ jobs:
             echo "::warning::캐시로 설치하지 못해 내려받습니다."
             sudo dpkg --configure -a || true
           fi
-          echo 'APT::Keep-Downloaded-Packages "true";' | sudo tee /etc/apt/apt.conf.d/99dg-keep-debs > /dev/null   # 받은 .deb 를 지우지 않게
-          touch "$RUNNER_TEMP/before-install"
+          installed() { dpkg-query -W -f='${binary:Package}=${Version}\n' | sort; }
+          installed > "$RUNNER_TEMP/packages-before"
           for attempt in 1 2 3; do
             if install; then
-              # 이번에 받은 패키지 파일만 모아 둔다(아래 저장 단계가 캐시에 넣는다)
-              rm -rf "$DEBS" && mkdir -p "$DEBS"
-              find /var/cache/apt/archives -maxdepth 1 -name '*.deb' -newer "$RUNNER_TEMP/before-install" -exec cp {} "$DEBS"/ \;
-              echo "모은 패키지 파일: $(ls "$DEBS" | wc -l)개, $(du -sh "$DEBS" | cut -f1)"
+              if [ "$SAVE_CACHE" = "true" ]; then
+                # 이번 설치로 새로 깔리거나 판이 바뀐 패키지의 .deb 만 받아 둔다(아래 저장 단계가 캐시에 넣는다).
+                # apt 가 설치 때 받은 파일은 남아 있지 않을 수 있어 이름=판으로 다시 받는다. 못 받으면 캐시를 만들지 않는다.
+                installed | comm -13 "$RUNNER_TEMP/packages-before" - > "$RUNNER_TEMP/packages-new"
+                rm -rf "$DEBS" && mkdir -p "$DEBS"
+                if [ -s "$RUNNER_TEMP/packages-new" ] && (cd "$DEBS" && timeout -k 15 200 xargs apt-get download < "$RUNNER_TEMP/packages-new"); then
+                  echo "collected=true" >> "$GITHUB_OUTPUT"
+                else
+                  echo "::warning::패키지 파일을 모으지 못해 이번에는 캐시를 만들지 않습니다."
+                fi
+                echo "모은 패키지 파일: $(ls "$DEBS" | wc -l)개($(wc -l < "$RUNNER_TEMP/packages-new")개 중), $(du -sh "$DEBS" | cut -f1)"
+              fi
               exit 0
             fi
             echo "::warning::브라우저 설치 실패 또는 시간 초과 (${attempt}번째 시도)"
@@ -403,8 +413,8 @@ jobs:
           done
           exit 1
       - name: 브라우저 캐시 넣기
-        # 작업 118개가 같은 내용을 올리지 않게 한 작업만 저장한다. 캐시가 이미 있으면 건너뛴다.
-        if: matrix.suite == 'e2e' && steps.browser-cache.outputs.cache-hit != 'true'
+        # 작업 118개가 같은 내용을 올리지 않게 한 작업만 저장한다. 캐시가 이미 있거나 패키지 파일을 못 모았으면 건너뛴다.
+        if: steps.browser-install.outputs.collected == 'true'
         uses: actions/cache/save@v6
         with:
           path: |
