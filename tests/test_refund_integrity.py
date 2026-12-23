@@ -355,6 +355,19 @@ class PaidLeftRefundTests(RefundFixture):
         self.assertEqual(finance.list_refunds(self.con, 'OPEN')['rows'], [])
         self.assertEqual(finance.sync_refunds(self.con)['created'], 1)
 
+    def test_cancelled_draft_comes_back_when_payment_records_change(self):
+        # 취소 창의 안내("그 접수의 수납 기록이 바뀌면 그때 다시 생깁니다")가 가리키는 동작.
+        pid = self.paid_twice()
+        S.cancel_request(self.con, self.rid, '', 'RESIDENT')
+        finance.cancel_refund(self.con, finance.list_refunds(self.con, 'DRAFT')['rows'][0]['id'], '가상 사유')
+        S.void_payment(self.con, pid, '중복 기록')
+        again = finance.list_refunds(self.con, 'OPEN')['rows']
+        self.assertEqual([(c['status'], c['cause'], c['amount'], c['auto']) for c in again], [('DRAFT', 'CANCELLED', self.price, 1)])
+        # 남은 납부 기록까지 바로잡으면 돌려줄 돈이 없으므로 자동 건이 저절로 닫힌다.
+        left = C.one(self.con, 'SELECT id FROM payment WHERE request_id=? AND void_reason IS NULL', (self.rid,))['id']
+        S.void_payment(self.con, left, '중복 기록')
+        self.assertEqual(finance.list_refunds(self.con, 'OPEN')['rows'], [])
+
     def test_manual_refund_larger_than_remaining_payment_shows_notice(self):
         pid = self.manual(2 * self.price)
         S.void_payment(self.con, pid, '중복 기록')

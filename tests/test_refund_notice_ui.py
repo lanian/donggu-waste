@@ -1,5 +1,6 @@
 """가상 접수와 실제 PC 서버로 환불 화면의 안내 확인: 납부 뒤 취소 환불을 신청한 뒤 수납 기록이 정정되면
 결재 전에 안내가 뜨고 [결재] 단추가 사라지며, 취소하면 지금 금액의 '신청 전' 건이 바로 생긴다.
+자동으로 생긴 '신청 전' 건의 취소 창에는 밤 점검 때 다시 생긴다는 안내가 있다.
 
 실행: python tests/test_refund_notice_ui.py  (Playwright Chromium, CHROME=브라우저 경로)
 """
@@ -75,6 +76,7 @@ def main():
             expect(row.get_by_role("alert")).to_contain_text("남은 납부 확인 금액")
             row.get_by_role("button", name="취소", exact=True).click()
             dialog = page.get_by_role("dialog", name="환불 건 취소")
+            expect(dialog.get_by_text("다시 생깁니다")).to_have_count(0)  # 신청한 건의 취소에는 '신청 전' 안내가 없다
             dialog.get_by_label("취소 사유").fill("가상 수납 기록 정정")
             dialog.get_by_role("button", name="취소 기록", exact=True).click()
             row = refund_row(page, receipt)
@@ -85,7 +87,18 @@ def main():
             expect(row.get_by_role("button", name="신청", exact=True)).to_be_visible()
             again = api(admin, url, "refunds?status=OPEN")["rows"]
             assert [(c["status"], c["cause"], c["amount"]) for c in again] == [("DRAFT", "CANCELLED", price)], again
-            print("실HTTP UI 통과: 환불 목록 안내·[결재] 숨김·결재 거절, 취소 뒤 지금 금액으로 다시 신청할 건")
+
+            # 자동으로 생긴 '신청 전' 건의 취소 창: 다시 생긴다는 것과 없애는 방법을 미리 알린다. 취소하면 그날은 목록에서 빠진다.
+            row.get_by_role("button", name="취소", exact=True).click()
+            dialog = page.get_by_role("dialog", name="환불 건 취소")
+            note = dialog.get_by_role("note")
+            expect(note).to_contain_text("밤 점검 때 다시 생깁니다")
+            expect(note).to_contain_text("수납 기록")
+            dialog.get_by_label("취소 사유").fill("가상 확인 뒤 다시 처리")
+            dialog.get_by_role("button", name="취소 기록", exact=True).click()
+            expect(refund_row(page, receipt)).to_have_count(0)
+            assert api(admin, url, "refunds?status=OPEN")["rows"] == []
+            print("실HTTP UI 통과: 환불 목록 안내·[결재] 숨김·결재 거절, 취소 뒤 지금 금액으로 다시 신청할 건, '신청 전' 취소 안내")
         finally:
             lead.close()
             admin.close()

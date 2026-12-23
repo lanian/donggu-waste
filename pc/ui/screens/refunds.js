@@ -36,7 +36,15 @@ async function screenRefunds() {
         onOk: () => post(`refunds/${c.id}/pay`, { paid_on: day.value, method: meth.value, account_checked: chk.checked, account_last4: last4.value }) }))) return;
       toast('지급을 기록했습니다'); render();
     }, msg), 'small primary'));
-    if (work && ['DRAFT', 'REQUESTED', 'APPROVED'].includes(c.status)) out.push(btn('취소', wrap(async () => { const why = await promptDlg('환불 건 취소', '취소 사유', { ok: '취소 기록', danger: true }); if (!why) return; await post(`refunds/${c.id}/void`, { reason: why }); render(); }, msg), 'small'));
+    if (work && ['DRAFT', 'REQUESTED', 'APPROVED'].includes(c.status)) out.push(btn('취소', wrap(async () => {
+      // 자동 '신청 전' 건은 수납 기록에서 계산된 결과라 취소해도 돌려줄 돈이 남아 있으면 다시 생긴다 → 취소 전에 알린다.
+      const note = c.status === 'DRAFT' && c.auto ? [h('p', { role: 'note', class: 'muted' },
+        '자동으로 생긴 건입니다. 취소해도 돌려줄 돈이 남아 있으면 밤 점검 때 다시 생깁니다(그 접수의 수납 기록이 바뀌면 그때). ',
+        '돌려줄 돈이 없는 접수라면 취소하지 말고 수납 기록을 바로잡으세요. 이 건은 저절로 닫힙니다.')] : [];
+      const why = await promptDlg('환불 건 취소', '취소 사유', { ok: '취소 기록', danger: true, lead: note });
+      if (!why) return;
+      await post(`refunds/${c.id}/void`, { reason: why }); render();
+    }, msg), 'small'));
     return out;
   };
   const payout = (c) => {
