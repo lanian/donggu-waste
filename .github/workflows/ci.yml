@@ -374,7 +374,9 @@ jobs:
           }
           from_cache() {
             ls "$DEBS"/*.deb > /dev/null 2>&1 || return 1
-            sudo timeout -k 15 200 apt-get install -y --no-install-recommends "$DEBS"/*.deb &&   # 저장소 목록을 새로 받지 않고 파일로 설치
+            # dpkg 로 파일만 설치한다. apt-get install 파일.deb 는 같은 판이 저장소에 있으면 그 파일을 두고 다시 내려받는다
+            # (2026-12-23: 캐시가 있는데도 83MB를 받다가 저장소가 느린 작업 2개가 시간 제한에 걸림).
+            sudo timeout -k 15 200 dpkg -i "$DEBS"/*.deb &&
             timeout -k 15 150 python -m playwright install chromium &&   # 캐시에 있으면 내려받지 않는다
             works
           }

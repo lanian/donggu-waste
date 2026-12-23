@@ -36,7 +36,7 @@
 | 시험 구조 | 브라우저를 직접 띄우던 30곳(기본 경로가 `/usr/bin/google-chrome`인 곳 포함)을 `launch_browser(pw)`로 바꿨다. `CHROME`이 없으면 어디서나 Playwright가 받은 Chromium을 쓴다. |
 | 시험 구조 | 배포 EXE로 PC 서버를 띄우는 `frozen_server`를 [`tests/support/servers.py`](../../tests/support/servers.py)로 옮겼다(16개 시험이 시험 파일에서 가져다 쓰고 있었다). 다른 시험의 `main()`을 부르던 진입 파일 `test_dong_work_bundle.py`·`test_reports_labels_bundle.py`는 없애고, 같은 흐름 시험에 `--exe`를 붙여 실행한다(`test_dong_work_e2e.py --exe …`, `test_reports_labels_e2e.py --exe …`). 수동 점검 전용 시험 파일은 이제 없다. |
 | 시험 구조 | 파일 35개에 따로 있던 `ok()`와 통과 수 세기를 [`tests/support/checks.py`](../../tests/support/checks.py) 하나로 합쳤다. 콘솔이 ✓를 못 쓰는 인코딩이면 글자로 바꿔 출력한다. PC 서버가 죽었는지도 보는 `e2e_pc.py`의 것만 그대로 두었다. |
-| CI | 화면 시험 작업이 브라우저·의존 패키지·한글 글꼴을 Actions 캐시에서 꺼내 설치한다. 캐시가 없거나 그것으로 설치가 안 되면 전처럼 내려받는다([배포·운영 2절](../배포·운영.md)). |
+| CI | 화면 시험 작업이 브라우저·의존 패키지·한글 글꼴을 Actions 캐시에서 꺼내 설치한다. 캐시가 없거나 그것으로 설치가 안 되면 전처럼 내려받는다([배포·운영 2절](../배포·운영.md)). 처음 만든 판은 캐시의 패키지 파일을 `apt-get install`에 넘겼는데, 같은 판이 저장소에 있으면 apt가 그 파일을 두고 다시 내려받아 캐시가 패키지에는 효과가 없었다(저장소가 빠른 날은 12초에 끝나 확인된 것으로 잘못 봤다). 0.14.79 브랜치 CI에서 저장소가 느린 작업 2개가 시간 제한에 걸려 드러났고, `dpkg -i`로 파일만 설치하게 고쳤다. |
 
 `route_plan`의 잠금 구간은 손대지 않았다. 노선 계산 중 다른 화면이 멈추는 불편이 실제로 확인되지 않았고, 확인과 저장 사이에 자료가 바뀌는 경우를 다루는 변경이라 필요가 생겼을 때 시험부터 만들어 한다.
 
