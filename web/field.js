@@ -334,6 +334,8 @@ const newerList = (a, b) => {
  *  - 기록 번호 seq = max(지금, 백업): 이미 PC로 보낸 번호를 다시 쓰지 않는다(PC는 기기·번호가 같으면 거부).
  *  - PC 연결 방식: 지금 휴대폰의 반영 상태(releasedSeq·결과 파일·사진 파일·회수 확인)를 지키고 백업 것과 합친다.
  *    기록은 event_id로 합친다(지금 휴대폰에만 있는 기록도 남김). 번호가 겹치는 다른 기록은 뒤 번호로 옮긴다.
+ *    releasedSeq = max(지금, 백업)이지만 기록·결과 파일의 반영 여부는 출처별(그 기록이 있던 쪽의 releasedSeq)로 본다:
+ *    합친 releasedSeq 이하에 놓이는 미반영 기록은 뒤 번호로 옮겨 미전송으로 남긴다(한쪽의 반영 번호로 다른 쪽 기록을 반영됨으로 만들지 않음).
  *    목록은 더 새 것(날짜·갱신본)을 쓴다.
  *  - 단독 방식: 백업으로 바꾸되 seq만 지킨다(새 휴대폰으로 옮기는 용도).
  *  - 기록 세대: 복원하면 늘 새 세대를 시작한다(다음 번호부터). 번호를 옮긴 기록도 새 세대로 적는다(옛 세대 번호 범위 밖이므로).
@@ -347,27 +349,51 @@ export function mergeRestore(cur, bak, gen = randomGen()) {
   for (const x of [...(bak.gens || []), ...(cur.gens || [])]) if (x && isGen(x.gen)) gm.set(x.gen, Math.min(x.start, gm.has(x.gen) ? gm.get(x.gen) : Infinity));
   out.gens = [...gm.entries()].map(([g, start]) => ({ gen: g, start })).sort((a, b) => a.start - b.start);
   if ((bak.mode || cur.mode) !== 'PC') { newGen(out, { restored: true, gen }); return out; }
-  out.releasedSeq = Math.max(cur.releasedSeq || 0, bak.releasedSeq || 0);
-  const evs = byKey(bak.events, 'event_id');
-  for (const e of cur.events || []) if (!evs.has(e.event_id)) evs.set(e.event_id, e);
-  // 서로 다른 기록이 같은 번호(이전에 잘못 복원한 휴대폰): 백업 쪽 기록을 그 번호에 두고 나머지는 맨 뒤 번호로 옮긴다.
-  // 옮긴 기록을 PC가 이미 받았다면 PC는 event_id로 중복을 알아 건너뛴다(번호 충돌 없음).
-  const fromBak = new Set((bak.events || []).map((e) => e.event_id));
-  const events = [...evs.values()].sort((a, b) => a.seq - b.seq || (fromBak.has(b.event_id) ? 1 : 0) - (fromBak.has(a.event_id) ? 1 : 0));
-  const taken = new Set();
+  const curRel = cur.releasedSeq || 0, bakRel = bak.releasedSeq || 0;
+  const released = Math.max(curRel, bakRel);
+  out.releasedSeq = released;
+  const bakEv = byKey(bak.events, 'event_id'), curEv = byKey(cur.events, 'event_id');
+  // 반영 여부는 출처별로 본다: 그 기록이 있던 쪽의 releasedSeq 이하일 때만 반영된 기록이다.
+  // (합친 releasedSeq로 보면 한쪽에서 아직 보내지 않은 기록이 다른 쪽 번호 때문에 '반영됨'이 되어 결과 파일에서 빠진다.)
+  const isReleased = (e) => { const b = bakEv.get(e.event_id), c = curEv.get(e.event_id); return !!((b && b.seq <= bakRel) || (c && c.seq <= curRel)); };
+  const evs = new Map(bakEv);
+  for (const [id, e] of curEv) if (!evs.has(id)) evs.set(id, e);
+  // 맨 뒤 번호·새 세대로 옮기는 기록(옮긴 기록을 PC가 이미 받았다면 PC는 event_id로 중복을 알아 건너뛴다 — 번호 충돌 없음):
+  // - 합친 releasedSeq 이하에 놓이는데 반영되지 않은 기록(제자리에 두면 '반영됨'으로 읽힌다)
+  // - 서로 다른 기록이 같은 번호일 때 백업 쪽이 아닌 기록(백업 쪽을 그 번호에 둔다)
+  // - 위 두 경우로 미반영 기록을 옮긴 세대의, 그 번호 뒤 미반영 기록: PC는 세대 첫 번호부터 빠짐없이 받은 번호만 알려 주므로(rel.g),
+  //   앞 번호만 새 세대로 가면 남은 뒤 번호는 PC에 가도 '받음'으로 돌아오지 않아 목록의 반영 확인이 그 기록 앞에서 계속 멈춘다.
+  const events = [...evs.values()].sort((a, b) => a.seq - b.seq || (bakEv.has(b.event_id) ? 1 : 0) - (bakEv.has(a.event_id) ? 1 : 0));
+  const taken = new Set(), stay = [], move = [], broken = new Set();
+  for (const e of events) {
+    const open = !isReleased(e);
+    if ((open && (e.seq <= released || broken.has(e.gen))) || taken.has(e.seq)) {
+      move.push(e);
+      if (open && isGen(e.gen)) broken.add(e.gen);
+    } else { taken.add(e.seq); stay.push(e); }
+  }
   newGen(out, { restored: true, gen });  // 새 세대: seq + 1부터
   let next = seq;
-  const moved = events.map((e) => {
-    if (!taken.has(e.seq)) { taken.add(e.seq); return e; }
-    next += 1; taken.add(next);
-    return { ...e, seq: next, gen };
-  });
-  out.seq = Math.max(seq, next);
-  out.events = moved.sort((a, b) => a.seq - b.seq);
-  const ex = byKey(cur.exports, 'code');
-  for (const x of bak.exports || []) { const c = ex.get(x.code); if (!c) ex.set(x.code, x); else if (x.confirmed && !c.confirmed) ex.set(x.code, x); }
+  out.events = [...stay, ...move.map((e) => ({ ...e, seq: ++next, gen }))].sort((a, b) => a.seq - b.seq);
+  out.seq = next;
+  // 결과 파일(보낸 번호 범위 from~to)도 출처별로: 그 파일을 만든 쪽의 releasedSeq 이하면 반영된 파일이다.
+  // 미확인 파일은 합친 뒤에도 그 범위(합친 releasedSeq 뒤 ~ to)의 미반영 기록이 모두 그 파일을 만든 쪽의 같은 번호 기록일 때만 남긴다.
+  // 그렇지 않은 파일(든 기록을 옮겼거나, 범위에 다른 쪽 기록이 놓임)의 반영 코드는 받지 않는다 — 넣으면 to까지 반영됨이 되어
+  // 그 파일에 없던 기록까지 반영됨이 되기 때문이다. 거둔 파일의 기록은 '보낼 기록'으로 돌아가고, 다시 보내면 PC가 중복을 건너뛴다.
+  const pending = out.events.filter((e) => e.seq > released);
+  const ex = new Map();
+  const addExports = (list, rel, own) => {
+    for (const x of list || []) {
+      if (!x || x.code == null) continue;
+      const confirmed = !!x.confirmed || x.to <= rel;
+      if (!confirmed && !(x.to > released && pending.every((e) => e.seq > x.to || (own.get(e.event_id) || {}).seq === e.seq))) continue;
+      const had = ex.get(x.code);
+      if (!had || (confirmed && !had.confirmed)) ex.set(x.code, confirmed && !x.confirmed ? { ...x, confirmed: true } : x);
+    }
+  };
+  addExports(cur.exports, curRel, curEv);
+  addExports(bak.exports, bakRel, bakEv);
   out.exports = [...ex.values()].sort((a, b) => a.from - b.from || a.to - b.to);
-  for (const x of out.exports) if (!x.confirmed && x.to <= out.releasedSeq) x.confirmed = true;
   out.photoExports = [...byKey([...(cur.photoExports || []), ...(bak.photoExports || [])], 'code').values()];
   out.recoveredPhotos = [...new Set([...(cur.recoveredPhotos || []), ...(bak.recoveredPhotos || [])])];
   out.keptPhotos = [...byKey([...(cur.keptPhotos || []), ...(bak.keptPhotos || [])], 'photo_id').values()];

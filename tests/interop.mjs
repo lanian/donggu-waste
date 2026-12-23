@@ -618,6 +618,59 @@ print(json.dumps(P.norm_rel(S.release_info(c, "${devUuid}"))))`)));
   ok(r22b.events === 1 && F.unsentInfo(phB.events, phB.releasedSeq).count === 0 && phB.releasedSeq === phB.seq, `PC가 가져온 뒤 목록을 받으면 ${e11.seq}번 반영됨`);
   const e21 = addEv(phB);
   ok(e21.seq === legacyTop + 21 && F.unsentInfo(phB.events, phB.releasedSeq).count === 1, '다음 기록은 새 세대 첫 번호, 미전송');
+
+  // 22-3) 기록이 서로 다른 휴대폰에 복원: 한쪽의 '반영된 번호'(releasedSeq)를 다른 쪽 기록에 적용하지 않는다.
+  //       복원 뒤에도 양쪽의 미반영 기록이 모두 미전송으로 남고, 그 결과 파일을 PC가 받아 반영하며, 목록의 rel로 반영 확인까지 된다.
+  const pendingOf = (st) => st.events.filter((e) => e.seq > st.releasedSeq);
+  const sendPending = async (st, tag) => { const pend = pendingOf(st); return py('import-result', await send2(pend, F.gensOf(st, pend), tag)); };
+  // base번까지 쓰고 모두 반영된 휴대폰에서 n건을 더 기록한 상태. 이 시험은 한 기기 번호로 여러 경우를 이어 가므로, 뒤 경우는 앞 경우의
+  // 마지막 번호 뒤에서 시작한다(PC는 첫 번호가 큰 세대를 최근 세대로 보고 최근 몇 세대만 rel.g에 싣는다).
+  const newPhone = (n, base = 0) => { const st = { mode: 'PC', seq: base, releasedSeq: base, events: [], exports: [] }; F.ensureGen(st); for (let i = 0; i < n; i++) addEv(st); return st; };
+  const idsOf = (list) => list.map((e) => e.event_id).sort().join();
+  // 옛 휴대폰: 남은 기록(e21)까지 PC 반영을 확인하고 [오늘 자료 정리]를 한 뒤의 백업 — 기록은 없고 번호·반영 번호만 남는다(export.js cleanup)
+  ok((await sendPending(phB, 'c')).includes('"applied": 1') && F.applyRelease(phB, relNow()).events === 1 && !pendingOf(phB).length, '(준비) 옛 휴대폰의 남은 기록까지 PC 반영 확인');
+  const cleaned = JSON.parse(JSON.stringify({ ...phB, events: [], exports: [], releasedSeq: phB.seq }));
+  // (가) 대체 휴대폰이 5건을 기록(1~5번, 미전송, 결과 파일은 만들었지만 PC 확인 전) → 옛 휴대폰의 정리 뒤 백업을 복원
+  const spare = newPhone(5);
+  spare.exports = [{ from: 1, to: 5, code: 'SPARE234', confirmed: false }];
+  const mGa = F.mergeRestore(spare, cleaned);
+  ok(mGa.releasedSeq === cleaned.seq && idsOf(pendingOf(mGa)) === idsOf(spare.events),
+     `(가) 지금 휴대폰의 미전송 5건은 복원 뒤에도 미전송 (미전송 ${pendingOf(mGa).length}건, 반영 번호 ${mGa.releasedSeq})`);
+  ok(pendingOf(mGa).every((e) => e.gen === mGa.gen && e.seq > cleaned.seq) && mGa.seq === cleaned.seq + 5 && mGa.gens.find((x) => x.gen === mGa.gen).start === cleaned.seq + 1,
+     '(가) 백업의 반영 번호 이하에 놓이던 미반영 기록은 맨 뒤 번호·새 세대로 옮김');
+  ok(!mGa.exports.some((x) => x.code === 'SPARE234') && F.outboxInfo(mGa.events, mGa.releasedSeq, mGa.exports).toSend === 5,
+     '(가) 옮긴 기록을 담았던 미확인 결과 파일은 확인됨으로 만들지 않고 거둠 → 5건 모두 보낼 기록');
+  const outGa = await sendPending(mGa, 'ga');
+  ok(outGa.includes('"applied": 5') && outGa.includes('"conflict": 0'), '(가) 복원 뒤 결과 파일 → PC가 5건 반영');
+  ok(F.applyRelease(mGa, relNow()).events === 5 && !pendingOf(mGa).length, '(가) 다음 목록의 rel로 5건 반영 확인');
+  // (나) 백업에 미전송 기록(3~6번째)이 있고, 지금 휴대폰은 그 뒤 8번째 번호까지 반영 확인·정리를 마침 → 그 백업을 복원
+  const n0 = mGa.seq;
+  const oldPh = newPhone(6, n0);
+  ok(py('import-result', await send2(oldPh.events.slice(0, 2), F.gensOf(oldPh, oldPh.events), 'nb0')).includes('"applied": 2'), '(준비) 백업 전: 1·2번째 기록은 PC 반영');
+  const bakNa = JSON.parse(JSON.stringify({ ...oldPh, releasedSeq: n0 + 2, exports: [{ from: n0 + 3, to: n0 + 6, code: 'BACKUP34', confirmed: false }] }));
+  const curNa = newPhone(0, n0 + 8);
+  const mNa = F.mergeRestore(curNa, bakNa);
+  ok(mNa.releasedSeq === n0 + 8 && idsOf(pendingOf(mNa)) === idsOf(bakNa.events.slice(2)),
+     `(나) 백업의 미전송 4건은 복원 뒤에도 미전송 (미전송 ${pendingOf(mNa).length}건, 반영 번호 ${mNa.releasedSeq})`);
+  ok(mNa.events.filter((e) => e.seq <= n0 + 8).length === 2 && pendingOf(mNa).every((e) => e.gen === mNa.gen && e.seq > n0 + 8) && !mNa.exports.some((x) => x.code === 'BACKUP34'),
+     '(나) 백업에서 반영된 두 건은 제자리, 미반영 4건은 맨 뒤 번호·새 세대로, 미확인 결과 파일은 거둠');
+  const outNa = await sendPending(mNa, 'na');
+  ok(outNa.includes('"applied": 4') && outNa.includes('"conflict": 0'), '(나) 복원 뒤 결과 파일 → PC가 4건 반영');
+  ok(F.applyRelease(mNa, relNow()).events === 4 && !pendingOf(mNa).length, '(나) 다음 목록의 rel로 4건 반영 확인');
+  // (다) 같은 세대의 앞 번호만 옮기면 남은 뒤 번호는 PC에서 '세대 첫 번호부터 빠짐없이'가 되지 못해 목록의 rel로 반영 확인이 멈춘다
+  //      → 옮긴 번호 뒤의 같은 세대 미반영 기록도 함께 옮긴다.
+  const n1 = mNa.seq;
+  const spare2 = newPhone(6, n1);
+  const mDa = F.mergeRestore(spare2, JSON.parse(JSON.stringify({ ...cleaned, seq: n1 + 3, releasedSeq: n1 + 3 })));
+  ok(mDa.releasedSeq === n1 + 3 && idsOf(pendingOf(mDa)) === idsOf(spare2.events), '(다) 백업의 반영 번호 위아래에 걸친 미전송 6건 모두 미전송');
+  ok((await sendPending(mDa, 'da')).includes('"applied": 6'), '(다) 복원 뒤 결과 파일 → PC가 6건 반영');
+  const relDa = F.applyRelease(mDa, relNow());
+  ok(relDa.events === 6 && !pendingOf(mDa).length, `(다) 다음 목록의 rel로 6건 모두 반영 확인 (반영 ${relDa.events}건, 남은 미전송 ${pendingOf(mDa).length}건)`);
+  // 반영 확인을 기다리던 결과 파일: 그 파일에 든 기록이 제자리에 있으면 그대로 확인 대기, 반영 코드도 그대로 쓸 수 있다
+  const waitPh = newPhone(4); waitPh.releasedSeq = 2; waitPh.exports = [{ from: 3, to: 4, code: 'WAIT3456', confirmed: false }];
+  const mWait = F.mergeRestore(waitPh, JSON.parse(JSON.stringify({ ...waitPh, seq: 2, events: waitPh.events.slice(0, 2), exports: [] })));
+  ok(mWait.exports.some((x) => x.code === 'WAIT3456' && !x.confirmed) && F.outboxInfo(mWait.events, mWait.releasedSeq, mWait.exports).waiting === 2 && !waitPh.exports[0].confirmed,
+     '같은 휴대폰의 이전 백업 복원: 확인 대기 중이던 결과 파일과 기록은 그대로');
 }
 
 // 22-2) rel.g 순수 규칙: 이전(세대 없는) 기록은 복원한 적 없을 때만 rel.seq로, 세대 범위 밖은 반영 안 함 -----------------------------
