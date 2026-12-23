@@ -254,7 +254,13 @@ class PeerRecordTests(unittest.TestCase):
         self.assertNotIn("공유 제외", json.dumps(refreshed, ensure_ascii=False))
         rec = self.peer.get_received(self.receiver, SENDER, rid)
         self.assertEqual([(i["kind"], i["qty_collected"]) for i in rec["items"]], [("RECEIVED", 1), ("FIELD", 0)])
-        intake.cancel_request(self.owner, rid, "가상 취소", code="OTHER")
+        if not core.one(self.owner, "SELECT 1 AS x FROM app_user WHERE username='fixture-admin'"):
+            users.create_user(self.owner, "fixture-admin", "가상 관리자", "ADMIN", "fixture-password-test-123")
+        token = core.ACTOR.set("fixture-admin")  # 수거한 품목이 있는 접수의 취소는 운영 관리자만 한다(0.14.80)
+        try:
+            intake.cancel_request(self.owner, rid, "가상 취소", code="OTHER")
+        finally:
+            core.ACTOR.reset(token)
         self.sync()
         rec = self.peer.get_received(self.receiver, SENDER, rid)
         self.assertEqual((rec["status"], rec["pay_status"]), ("CANCELLED", "REFUND_NEEDED"))
