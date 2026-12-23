@@ -17,6 +17,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 from support.browser import launch_browser
+from support.checks import ok, passed
 
 ROOT = Path(__file__).resolve().parent.parent
 UI = ROOT / 'pc' / 'ui'
@@ -27,14 +28,6 @@ NODE_SELF, NODE_A = 'a1' * 32, 'b2' * 32
 CERT = '-----BEGIN CERTIFICATE-----\nRklYVFVSRS1DRVJU\n-----END CERTIFICATE-----\n'  # 가상 값(화면은 인증서를 풀지 않음)
 PEER_CARD = {'node_id': NODE_A, 'cert_pem': CERT, 'host': '10.20.30.51', 'port': 8876, 'label': '가상1동 PC',
              'issuer': 'ABCDEFGHIJKLMNOPQRSTUVWX23', 'note': '원문 보존 확인용'}
-passed = 0
-
-
-def ok(value, label):
-    global passed
-    assert value, label
-    passed += 1
-    print('  OK', label, flush=True)
 
 
 def record(n, dong, peer=NODE_A, source='가상1동 PC', **extra):
@@ -998,7 +991,7 @@ def main():
             role_checks(browser, url, fake)
         finally:
             browser.close()
-    print(f'\nPC 간 동기화 화면: 통과 {passed}개 (캡처 {shots})')
+    print(f'\nPC 간 동기화 화면: 통과 {passed()}개 (캡처 {shots})')
 
 
 if __name__ == '__main__':

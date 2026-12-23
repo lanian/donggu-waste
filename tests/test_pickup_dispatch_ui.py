@@ -7,7 +7,7 @@ from playwright.sync_api import expect, sync_playwright
 
 from support.browser import launch_browser
 from support.pc_api import api
-from test_reports_labels_bundle import frozen_server
+from support.servers import frozen_server
 from support.servers import pc_server
 
 

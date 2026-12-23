@@ -15,20 +15,11 @@ from pathlib import Path
 
 from device_approval_fixture import ApprovalApp
 from support.browser import launch_browser
+from support.checks import ok, passed
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "pc"))
 sys.path.insert(0, str(ROOT / "tests"))
-
-PASSED = 0
-
-
-def ok(value, message):
-    global PASSED
-    if not value:
-        raise AssertionError("실패: " + message)
-    PASSED += 1
-    print("  ✓", message, flush=True)
 
 
 # ------------------------------------------------------------------ 1. 서버: search_requests 정렬
@@ -113,7 +104,7 @@ def main():
     server_unit()
     if os.environ.get("DG_SORT_SERVER_ONLY") != "1":
         ui_main()
-    print(f"PC 표 정렬 {PASSED}개 통과")
+    print(f"PC 표 정렬 {passed()}개 통과")
 
 
 # ------------------------------------------------------------------ 2. 화면: 접수 목록 정렬 상자·Shift 2차 정렬, 공통 표 정렬

@@ -26,20 +26,13 @@ from support.servers import pc_server
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "pc"))
 import dgproto as P  # noqa: E402
+from support.browser import launch_browser
+from support.checks import ok, passed
 
 PW = "workflow-password-123"
 DATE = "2099-01-02"
 SHOTS = Path(os.environ["DG_WORKFLOW_SHOTS"]) if os.environ.get("DG_WORKFLOW_SHOTS") else (
     Path(os.environ["DG_TEST_DIR"]) / "shots" if os.environ.get("DG_TEST_DIR") else Path(tempfile.mkdtemp(prefix="dg-workflow-pc-shots-")))
-passed = 0
-
-
-def ok(condition, message):
-    global passed
-    if not condition:
-        raise AssertionError("실패: " + message)
-    passed += 1
-    print("  ✓", message, flush=True)
 
 
 def post(page, path, body):
@@ -253,13 +246,12 @@ def run_suite(browser):
 def main():
     expect.set_options(timeout=15000)
     with sync_playwright() as pw:
-        chrome = os.environ.get("CHROME") or pw.chromium.executable_path
-        browser = pw.chromium.launch(executable_path=chrome, headless=True)
+        browser = launch_browser(pw)
         try:
             run_suite(browser)
         finally:
             browser.close()
-    print(f"\nPC 업무 이어하기 통과 {passed}개", flush=True)
+    print(f"\nPC 업무 이어하기 통과 {passed()}개", flush=True)
 
 
 if __name__ == "__main__":

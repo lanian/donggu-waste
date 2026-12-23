@@ -20,6 +20,7 @@ from device_approval_fixture import ApprovalApp
 
 from support.browser import launch_browser
 from support.servers import pc_server
+from support.checks import ok, passed
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "pc"))
@@ -28,16 +29,7 @@ import dgproto as P  # noqa: E402
 PW = "review-fixture-password-123"
 NEW_PW = PW + "-new"
 KEEP_GOING = os.environ.get("DG_REVIEW_KEEP_GOING") == "1"
-PASSED = 0
 FAILED: list[str] = []
-
-
-def ok(value, message):
-    global PASSED
-    if not value:
-        raise AssertionError("실패: " + message)
-    PASSED += 1
-    print("  ✓", message, flush=True)
 
 
 def api(ctx, url, path, body=None):
@@ -486,7 +478,7 @@ def main():
             browser.close()
     if FAILED:
         raise SystemExit(f"실패한 절: {', '.join(FAILED)}")
-    print(f"PC 화면 검토 결함 회귀 {PASSED}개 통과")
+    print(f"PC 화면 검토 결함 회귀 {passed()}개 통과")
 
 
 if __name__ == "__main__":

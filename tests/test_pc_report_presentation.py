@@ -1,5 +1,4 @@
 """기본 보고서 표시 회귀: 실제 Chromium과 가상 집계만 사용한다."""
-import os
 import unittest
 
 from playwright.sync_api import expect, sync_playwright
@@ -9,6 +8,7 @@ import sys
 
 sys.path.insert(0, str(ROOT / "pc"))
 from dgpc.operation_print import report_body
+from support.browser import launch_browser
 
 
 def report_fixture(kind="daily", empty=False):
@@ -43,10 +43,7 @@ class ReportPresentationTests(unittest.TestCase):
         cls.server = fixture_server()
         cls.url = cls.server.__enter__()
         cls.playwright = sync_playwright().start()
-        options = {"headless": True}
-        if os.environ.get("CHROME"):
-            options["executable_path"] = os.environ["CHROME"]
-        cls.browser = cls.playwright.chromium.launch(**options)
+        cls.browser = launch_browser(cls.playwright)
 
     @classmethod
     def tearDownClass(cls):

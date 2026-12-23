@@ -2,21 +2,14 @@
 from contextlib import contextmanager
 from functools import partial
 import http.server
-import os
 from pathlib import Path
 import threading
 
 from playwright.sync_api import expect, sync_playwright
+from support.browser import launch_browser
+from support.checks import ok, passed
 
 ROOT = Path(__file__).resolve().parent.parent
-passed = 0
-
-
-def ok(condition, message):
-    global passed
-    assert condition, message
-    passed += 1
-    print("  OK", message, flush=True)
 
 
 @contextmanager
@@ -421,10 +414,7 @@ def labels_mutation_refresh_regression(browser, url):
 
 def main():
     with fixture_server() as url, sync_playwright() as playwright:
-        options = {"headless": True}
-        if os.environ.get("CHROME"):
-            options["executable_path"] = os.environ["CHROME"]
-        browser = playwright.chromium.launch(**options)
+        browser = launch_browser(playwright)
         try:
             reports_regressions(browser, url)
             labels_regressions(browser, url)
@@ -433,7 +423,7 @@ def main():
             labels_mutation_refresh_regression(browser, url)
         finally:
             browser.close()
-    print(f"\n통과 {passed}개", flush=True)
+    print(f"\n통과 {passed()}개", flush=True)
 
 
 if __name__ == "__main__":

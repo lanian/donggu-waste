@@ -14,7 +14,6 @@
 """
 from __future__ import annotations
 
-import os
 import sys
 
 from playwright.sync_api import expect, sync_playwright
@@ -22,18 +21,11 @@ from playwright.sync_api import expect, sync_playwright
 from test_mobile_result_release import disk_state, memory_state, route
 from support.servers import mobile_server, unlock
 from support.mobile import daylist, open_mobile, seed, stop
+from support.browser import launch_browser
+from support.checks import ok, passed
 
 STOP = "workflow-1"
 WAITING = "지우지 않고 대기 중"
-passed = 0
-
-
-def ok(condition, message):
-    global passed
-    if not condition:
-        raise AssertionError("실패: " + message)
-    passed += 1
-    print("  ✓", message, flush=True)
 
 
 def start(browser, url, stops=1):
@@ -255,14 +247,14 @@ CASES = (store_failure_keeps_photo, manual_retry_ignores_wait, stuck_photo_does_
 
 def main():
     with mobile_server() as url, sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=os.environ.get("CHROME", "/usr/bin/google-chrome"), headless=True)
+        browser = launch_browser(pw)
         try:
             for case in CASES:
                 if not sys.argv[1:] or case.__name__ in sys.argv[1:]:
                     case(browser, url)
         finally:
             browser.close()
-    print(f"\n통과 {passed}개")
+    print(f"\n통과 {passed()}개")
 
 
 if __name__ == "__main__":

@@ -17,6 +17,7 @@ os.environ.setdefault("DG_STATE", tempfile.mkdtemp(prefix="dg-ui-roles-"))
 os.environ.setdefault("DG_DB_KEY", "test-db-key-not-for-production")
 
 from dgpc import server as SV  # noqa: E402
+from support.checks import ok, passed
 
 # 화면 기능 → 그 기능이 부르는 서버 경로(모두 같은 역할이어야 한다)
 CAN_ROUTES = {
@@ -28,16 +29,6 @@ CAN_ROUTES = {
     "soloImport": [("POST", "import/solo")],
 }
 UI_ROLES = {"ADMIN", "INTAKE", "FIELD", "LEAD"}  # 업무 화면을 쓰는 역할(지정 동 DONG 은 동별 화면만 쓴다)
-
-passed = 0
-
-
-def ok(cond, msg):
-    global passed
-    if not cond:
-        raise SystemExit(f"  ✗ {msg}")
-    passed += 1
-    print(f"  ✓ {msg}")
 
 
 src = (ROOT / "pc" / "ui" / "core.js").read_text(encoding="utf-8")
@@ -53,4 +44,4 @@ for action, targets in CAN_ROUTES.items():
         ok(can[action] == routes[target] & UI_ROLES,
            f"{action}: 화면 {sorted(can[action])} = 서버 {target[0]} {target[1]} {sorted(routes[target] & UI_ROLES)}")
 
-print(f"\n통과 {passed}개")
+print(f"\n통과 {passed()}개")

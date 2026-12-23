@@ -1,4 +1,5 @@
 """실제 API·라우터에서 보고서와 숫자 배출표를 함께 사용하는 가상 업무 회귀."""
+import argparse
 import base64
 import hashlib
 import json
@@ -11,7 +12,7 @@ import zlib
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from playwright.sync_api import expect, sync_playwright
 from support.browser import launch_browser
-from support.servers import pc_server
+from support.servers import frozen_server, pc_server
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -33,8 +34,8 @@ def usage_backup(fee):
     return b"DGB1" + salt + iv + AESGCM(key).encrypt(iv, plain, b"DGB1"), base64.b64encode(password.encode()).decode()
 
 
-def main():
-    with pc_server() as url, sync_playwright() as pw:
+def main(exe=None):
+    with (frozen_server(exe.resolve()) if exe else pc_server()) as url, sync_playwright() as pw:
         browser = launch_browser(pw)
         context = browser.new_context(service_workers="block", viewport={"width": 1440, "height": 900})
         page = context.new_page()
@@ -192,4 +193,10 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--exe", type=Path, help="빌드한 배포 EXE 로 같은 흐름을 확인(출시 전 점검, Windows)")
+    chosen = parser.parse_args().exe
+    assert chosen is None or chosen.is_file(), chosen
+    main(chosen)
+    if chosen:
+        print("실제 배포 EXE 보고서·배출표: 새 자산·Python 없는 PATH·암호화 DB·정상 종료 통과")

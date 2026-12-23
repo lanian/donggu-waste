@@ -1,16 +1,16 @@
 """업무 이어하기: 기준일 이동과 기존 배정 초안 보존 회귀."""
 from __future__ import annotations
 
-import os
 import json
 from pathlib import Path
 from playwright.sync_api import expect, sync_playwright
 from support.servers import pc_server
+from support.browser import launch_browser
 
 
 def main():
     with pc_server() as url, sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=os.environ.get("CHROME", "/usr/bin/google-chrome"), headless=True)
+        browser = launch_browser(pw)
         context = browser.new_context()
         try:
             response = context.request.post(url + "api/setup", headers={"X-DG-CSRF": "1"}, data={

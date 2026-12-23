@@ -10,7 +10,6 @@
 """
 from __future__ import annotations
 
-import os
 import sys
 
 from playwright.sync_api import expect, sync_playwright
@@ -18,17 +17,10 @@ from playwright.sync_api import expect, sync_playwright
 from test_mobile_result_release import SHARE_STUB, break_storage, disk_state, memory_state, restore_storage, route
 from support.servers import mobile_server, unlock
 from support.mobile import daylist, event, open_mobile, seed, stop
+from support.browser import launch_browser
+from support.checks import ok, passed
 
 NOT_SAVED = "아직 저장되지 않았습니다"
-passed = 0
-
-
-def ok(condition, message):
-    global passed
-    if not condition:
-        raise AssertionError("실패: " + message)
-    passed += 1
-    print("  ✓", message, flush=True)
 
 
 def result_file_save_failure(browser, url):
@@ -111,14 +103,14 @@ CASES = (result_file_save_failure, solo_cancel_save_failure, solo_purge_save_fai
 
 def main():
     with mobile_server() as url, sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=os.environ.get("CHROME", "/usr/bin/google-chrome"), headless=True)
+        browser = launch_browser(pw)
         try:
             for case in CASES:
                 if not sys.argv[1:] or case.__name__ in sys.argv[1:]:
                     case(browser, url)
         finally:
             browser.close()
-    print(f"\n통과 {passed}개")
+    print(f"\n통과 {passed()}개")
 
 
 if __name__ == "__main__":

@@ -17,15 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "pc"))
 from dgpc import __version__  # noqa: E402
-PASSED = 0
-
-
-def ok(condition, message):
-    global PASSED
-    if not condition:
-        raise AssertionError(message)
-    PASSED += 1
-    print("  ✓", message)
+from support.checks import ok, passed
 
 
 def free_port():
@@ -287,7 +279,7 @@ def main():
                 stop_created_server(pid, listener_pid)
             # junction은 링크 자체만 제거한다. 원본 저장소는 삭제하지 않는다.
             os.rmdir(alias)
-    print(f"OK: PC 실행기 {PASSED}개 확인")
+    print(f"OK: PC 실행기 {passed()}개 확인")
 
 
 if __name__ == "__main__":

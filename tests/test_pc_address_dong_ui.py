@@ -86,7 +86,7 @@ def check_scoped_address(browser, admin, url):
 
 def main(exe=None):
     if exe:
-        from test_reports_labels_bundle import frozen_server
+        from support.servers import frozen_server
         server = frozen_server(exe.resolve())
     else:
         server = pc_server()

@@ -1,7 +1,6 @@
 """서로 다른 로컬 출처의 PC·정적 휴대폰 앱·중계에서 QR과 등록번호로 기기를 인증한다."""
 import http.client
 import json
-import os
 import re
 import sys
 import threading
@@ -22,6 +21,7 @@ from dgpc import devices
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import pairing_relay
+from support.browser import launch_browser
 
 
 @contextmanager
@@ -144,7 +144,7 @@ class PhonePairingE2E(UsageHTTPCase):
         with patch("device_pairing.discover_usb_ipv4", return_value="127.0.0.1"), \
                 patch("device_pairing.UsbReceiver", LoopbackReceiver), \
                 serving(PagesServer(("127.0.0.1", 0), PagesHandler)) as site, sync_playwright() as pw:
-            browser = pw.chromium.launch(executable_path=os.environ.get("CHROME") or pw.chromium.executable_path,
+            browser = launch_browser(pw,
                 proxy={"server": "http://127.0.0.1:1", "bypass": "127.0.0.1,localhost"})
             try:
                 admin = browser.new_context(service_workers="block")
@@ -197,7 +197,7 @@ class PhonePairingE2E(UsageHTTPCase):
     def test_registration_file_from_offline_phone_then_admin_approval_without_relay(self):
         pc_url = f"http://127.0.0.1:{self.port}/"
         with serving(PagesServer(("127.0.0.1", 0), PagesHandler)) as site, sync_playwright() as pw:
-            browser = pw.chromium.launch(executable_path=os.environ.get("CHROME") or pw.chromium.executable_path,
+            browser = launch_browser(pw,
                 proxy={"server": "http://127.0.0.1:1", "bypass": "127.0.0.1,localhost"})
             try:
                 admin = browser.new_context(service_workers="block")
@@ -239,7 +239,7 @@ class PhonePairingE2E(UsageHTTPCase):
         with relay_server() as (relay, requests), serving(PagesServer(("127.0.0.1", 0), PagesHandler)) as site, sync_playwright() as pw:
             mobile = site + PagesHandler.prefix
             # 로컬 세 출처만 직접 연결한다. CDP 요청 가로채기는 Chromium의 실제 CORS 사전 요청을 바꿀 수 있다.
-            browser = pw.chromium.launch(executable_path=os.environ.get("CHROME") or pw.chromium.executable_path,
+            browser = launch_browser(pw,
                 proxy={"server": "http://127.0.0.1:1", "bypass": "127.0.0.1,localhost"})
             try:
                 pc_context = browser.new_context(service_workers="block")

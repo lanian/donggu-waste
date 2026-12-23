@@ -4,16 +4,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from kst_midnight import KST, SETTLE_S, wait_past_midnight, wait_seconds
-
-passed = 0
-
-
-def ok(cond, name):
-    global passed
-    if not cond:
-        raise AssertionError("실패: " + name)
-    passed += 1
-    print("  ✓", name)
+from support.checks import ok, passed
 
 
 def kst(hour, minute, second=0):
@@ -35,4 +26,4 @@ ok(wait_past_midnight(6, "가상 시험", now=kst(23, 58), sleep=slept.append) =
    "자정이 가까우면 계산한 만큼 한 번 기다림")
 slept.clear()
 ok(wait_past_midnight(6, "가상 시험", now=kst(9, 0), sleep=slept.append) == 0 and slept == [], "멀면 바로 시작")
-print(f"\n통과 {passed}개")
+print(f"\n통과 {passed()}개")

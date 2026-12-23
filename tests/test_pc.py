@@ -23,16 +23,7 @@ sys.path.insert(0, str(ROOT / "pc"))
 
 import dgproto as P  # noqa: E402
 from dgpc import routing, service as S, store  # noqa: E402
-
-passed = 0
-
-
-def ok(c, m):
-    global passed
-    if not c:
-        raise AssertionError("실패: " + m)
-    passed += 1
-    print("  ✓", m)
+from support.checks import ok, passed
 
 
 def RV(con, rid):
@@ -542,7 +533,7 @@ def main():
     ok(rr["kept"] and Path(rr["kept"]).exists() and not S.one(con, "SELECT 1 AS x FROM meta WHERE key='after_backup'") and S.one(con, "SELECT COUNT(*) AS n FROM request")["n"] == n_before,
        "복원: 백업 시점으로 되돌리고 기존 DB는 옆에 보관")
     ok(S.check_login(con, "admin", "legacy-pass-123") is not None, "복원 뒤 현재 DB 키로 열리고 계정 유지")
-    print(f"\n통과 {passed}개")
+    print(f"\n통과 {passed()}개")
 
 
 def v10():
@@ -856,7 +847,7 @@ def v10():
     raises(lambda: S.set_user_crew(con, S.one(con, "SELECT id FROM app_user WHERE username='boss'")["id"], c1), "수거팀 계정만", "팀장 계정에는 팀 연결 안 함")
     con.close()
     os.environ["DG_STATE"] = old_state
-    print(f"\n통과 {passed}개 (v0.10 포함)")
+    print(f"\n통과 {passed()}개 (v0.10 포함)")
 
 
 def v11():
@@ -1283,7 +1274,7 @@ def v11():
     ok(out.returncode == 0 and "보유기간 3년" in out.stdout, "pc_tool purge-pii --preview")
     ok(set(S.AUDIT_ENTITIES) >= {r["entity"] for r in S.rows(con, "SELECT DISTINCT entity FROM audit_log")}, "이력 대상 목록이 새 기록 대상(파기·접속기록·환불·세입)을 포함")
     con.close()
-    print(f"\n통과 {passed}개 (v0.11 포함)")
+    print(f"\n통과 {passed()}개 (v0.11 포함)")
 
 
 class FakeResp:
@@ -1605,7 +1596,7 @@ def v11_external():
     fs = FN.fee_summary(S.one(con, "SELECT * FROM request WHERE id=?", (ra["id"],)), calc)
     ok(fs["reduction"] == calc * 50 // 100 and fs["levied"] == calc - fs["reduction"], f"PC 감면 규칙(감면액 원 단위 버림): 계산 {calc} → 감면 {fs['reduction']} → 부과 {fs['levied']}")
     con.close()
-    print(f"\n통과 {passed}개 (v0.11 외부 서비스 포함)")
+    print(f"\n통과 {passed()}개 (v0.11 외부 서비스 포함)")
 
 
 def v12_field():
@@ -1734,7 +1725,7 @@ def v12_field():
     ok(aw("가상시 동구 예시로 12") == "" and "건물번호" in aw("예시아파트 앞") and "형식" in aw("동구 12번지 근처") and "전화번호" in aw("예시로 5 010-1234-5678")
        and "관할" in aw("광주 서구 상무대로 1") and aw("동구 충장로1가 12") == "", "PC 배출 주소 확인: 건물번호 없음·형식·전화번호 섞임·관할 밖(막지 않고 알림), '충장로1가 12'는 지번")
     con.close()
-    print(f"\n통과 {passed}개 (v0.12 포함)")
+    print(f"\n통과 {passed()}개 (v0.12 포함)")
 
 
 def v12_pilot():
@@ -1766,7 +1757,7 @@ def v12_pilot():
     csvb = S.pilot_csv(con).decode("utf-8-sig")
     ok("누락(약속한 날 처리 못 함)" in csvb and not re.search(r"시범\d|자리비움", csvb) and "010" not in csvb, "시범 운영 비교 CSV(이름·연락처 없음)")
     con.close()
-    print(f"\n통과 {passed}개 (시범 운영 비교 포함)")
+    print(f"\n통과 {passed()}개 (시범 운영 비교 포함)")
 
 
 def v12_load():
@@ -1848,7 +1839,7 @@ def v12_load():
     cid = S.save_crew(con, {"name": "1팀", "capacity_m3": 8, "capacity_kg": 1000})
     ok(next(c for c in S.list_crews(con) if c["id"] == cid)["capacity_kg"] == 1000, "팀 최대 적재 중량 저장")
     con.close()
-    print(f"\n통과 {passed}개 (적재 기준·노선 포함)")
+    print(f"\n통과 {passed()}개 (적재 기준·노선 포함)")
 
 
 def v12_review():
@@ -1973,7 +1964,7 @@ def v12_review():
     ok(all(x["note"] is None for x in S.rows(con, "SELECT note FROM audit_note WHERE request_id=?", (r2["id"],))) and va.get("ok", va.get("valid", True)) is not False,
        f"파기하면 사유 글을 지움(변경 이력 사슬 검사는 그대로: {va})")
     con.close()
-    print(f"\n통과 {passed}개 (전체 검토 반영 포함)")
+    print(f"\n통과 {passed()}개 (전체 검토 반영 포함)")
 
 
 def v13():
@@ -2683,7 +2674,7 @@ def v13():
 
     ok(not summary_matches(), "여러 쓰기 경로(취소·수납·배정 수정·충돌 반영·단독 옮기기·파기) 뒤에도 요약 열 = derive()")
     con.close()
-    print(f"\n통과 {passed}개 (v0.13 포함)")
+    print(f"\n통과 {passed()}개 (v0.13 포함)")
 
 def v13_refactor():
     """v0.13 구조 정리(행동 그대로): 경로 표 = 정리 전 권한, 설정 등록표, PC·휴대폰 공통 규칙(시험 벡터·표시 이름)."""
@@ -3513,4 +3504,4 @@ if __name__ == "__main__":
     review_round3()
     review_p3()
     review_p4()
-    print(f"\n통과 {passed}개 (구조 정리 포함)")
+    print(f"\n통과 {passed()}개 (구조 정리 포함)")

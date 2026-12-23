@@ -8,16 +8,10 @@ from pathlib import Path
 import threading
 
 from playwright.sync_api import expect, sync_playwright
+from support.browser import launch_browser
+from support.checks import ok, passed
 
 ROOT = Path(__file__).resolve().parent.parent
-passed = 0
-
-
-def ok(value, label):
-    global passed
-    assert value, label
-    passed += 1
-    print("  OK", label, flush=True)
 
 
 @contextmanager
@@ -679,10 +673,7 @@ def visual_regressions(browser, url):
 
 def main():
     with fixture_server() as url, sync_playwright() as p:
-        options = {'headless': True}
-        if os.environ.get('CHROME'):
-            options['executable_path'] = os.environ['CHROME']
-        browser = p.chromium.launch(**options)
+        browser = launch_browser(p)
         try:
             selected = os.environ.get('DG_DONG_UI_CASE')
             cases = {'cancel': cancel_reason_regressions, 'price': stored_price_regressions, 'duplicate': duplicate_scope_regressions, 'auth': reauthentication_regressions, 'race': pending_save_draft_regression, 'address': address_dong_regressions, 'collection_time': collection_time_regressions}
@@ -700,7 +691,7 @@ def main():
                     case(browser, url)
         finally:
             browser.close()
-    print(f'\n통과 {passed}개 (원본 모듈·가상 API)', flush=True)
+    print(f'\n통과 {passed()}개 (원본 모듈·가상 API)', flush=True)
 
 
 if __name__ == '__main__':

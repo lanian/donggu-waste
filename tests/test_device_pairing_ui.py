@@ -4,7 +4,6 @@ from datetime import datetime, timezone
 import hashlib
 import hmac
 import json
-import os
 import unittest
 import uuid
 
@@ -96,7 +95,7 @@ class DevicePairUI(unittest.TestCase):
             return "DGPAIR1." + base64.urlsafe_b64encode(data).decode().rstrip("=")
 
         with (mobile_server() as url, sync_playwright() as pw,
-              pw.chromium.launch(executable_path=os.environ.get("CHROME") or pw.chromium.executable_path,
+              launch_browser(pw,
                                  args=["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"]) as browser):
             ctx, page = open_mobile(browser, url)
             ctx.grant_permissions(["camera"], origin=url.rstrip("/"))

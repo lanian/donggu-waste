@@ -16,20 +16,13 @@ from playwright.sync_api import expect, sync_playwright
 
 from support.servers import PIN, mobile_server, unlock
 from support.mobile import daylist, event, open_mobile, seed, stop
+from support.browser import launch_browser
+from support.checks import ok, passed
 
-passed = 0
 ROOT = Path(__file__).resolve().parents[1]
 ICON = str(ROOT / "web/icons/icon-192.png")
 SHOTS = Path(os.environ.get("DG_TEST_DIR") or tempfile.mkdtemp(prefix="dg-mobile-ui-phase3-")) / "shots"
 REASONS = ["배출 안 됨", "접수와 다름", "적재 불가", "주민 요청 연기", "스티커·필증 없음·불일치", "추가 금액 거부", "기타"]
-
-
-def ok(condition, message):
-    global passed
-    if not condition:
-        raise AssertionError("실패: " + message)
-    passed += 1
-    print("  ✓", message, flush=True)
 
 
 def today_of(page):
@@ -709,14 +702,14 @@ CASES = (reason_sheet, photo_direct, absent_next, detail_order, qty_one_line, fe
 def main():
     SHOTS.mkdir(parents=True, exist_ok=True)
     with mobile_server() as url, sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=os.environ.get("CHROME", "/usr/bin/google-chrome"), headless=True)
+        browser = launch_browser(pw)
         try:
             for case in CASES:
                 if not sys.argv[1:] or case.__name__ in sys.argv[1:]:
                     case(browser, url)
         finally:
             browser.close()
-    print(f"\n통과 {passed}개 · 화면: {SHOTS}")
+    print(f"\n통과 {passed()}개 · 화면: {SHOTS}")
 
 
 if __name__ == "__main__":

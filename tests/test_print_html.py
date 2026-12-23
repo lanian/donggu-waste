@@ -6,16 +6,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "pc"))
 from dgpc import print_html as PH  # noqa: E402
-
-passed = 0
-
-
-def ok(cond, name):
-    global passed
-    if not cond:
-        raise AssertionError("실패: " + name)
-    passed += 1
-    print("  ✓", name)
+from support.checks import ok, passed
 
 
 NAME, PHONE, ADDRESS, SPOT = "가상개인이름", "01000001234", "가상시 동구 가상길 12 301호", "가상 현관 앞"
@@ -165,4 +156,4 @@ fees = PH.field_fees_section(sheet, calculator_url="https://example.invalid/calc
 ok(fees.count("<td></td>") == 28 and 'href="https://example.invalid/calc#v"' in fees and "가상 1팀 · 갱신본 2" in fees, "현장 추가품목 표: 빈 줄 4개와 계산기 QR")
 ok(PH.phone_text("01000001234") == "010-0000-1234" and PH.phone_text("0621234") == "0621234" and PH.phone_text(None) == "" and PH.won(None) == "미확정" and PH.won(0) == "0원",
    "연락처 구분선과 금액 표기")
-print(f"\n통과 {passed}개")
+print(f"\n통과 {passed()}개")

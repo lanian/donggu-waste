@@ -1,7 +1,6 @@
 """격리된 PC 업무 화면에서 일일마감 확인증의 회차·수신·복구 상태를 검증한다."""
 from contextlib import ExitStack
 from datetime import date, timedelta
-import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -9,6 +8,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 from test_peer_offices import Office
+from support.browser import launch_browser
 
 
 def entry(label="가상 본청", state="PENDING", **fields):
@@ -26,8 +26,7 @@ class CloseReceiptUI(unittest.TestCase):
         cls.office = Office(Path(temp) / "office", "가상 동 PC", "가상A동")
         stack.enter_context(cls.office.running())
         pw = stack.enter_context(sync_playwright())
-        cls.browser = stack.enter_context(pw.chromium.launch(
-            executable_path=os.environ.get("CHROME") or pw.chromium.executable_path))
+        cls.browser = stack.enter_context(launch_browser(pw))
         cls.today = cls.office.api("bootstrap")["today"]
         cls.older = (date.fromisoformat(cls.today) - timedelta(days=3)).isoformat()
 

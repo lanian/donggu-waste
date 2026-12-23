@@ -1,6 +1,7 @@
 """가상 주민·실제 SQLCipher/HTTP/브라우저의 동별 등록→배정 통합 흐름."""
 from __future__ import annotations
 
+import argparse
 import json
 import os
 from pathlib import Path
@@ -9,16 +10,16 @@ import tempfile
 from playwright.sync_api import expect, sync_playwright
 from support.browser import launch_browser
 from support.pc_api import api
-from support.servers import ROOT, pc_server
+from support.servers import ROOT, frozen_server, pc_server
 
 DAY = "2099-01-05"
 PASSWORD = "dong-e2e-initial-123"
 
 
-def main():
+def main(exe=None):
     shots = Path(os.environ.get("DG_TEST_DIR") or tempfile.mkdtemp(prefix="dg-dong-real-e2e-")) / "shots"
     shots.mkdir(parents=True, exist_ok=True)
-    with pc_server() as url, sync_playwright() as pw:
+    with (frozen_server(exe.resolve()) if exe else pc_server()) as url, sync_playwright() as pw:
         browser = launch_browser(pw)
         admin = browser.new_context(service_workers="block")
         scoped = browser.new_context(service_workers="block", viewport={"width": 1440, "height": 900})
@@ -122,4 +123,10 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--exe", type=Path, help="빌드한 배포 EXE 로 같은 흐름을 확인(출시 전 점검, Windows)")
+    chosen = parser.parse_args().exe
+    assert chosen is None or chosen.is_file(), chosen
+    main(chosen)
+    if chosen:
+        print("실제 EXE 동별 업무: Python 없는 PATH·암호화 DB·신규 위치·등록·배정·권한 취소·정상 종료 통과")

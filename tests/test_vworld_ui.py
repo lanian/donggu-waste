@@ -8,17 +8,9 @@ from unittest.mock import patch
 from playwright.sync_api import expect, sync_playwright
 from support.browser import launch_browser
 from support.servers import pc_server
+from support.checks import ok, passed
 from test_dong_order_ui import api
 from vworld_fixture import FAKE_KEY, fake_vworld
-
-passed = 0
-
-
-def ok(value, label):
-    global passed
-    assert value, label
-    passed += 1
-    print("  OK", label, flush=True)
 
 
 def main():
@@ -101,7 +93,7 @@ def main():
             page.goto(url + "#/settings/addr")
             expect(page.get_by_role("dialog")).to_have_count(0)
             ok(True, "화면 이동 시 참고 상자를 닫음")
-            print(f"VWorld 실제 HTTP/UI {passed}개 통과 · 캡처 {shots}", flush=True)
+            print(f"VWorld 실제 HTTP/UI {passed()}개 통과 · 캡처 {shots}", flush=True)
         finally:
             context.close()
             browser.close()

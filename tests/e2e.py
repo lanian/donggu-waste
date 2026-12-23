@@ -26,6 +26,8 @@ from PIL import Image
 from playwright.sync_api import expect, sync_playwright
 
 from kst_midnight import wait_past_midnight
+from support.browser import browser_path
+from support.checks import ok, passed
 
 ROOT = Path(__file__).resolve().parent.parent
 WORK = Path(os.environ.get("DG_TEST_DIR") or tempfile.mkdtemp(prefix="dg-e2e-"))
@@ -41,19 +43,9 @@ DAY = _NOW.date().isoformat()
 TOMORROW = (_NOW + timedelta(days=1)).date().isoformat()
 RELEASE_RE = r"(?:보관 종료 확인 코드|결과 반영 코드)[^:\n]*: (?:D-)?([0-9A-Z]{8})"
 PHOTO_RE = r"사진 회수 (?:확인 )?코드[^:\n]*: (?:P-)?([0-9A-Z]{8})"
-CHROME = os.environ.get("CHROME", "/usr/bin/google-chrome")
-passed = 0
 REQUESTS: list[tuple[str, str]] = []  # 브라우저가 보낸 모든 요청 (개인정보 반출 검사용)
 PROXY = os.environ.get("HTTPS_PROXY", "")
 LAST_PAGE: list = []  # 실패 시 화면 캡처용 (SHOTS/fail.png)
-
-
-def ok(cond, name):
-    global passed
-    if not cond:
-        raise AssertionError("실패: " + name)
-    passed += 1
-    print("  ✓", name)
 
 
 def py(*args) -> str:
@@ -108,7 +100,7 @@ def serve(directory: Path) -> int:
 
 def browser(pw, video: Path, profile: str = "profile", **extra):
     ctx = pw.chromium.launch_persistent_context(
-        str(WORK / profile), executable_path=CHROME, headless=True, **extra,
+        str(WORK / profile), executable_path=browser_path(pw), headless=True, **extra,
         viewport={"width": 390, "height": 844}, device_scale_factor=2, is_mobile=True, has_touch=True,
         accept_downloads=True, permissions=["camera", "geolocation"], geolocation={"latitude": 35.1462, "longitude": 126.9233},
         ignore_https_errors=True,
@@ -614,7 +606,7 @@ def main():
                 except Exception:
                     pass
             raise
-    print(f"\n통과 {passed}개, 화면 캡처: {SHOTS}")
+    print(f"\n통과 {passed()}개, 화면 캡처: {SHOTS}")
 
 
 def midday_update(pw, url):

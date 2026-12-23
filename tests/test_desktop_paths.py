@@ -9,16 +9,9 @@ import sys
 import tempfile
 import zipfile
 from unittest.mock import patch
+from support.checks import ok, passed
 
 ROOT = Path(__file__).resolve().parent.parent
-passed = 0
-
-
-def ok(condition, message):
-    global passed
-    assert condition, message
-    passed += 1
-    print("  ✓", message, flush=True)
 
 
 def build_output_preflight():
@@ -152,7 +145,7 @@ else:
         with zipfile.ZipFile(work / "clean.zip") as archive:
             ok(archive.namelist() == ["Donggu-PC/Donggu-PC.exe"], "ZIP은 실행 폴더 전체를 한 최상위 폴더로 묶음")
     build_output_preflight()
-    print(f"데스크톱 자산 경로 {passed}개 통과", flush=True)
+    print(f"데스크톱 자산 경로 {passed()}개 통과", flush=True)
 
 
 if __name__ == "__main__":

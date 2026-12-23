@@ -8,16 +8,9 @@ import tempfile
 import threading
 import time
 from unittest.mock import patch
+from support.checks import ok, passed
 
 ROOT = Path(__file__).resolve().parent.parent
-passed = 0
-
-
-def ok(condition, message):
-    global passed
-    assert condition, message
-    passed += 1
-    print("  ✓", message, flush=True)
 
 
 def fully_visible(widget):
@@ -601,7 +594,7 @@ def main():
     clock_regressions()
     main_queue_regressions()
     existing_probe_regressions()
-    print(f"실행 앱 실제 Tk UI {passed}개 통과")
+    print(f"실행 앱 실제 Tk UI {passed()}개 통과")
 
 
 if __name__ == "__main__":

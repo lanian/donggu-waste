@@ -20,21 +20,14 @@ from playwright.sync_api import expect, sync_playwright
 
 from support.servers import mobile_server
 from support.mobile import daylist, event, open_mobile, seed, stop
+from support.browser import launch_browser
+from support.checks import ok, passed
 
-passed = 0
 ROOT = Path(__file__).resolve().parents[1]
 WEB = ROOT / "web"
 SHOTS = Path(os.environ.get("DG_TEST_DIR") or tempfile.mkdtemp(prefix="dg-mobile-ui-phase4-")) / "shots"
 CSS = (WEB / "style.css").read_text(encoding="utf-8")
 CALC_CSS = (WEB / "fee-calculator.css").read_text(encoding="utf-8")
-
-
-def ok(condition, message):
-    global passed
-    if not condition:
-        raise AssertionError("실패: " + message)
-    passed += 1
-    print("  ✓", message, flush=True)
 
 
 def today_of(page):
@@ -705,14 +698,14 @@ def main():
     SHOTS.mkdir(parents=True, exist_ok=True)
     names = sys.argv[1:]
     with mobile_server() as url, sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=os.environ.get("CHROME", "/usr/bin/google-chrome"), headless=True)
+        browser = launch_browser(pw)
         try:
             for case in CASES + (shots,):
                 if (not names and case is not shots) or case.__name__ in names:
                     case(browser, url)
         finally:
             browser.close()
-    print(f"\n통과 {passed}개 · 화면: {SHOTS}")
+    print(f"\n통과 {passed()}개 · 화면: {SHOTS}")
 
 
 if __name__ == "__main__":

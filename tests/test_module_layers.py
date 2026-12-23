@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import ast
 from pathlib import Path
+from support.checks import ok, passed
 
 ROOT = Path(__file__).resolve().parent.parent
 PKG = ROOT / "pc" / "dgpc"
@@ -67,16 +68,6 @@ LAZY_UP = {
     "ops": {"server"},
 }
 
-passed = 0
-
-
-def ok(cond, msg):
-    global passed
-    if not cond:
-        raise SystemExit(f"  ✗ {msg}")
-    passed += 1
-    print(f"  ✓ {msg}")
-
 
 def module_imports(source):
     """절대·상대 경로 모두 검사한다. 맨 위 if·try·클래스의 들여쓰기는 지연 호출이 아니다."""
@@ -126,4 +117,4 @@ for m in sorted(modules):
     up = sorted(t for t in lazy if rank[t] >= rank[m] and t not in LAZY_UP.get(m, set()))
     ok(not up, f"{m}: 위 계층 늦은 import 는 허용 목록만 ({up})")
 
-print(f"\n통과 {passed}개")
+print(f"\n통과 {passed()}개")

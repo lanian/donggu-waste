@@ -34,18 +34,10 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "pc"))
 
 from dgpc import __version__  # noqa: E402
+from support.checks import ok, passed
 
-passed = 0
 KEY = "review-fixes-test-key-not-for-production"
 WRONG = "review-fixes-wrong-key-not-for-production"
-
-
-def ok(condition, message):
-    global passed
-    if not condition:
-        raise AssertionError("실패: " + message)
-    passed += 1
-    print("  ✓", message, flush=True)
 
 
 def free_port():
@@ -557,7 +549,7 @@ def main():
             except Exception as error:  # noqa: BLE001 - 묶음별 실패를 모두 보고
                 failed.append(title)
                 print(f"  ✗ {title}: {type(error).__name__}: {error}", flush=True)
-    print(f"통과 {passed}건" + (f", 실패 묶음: {', '.join(failed)}" if failed else ""))
+    print(f"통과 {passed()}건" + (f", 실패 묶음: {', '.join(failed)}" if failed else ""))
     return 1 if failed else 0
 
 

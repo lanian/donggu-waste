@@ -10,17 +10,10 @@ import tempfile
 import threading
 import time
 from unittest.mock import patch
+from support.checks import ok, passed
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'pc'))
-PASSED = 0
-
-
-def ok(condition, message):
-    global PASSED
-    assert condition, message
-    PASSED += 1
-    print('  ✓', message, flush=True)
 
 
 def pump(root, ready, timeout=4):
@@ -276,7 +269,7 @@ def main():
         gc.collect()
         if enabled:
             gc.enable()
-    print(f'실제 Tk 운영 UI/독립 점검 {PASSED}개 통과', flush=True)
+    print(f'실제 Tk 운영 UI/독립 점검 {passed()}개 통과', flush=True)
 
 
 if __name__ == '__main__':

@@ -24,11 +24,8 @@ TESTS = ROOT / "tests"
 CI = ROOT / ".github" / "workflows" / "ci.yml"
 PACKAGE = ROOT / "package.json"
 
-# 자동 실행하지 않는 것으로 정한 시험과 그 이유 (docs/배포·운영.md 의 수동 점검 절차)
-MANUAL = {
-    "test_dong_work_bundle.py": "배포 실행 파일(EXE)이 있어야 함 — 출시 전 수동 점검",
-    "test_reports_labels_bundle.py": "배포 실행 파일(EXE)이 있어야 함 — 출시 전 수동 점검 (frozen_server 도우미는 다른 시험이 가져다 씀)",
-}
+# 자동 실행하지 않는 것으로 정한 시험과 그 이유. 지금은 없다(배포 EXE 점검은 CI 가 돌리는 시험에 --exe 를 붙여서 한다).
+MANUAL: dict[str, str] = {}
 
 
 def candidates() -> list[Path]:
@@ -82,7 +79,7 @@ def main() -> int:
         print(line)
     if found:
         return 1
-    print(f"시험 파일 {len(candidates())}개 모두 실행 경로가 있음 (수동 {len(MANUAL)}개 제외)")
+    print(f"시험 파일 {len(candidates())}개 모두 실행 경로가 있음" + (f" (수동 {len(MANUAL)}개 제외)" if MANUAL else ""))
     return 0
 
 

@@ -10,7 +10,7 @@ from device_approval_fixture import ApprovalApp
 
 from support.browser import launch_browser
 from support.pc_api import api
-from test_reports_labels_bundle import frozen_server
+from support.servers import frozen_server
 from support.servers import ROOT, mobile_server, pc_server
 from support.mobile import open_mobile
 

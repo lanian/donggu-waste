@@ -24,16 +24,8 @@ from playwright.sync_api import expect, sync_playwright
 
 from support import servers
 from support.servers import PIN, ROOT, cleanup_workdir, mobile_server, pc_server, review_workdir, stop_pc_server, unlock  # noqa: F401 (예전 가져오기 경로 유지)
-
-passed = 0
-
-
-def ok(condition, message):
-    global passed
-    if not condition:
-        raise AssertionError("실패: " + message)
-    passed += 1
-    print("  ✓", message, flush=True)
+from support.browser import launch_browser
+from support.checks import ok, passed
 
 
 def storage_regressions(browser):
@@ -488,10 +480,10 @@ def main():
     if args.suite in ('cleanup', 'all'):
         cleanup_regressions()
     if args.suite == 'cleanup':
-        print(f"\n통과 {passed}개")
+        print(f"\n통과 {passed()}개")
         return
     with sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=os.environ.get("CHROME", "/usr/bin/google-chrome"), headless=True)
+        browser = launch_browser(pw)
         try:
             if args.suite in ("storage", "all"):
                 storage_regressions(browser)
@@ -502,7 +494,7 @@ def main():
                 requests_regressions(browser)
         finally:
             browser.close()
-    print(f"\n통과 {passed}개")
+    print(f"\n통과 {passed()}개")
 
 
 if __name__ == "__main__":

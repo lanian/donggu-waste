@@ -9,8 +9,8 @@ import tempfile
 from playwright.sync_api import expect, sync_playwright
 from support.browser import launch_browser
 from support.servers import pc_server
+from support.checks import ok, passed
 
-passed = 0
 HOLD_ORDER = """() => {
   const originalFetch = window.__orderNativeFetch || window.fetch;
   window.__orderNativeFetch = originalFetch;
@@ -25,13 +25,6 @@ HOLD_ORDER = """() => {
     return originalFetch(path, options);
   };
 }"""
-
-
-def ok(value, label):
-    global passed
-    assert value, label
-    passed += 1
-    print("  OK", label, flush=True)
 
 
 def api(context, url, path, body=None):
@@ -201,7 +194,7 @@ def main():
             ok([d["id"] for d in api(context, url, "dongs")] == base
                and page.evaluate("async () => (await import('/core.js')).boot.dongs.map(d => d.id)") == base,
                "먼저 반영됐지만 늦게 도착한 응답이 더 최근에 저장한 순서를 덮어쓰지 않음")
-            print(f"동 순서 실제 HTTP/UI {passed}개 통과 · 캡처 {shots}", flush=True)
+            print(f"동 순서 실제 HTTP/UI {passed()}개 통과 · 캡처 {shots}", flush=True)
         finally:
             context.close()
             browser.close()

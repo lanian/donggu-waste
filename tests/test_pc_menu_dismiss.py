@@ -12,15 +12,7 @@ from playwright.sync_api import expect, sync_playwright
 from test_dong_order_ui import api
 from support.browser import launch_browser
 from support.servers import pc_server
-
-PASSED = 0
-
-
-def ok(value, message):
-    global PASSED
-    assert value, message
-    PASSED += 1
-    print("  ✓", message, flush=True)
+from support.checks import ok, passed
 
 
 def closed(page):
@@ -201,10 +193,10 @@ def main():
             ok(not writes, "메뉴 동작에서 업무 저장·삭제 요청 없음")
             ok(not errors, "브라우저 오류 없음")
         finally:
-            (output / "result.json").write_text(json.dumps({"passed": PASSED, "errors": errors, "writes": writes}, ensure_ascii=False, indent=2), encoding="utf-8")
+            (output / "result.json").write_text(json.dumps({"passed": passed(), "errors": errors, "writes": writes}, ensure_ascii=False, indent=2), encoding="utf-8")
             context.close()
             browser.close()
-    print(f"PC menu outside-dismiss: {PASSED} checks passed", flush=True)
+    print(f"PC menu outside-dismiss: {passed()} checks passed", flush=True)
 
 
 if __name__ == "__main__":

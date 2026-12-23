@@ -10,16 +10,7 @@ from playwright.sync_api import expect, sync_playwright
 
 from support.browser import launch_browser
 from support.servers import pc_server
-
-passed = 0
-
-
-def ok(condition, message):
-    global passed
-    if not condition:
-        raise AssertionError('실패: ' + message)
-    passed += 1
-    print('  ✓', message, flush=True)
+from support.checks import ok, passed
 
 
 def flush_browser(page):
@@ -111,7 +102,7 @@ def main():
             run_suite(browser)
         finally:
             browser.close()
-    print(f'\n통과 {passed}개')
+    print(f'\n통과 {passed()}개')
 
 
 if __name__ == '__main__':

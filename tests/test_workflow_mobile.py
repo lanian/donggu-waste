@@ -14,16 +14,8 @@ from playwright.sync_api import expect, sync_playwright
 
 from support.mobile import action, daylist, dgproto, event, go_home, open_mobile, seed, stop
 from support.servers import mobile_server
-
-passed = 0
-
-
-def ok(condition, message):
-    global passed
-    if not condition:
-        raise AssertionError("실패: " + message)
-    passed += 1
-    print("  ✓", message, flush=True)
+from support.browser import launch_browser
+from support.checks import ok, passed
 
 
 def photo_recovery_regressions(browser):
@@ -338,13 +330,13 @@ def main():
     shots = Path(os.environ.get("DG_TEST_DIR") or tempfile.mkdtemp(prefix="dg-workflow-mobile-")) / "shots"
     shots.mkdir(parents=True, exist_ok=True)
     with sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=os.environ.get("CHROME", "/usr/bin/google-chrome"), headless=True)
+        browser = launch_browser(pw)
         try:
             photo_recovery_regressions(browser)
             mobile_workflow_regressions(browser, shots)
         finally:
             browser.close()
-    print(f"\n통과 {passed}개 · 화면: {shots}")
+    print(f"\n통과 {passed()}개 · 화면: {shots}")
 
 
 if __name__ == "__main__":

@@ -6,23 +6,14 @@
 from __future__ import annotations
 
 import json
-import os
 import sys
 
 from playwright.sync_api import expect, sync_playwright
 
 from support.servers import PIN, mobile_server, unlock
 from support.mobile import daylist, event, open_mobile, seed, stop
-
-passed = 0
-
-
-def ok(condition, message):
-    global passed
-    if not condition:
-        raise AssertionError("실패: " + message)
-    passed += 1
-    print("  ✓", message, flush=True)
+from support.browser import launch_browser
+from support.checks import ok, passed
 
 
 def today_of(page):
@@ -275,14 +266,14 @@ CASES = (two_window_handoff, normal_path_conflict, lock_clears_ui, lock_drops_fa
 
 def main():
     with mobile_server() as url, sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=os.environ.get("CHROME", "/usr/bin/google-chrome"), headless=True)
+        browser = launch_browser(pw)
         try:
             for case in CASES:
                 if not sys.argv[1:] or case.__name__ in sys.argv[1:]:
                     case(browser, url)
         finally:
             browser.close()
-    print(f"\n통과 {passed}개")
+    print(f"\n통과 {passed()}개")
 
 
 if __name__ == "__main__":

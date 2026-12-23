@@ -2,6 +2,7 @@
 
   with mobile_server() as url: ...        # web/ 을 그대로 내주는 서버
   with pc_server() as url: ...            # 임시 암호화 DB로 띄운 PC 서버(끝나면 프로세스·폴더 정리)
+  with frozen_server(exe) as url: ...     # 빌드한 배포 EXE 로 띄운 PC 서버(Windows, 출시 전 점검용)
   unlock(page)                            # PIN 입력 화면을 PIN 으로 연다
 ROOT 를 바꾸면 그 뒤에 띄우는 서버가 그 폴더의 web/·pc/ 를 쓴다(배포본 확인용).
 """
@@ -185,3 +186,56 @@ def pc_server():
                 raise
             else:
                 stop_pc_server(process)
+
+
+@contextlib.contextmanager
+def frozen_server(exe):
+    """빌드한 배포 EXE 를 Python 없는 PATH·임시 자료 폴더에서 띄운 PC 서버. 새 화면 자산·암호화 DB·정상 종료까지 확인한다."""
+    with tempfile.TemporaryDirectory(prefix="dg reports bundle ") as directory:
+        state = Path(directory) / "state"
+        env = {**os.environ, "DG_STATE": str(state), "DG_OUT": str(Path(directory) / "out"),
+               "DG_NO_SCHEDULER": "1", "PYTHON_KEYRING_BACKEND": "keyring.backends.null.Keyring"}
+        for name in ("DG_DB_KEY", "PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV"):
+            env.pop(name, None)
+        env["PATH"] = str(Path(os.environ["SystemRoot"]) / "System32") + ";" + os.environ["SystemRoot"]
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        url = f"http://127.0.0.1:{port}/"
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with (Path(directory) / "process.log").open("w", encoding="utf-8") as log:
+            process = subprocess.Popen([str(exe), "--desktop-child", "--state", str(state), "--port", str(port)],
+                env=env, cwd=directory, stdin=subprocess.PIPE, stdout=log, stderr=log, text=True, encoding="utf-8")
+            try:
+                process.stdin.write(json.dumps({"key": "reports-bundle-test-only-123"}) + "\n")
+                process.stdin.flush()
+                until = time.monotonic() + 30
+                while time.monotonic() < until:
+                    assert process.poll() is None, (Path(directory) / "process.log").read_text(encoding="utf-8")
+                    try:
+                        request = urllib.request.Request(url + "api/state", headers={"X-DG-CSRF": "1"})
+                        with opener.open(request, timeout=1) as response:
+                            assert json.load(response)["setup_needed"] is True
+                        break
+                    except OSError:
+                        time.sleep(.1)
+                else:
+                    raise AssertionError("배포 서버 준비 시간 초과")
+                for name in ("pc.js", "pc.css", "doc.css", "screens/home.js", "screens/request.js", "screens/reports.js", "screens/numbered_labels.js", "screens/label_usage.js", "screens/label_stock.js", "screens/official_forms.js"):
+                    with opener.open(url + name, timeout=10) as response:
+                        assert response.read() == (ROOT / "pc/ui" / name).read_bytes(), "과거 배포 자산: " + name
+                yield url
+                assert (state / "pc.db").read_bytes()[:16] != b"SQLite format 3\0"
+            finally:
+                if process.poll() is None:
+                    process.stdin.write(json.dumps({"command": "stop"}) + "\n")
+                    process.stdin.flush()
+                process.stdin.close()
+                try:
+                    code = process.wait(timeout=20)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=10)
+                    raise
+                assert code == 0, f"배포 서버 종료 코드 {code}"
+                assert (state / "pc.db").is_file()

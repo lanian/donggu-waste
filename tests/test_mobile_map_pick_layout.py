@@ -1,11 +1,11 @@
 """휴대폰 배출 위치·반입지 지도에서 가려짐 없이 조작하고 실제 저장한 좌표로 복귀한다."""
-import os
 
 from playwright.sync_api import expect, sync_playwright
 
 from test_mobile_intake_save import FAIL_WRITE
 from support.servers import mobile_server
 from support.mobile import daylist, open_mobile, seed, stop
+from support.browser import launch_browser
 
 
 def assert_tappable(button):
@@ -180,7 +180,7 @@ def collection_boundaries(browser, url):
 
 if __name__ == '__main__':
     with mobile_server() as url, sync_playwright() as pw:
-        b = pw.chromium.launch(executable_path=os.environ.get('CHROME') or pw.chromium.executable_path,
+        b = launch_browser(pw,
                                args=['--use-angle=swiftshader', '--enable-unsafe-swiftshader'])
         try:
             collection_boundaries(b, url)

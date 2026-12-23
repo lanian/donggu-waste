@@ -1,7 +1,6 @@
 """USB 등록 QR의 수신 주소와 모바일 브라우저의 암호문 전달을 합성 자료로 확인한다."""
 import base64
 import json
-import os
 import re
 import time
 import unittest
@@ -12,13 +11,14 @@ from test_phone_pairing_e2e import PagesHandler, PagesServer, open_new_phone, se
 import device_pairing
 import dgproto
 from pc_tool import qr_png_data_uri
+from support.browser import launch_browser
 
 
 class USBPhoneHandoff(unittest.TestCase):
     def setUp(self):
         self.site = self.enterContext(serving(PagesServer(("127.0.0.1", 0), PagesHandler))) + PagesHandler.prefix
         pw = self.enterContext(sync_playwright())
-        browser = pw.chromium.launch(executable_path=os.environ.get("CHROME") or pw.chromium.executable_path,
+        browser = launch_browser(pw,
                                      proxy={"server": "http://127.0.0.1:1", "bypass": "127.0.0.1,localhost"})
         self.addCleanup(browser.close)
         self.context = browser.new_context(service_workers="block")

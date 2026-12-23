@@ -5,24 +5,16 @@
 """
 from __future__ import annotations
 
-import os
 import sys
 
 from playwright.sync_api import expect, sync_playwright
 
 from support.servers import mobile_server, unlock
 from support.mobile import daylist, event, open_mobile, seed, stop
+from support.browser import launch_browser
+from support.checks import ok, passed
 
 CODE = "ABCDEFGH"
-passed = 0
-
-
-def ok(condition, message):
-    global passed
-    if not condition:
-        raise AssertionError("실패: " + message)
-    passed += 1
-    print("  ✓", message, flush=True)
 
 
 def route(page, hash_):
@@ -201,14 +193,14 @@ CASES = (release_save_failure, release_double_tap, share_cancel_keeps_editable)
 
 def main():
     with mobile_server() as url, sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=os.environ.get("CHROME", "/usr/bin/google-chrome"), headless=True)
+        browser = launch_browser(pw)
         try:
             for case in CASES:
                 if not sys.argv[1:] or case.__name__ in sys.argv[1:]:
                     case(browser, url)
         finally:
             browser.close()
-    print(f"\n통과 {passed}개")
+    print(f"\n통과 {passed()}개")
 
 
 if __name__ == "__main__":

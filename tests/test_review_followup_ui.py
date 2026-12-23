@@ -5,7 +5,6 @@
 from contextlib import contextmanager
 from functools import partial
 import http.server
-import os
 from pathlib import Path
 import threading
 import unittest
@@ -14,6 +13,7 @@ from playwright.sync_api import expect, sync_playwright
 
 from support.servers import PIN, mobile_server
 from support.mobile import open_mobile, seed
+from support.browser import launch_browser
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -102,10 +102,7 @@ class DispatchResponseTests(unittest.TestCase):
         cls.server = source_server()
         cls.url = cls.server.__enter__()
         cls.playwright = sync_playwright().start()
-        options = {"headless": True}
-        if os.environ.get("CHROME"):
-            options["executable_path"] = os.environ["CHROME"]
-        cls.browser = cls.playwright.chromium.launch(**options)
+        cls.browser = launch_browser(cls.playwright)
 
     @classmethod
     def tearDownClass(cls):
@@ -294,10 +291,7 @@ class MobileDraftLifetimeTests(unittest.TestCase):
         cls.server = mobile_server()
         cls.url = cls.server.__enter__()
         cls.playwright = sync_playwright().start()
-        options = {"headless": True}
-        if os.environ.get("CHROME"):
-            options["executable_path"] = os.environ["CHROME"]
-        cls.browser = cls.playwright.chromium.launch(**options)
+        cls.browser = launch_browser(cls.playwright)
 
     @classmethod
     def tearDownClass(cls):

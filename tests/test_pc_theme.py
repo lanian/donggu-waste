@@ -7,17 +7,10 @@ import tempfile
 from playwright.sync_api import expect, sync_playwright
 from support.browser import launch_browser
 from support.servers import pc_server
+from support.checks import ok, passed
 from test_dong_order_ui import api
 
 KEY = "dg.pc.appearance.v1"
-passed = 0
-
-
-def ok(value, label):
-    global passed
-    assert value, label
-    passed += 1
-    print("  OK", label, flush=True)
 
 
 def appearance(page):
@@ -147,7 +140,7 @@ def main():
             ok(True, "브라우저 저장소 차단 상태에도 로그인과 계정 테마 적용 가능")
             blocked.close()
             check_login_focus(browser, url)
-            print(f"로그인 전후 외형 실제 HTTP/UI {passed}개 통과 · 캡처 {shots}", flush=True)
+            print(f"로그인 전후 외형 실제 HTTP/UI {passed()}개 통과 · 캡처 {shots}", flush=True)
         finally:
             context.close()
             browser.close()

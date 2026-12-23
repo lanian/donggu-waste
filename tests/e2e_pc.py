@@ -27,6 +27,7 @@ from playwright.sync_api import expect, sync_playwright
 
 from device_approval_fixture import ApprovalApp
 from kst_midnight import wait_past_midnight
+from support.browser import launch_browser
 
 ROOT = Path(__file__).resolve().parent.parent
 WORK = Path(os.environ.get("DG_TEST_DIR") or tempfile.mkdtemp(prefix="dg-pc-e2e-"))
@@ -232,7 +233,7 @@ def run():
     phone = Phone(S.registration_text(con))
     today = S.today_kst()
     with playwright_with_fail_shot() as pw:
-        b = pw.chromium.launch(executable_path=os.environ.get("CHROME", "/usr/bin/google-chrome"), headless=True,
+        b = launch_browser(pw,
                                args=["--use-angle=swiftshader", "--enable-unsafe-swiftshader", *([f"--proxy-server={PROXY}", "--proxy-bypass-list=127.0.0.1"] if PROXY else [])])
         ctx = b.new_context(viewport={"width": 1400, "height": 950}, ignore_https_errors=True, permissions=["clipboard-read", "clipboard-write"])
         def rec(r):
@@ -1250,7 +1251,7 @@ def run():
         rq = phone.seal({"schema": "dg.result/1", "work_date": today, "events": ev2}, P.TYPE_RESULT)
         frames2 = P.split_frames(rq, uuid.uuid4().bytes, 600)
         write_y4m(WORK / "result.y4m", frames2)
-        b2 = pw.chromium.launch(executable_path=os.environ.get("CHROME", "/usr/bin/google-chrome"), headless=True,
+        b2 = launch_browser(pw,
                                 args=["--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream", f"--use-file-for-fake-video-capture={WORK / 'result.y4m'}"])
         c2 = b2.new_context(viewport={"width": 1400, "height": 950}, permissions=["camera"])
         p2 = c2.new_page()
@@ -1355,7 +1356,7 @@ def run():
         # 기기 코드 QR(휴대폰 화면) → PC 웹캠으로 읽어 바로 등록 (가짜 카메라 영상)
         phone2 = Phone(S.registration_text(store.connect()))
         write_y4m(WORK / "devcode.y4m", [phone2.code()])
-        b4 = pw.chromium.launch(executable_path=os.environ.get("CHROME", "/usr/bin/google-chrome"), headless=True,
+        b4 = launch_browser(pw,
                                 args=["--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream", f"--use-file-for-fake-video-capture={WORK / 'devcode.y4m'}"])
         p4 = b4.new_context(viewport={"width": 1400, "height": 950}, permissions=["camera"]).new_page()
         p4.goto(URL)

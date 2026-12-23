@@ -17,6 +17,7 @@ from playwright.sync_api import expect, sync_playwright
 
 from support.servers import mobile_server
 from support.mobile import daylist, event, open_mobile, seed, stop
+from support.browser import launch_browser
 
 
 class MobileServerConnectionTests(unittest.TestCase):
@@ -66,10 +67,7 @@ class MobileCleanupTests(unittest.TestCase):
         cls.server = mobile_server()
         cls.url = cls.server.__enter__()
         cls.playwright = sync_playwright().start()
-        options = {"headless": True}
-        if os.environ.get("CHROME"):
-            options["executable_path"] = os.environ["CHROME"]
-        cls.browser = cls.playwright.chromium.launch(**options)
+        cls.browser = launch_browser(cls.playwright)
 
     @classmethod
     def tearDownClass(cls):

@@ -17,18 +17,11 @@ from playwright.sync_api import expect, sync_playwright
 
 from support.servers import mobile_server, unlock
 from support.mobile import daylist, event, open_mobile, route, seed, stop
+from support.browser import launch_browser
+from support.checks import ok, passed
 
-passed = 0
 SHOTS = Path(os.environ.get("DG_TEST_DIR") or tempfile.mkdtemp(prefix="dg-mobile-ui-phase2-")) / "shots"
 OLD_WORDS = ("보내지 않은 기록", "중간 결과 보내기", "미반영 기록", "결과 전달·반영 확인", "배정 목록 수신", "PC 연결 등록하기", "미전송")
-
-
-def ok(condition, message):
-    global passed
-    if not condition:
-        raise AssertionError("실패: " + message)
-    passed += 1
-    print("  ✓", message, flush=True)
 
 
 def today_of(page):
@@ -536,14 +529,14 @@ CASES = (home_one_action, outbox_terms, callouts, field_wording, screen_reader)
 def main():
     SHOTS.mkdir(parents=True, exist_ok=True)
     with mobile_server() as url, sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=os.environ.get("CHROME", "/usr/bin/google-chrome"), headless=True)
+        browser = launch_browser(pw)
         try:
             for case in CASES:
                 if not sys.argv[1:] or case.__name__ in sys.argv[1:]:
                     case(browser, url)
         finally:
             browser.close()
-    print(f"\n통과 {passed}개 · 화면: {SHOTS}")
+    print(f"\n통과 {passed()}개 · 화면: {SHOTS}")
 
 
 if __name__ == "__main__":

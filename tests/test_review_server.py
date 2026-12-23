@@ -17,17 +17,9 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "pc"))
 
 from dgpc import backup as BK, server as SV, service as S, store  # noqa: E402
+from support.checks import ok, passed
 
-passed = 0
 PASSWORD = "review-backup-pass-01"
-
-
-def ok(condition, message):
-    global passed
-    if not condition:
-        raise AssertionError("실패: " + message)
-    passed += 1
-    print("  ✓", message)
 
 
 @contextmanager
@@ -284,7 +276,7 @@ def main():
     export_caller_transaction()
     for change in ("중지", "암호 초기화", "팀 변경"):
         login_account_change(change)
-    print(f"\n서버 검토 회귀시험 통과 {passed}개")
+    print(f"\n서버 검토 회귀시험 통과 {passed()}개")
 
 
 if __name__ == "__main__":

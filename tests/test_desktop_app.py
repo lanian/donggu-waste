@@ -19,17 +19,9 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "pc"))
 from desktop_runtime import DesktopController, DesktopError, app_ready, create_shortcut, default_state_dir, resolve_db_key  # noqa: E402
 from dgpc import __version__  # noqa: E402
+from support.checks import ok, passed
 
-PASSED = 0
 KEY = "desktop-test-key-not-for-production"
-
-
-def ok(condition, message):
-    global PASSED
-    if not condition:
-        raise AssertionError(message)
-    PASSED += 1
-    print("  ✓", message, flush=True)
 
 
 def free_port():
@@ -314,7 +306,7 @@ def main():
             finally:
                 http.shutdown()
                 thread.join(timeout=5)
-    print(f"OK: 실행 앱 {PASSED}개 확인")
+    print(f"OK: 실행 앱 {passed()}개 확인")
 
 
 if __name__ == "__main__":
