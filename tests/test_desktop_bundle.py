@@ -203,6 +203,7 @@ def main():
                 process.stdin.close()
                 tool_env = {**env, "DG_DB_KEY": "bundle-test-only-pass-123", "DG_BACKUP_PASS": "bundle-backup-pass-123", "DG_NEW_PASS": "bundle-reset-pass-456"}
                 tool_env.pop("DG_STATE")  # 자료 폴더는 --state로만 알려 준다
+                tool_env["LOCALAPPDATA"] = str(Path(directory) / "appdata")  # 이 PC에 설치된 실행 앱의 설정·열린 창을 보지 않게
                 report = Path(directory) / "maintenance report.json"
 
                 def maintenance(*arguments):
