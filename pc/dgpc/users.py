@@ -9,7 +9,7 @@ import re
 import secrets as _secrets
 import uuid
 
-from dgpc.core import UserError, audit, get_setting, now, one, require_current_crew, rows, tx
+from dgpc.core import ACTOR, UserError, audit, get_setting, now, one, require_current_crew, rows, tx
 
 ROLES = {"ADMIN": "운영 관리자", "INTAKE": "접수 담당자", "FIELD": "수거팀", "LEAD": "팀장(검토자)", "DONG": "동 담당자"}
 
@@ -35,6 +35,11 @@ def migrate_legacy_login(con):
             con.execute("INSERT INTO app_user (id, username, display_name, role, pw_salt, pw_hash, created_at) VALUES (?,?,?,?,?,?,?)",
                         (str(uuid.uuid4()), "admin", "관리자", "ADMIN", old["salt"], old["hash"], now()))
             con.execute("DELETE FROM meta WHERE key='login'")
+
+
+def actor_is_admin(con) -> bool:
+    """지금 작업자(ACTOR)가 쓰고 있는 운영 관리자 계정인지. 명령줄·예약 작업·다른 역할은 아니다."""
+    return bool(one(con, "SELECT 1 AS x FROM app_user WHERE username=? AND role='ADMIN' AND active=1", (ACTOR.get(),)))
 
 
 def create_user(con, username: str, display_name: str, role: str, password: str, must_change: bool = False, crew_id: str | None = None,

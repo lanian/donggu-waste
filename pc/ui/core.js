@@ -426,6 +426,10 @@ function promptDlg(title, label, opts = {}) {
     onOk: () => { if (!inp.value.trim()) throw new Error(`${label}을(를) 적어 주세요.`); return inp.value.trim(); } });
 }
 // 사유 코드 고르기 + 직접 입력 (기타는 글 필수)
+// 이미 수거한 접수(수거 완료·일부 수거)는 운영 관리자만 취소한다. 서버(intake._cancel)가 같은 규칙으로 막고, 화면은 사유를 적기 전에 알려 준다.
+const collectedRequest = (status) => status === 'DONE' || status === 'PARTIAL';
+const COLLECTED_CANCEL_BLOCKED = '이미 수거한 접수(수거 완료·일부 수거)는 운영 관리자만 취소할 수 있습니다. 금액만 바로잡으려면 수납 기록 정정이나 일부 수거 차액 환불을 쓰세요.';
+const COLLECTED_CANCEL_WARNING = '이미 수거한 접수입니다. 취소하면 수거 결과가 취소로 바뀌고 납부 기록 전액이 환불 대상이 됩니다. 수거 결과가 다른 접수에 잘못 들어온 경우처럼 꼭 필요할 때만 취소하세요.';
 function reasonFields(codes, label = '사유') {
   const sel = h('select', {}, h('option', { value: '' }, `(${label} 고르기)`), ...Object.entries(codes).map(([k, t]) => h('option', { value: k }, k === 'OTHER' ? '기타(직접 입력)' : t)));
   const txt = h('input', { placeholder: '직접 입력 (기타는 필수, 그 밖에는 덧붙일 말)', class: 'fill' });
@@ -621,11 +625,11 @@ const clearMaps = () => { liveMaps.forEach((m) => { try { m.remove(); } catch {}
 const stopSessionTimer = () => clearTimeout(sessTimer);
 
 export {
-  $app, ACCESS, ACTION, CONTACT, ENTITY, FEES, FONT, IDLE_RESET_MS,
+  $app, ACCESS, ACTION, COLLECTED_CANCEL_BLOCKED, COLLECTED_CANCEL_WARNING, CONTACT, ENTITY, FEES, FONT, IDLE_RESET_MS,
   NAV_APP, NOTICE, NO_PHOTO, PAY, REASON, RECON, REFUND_CAUSE, REFUND_ST,
   REQ_IDS, SMS_T, STATUS, STICKER, THEME, afterWork, api, apiRaw,
   CAN, SCREEN_ROLES, applyPrefs, boot, btn, can, canOpen, canWork, chip, clearMaps, confirmDlg, copyNotice,
-  cell, crewEnd, dlgSeq, dlgStack, dongOpts, download, feeMemo, fmtPhone, go,
+  cell, collectedRequest, crewEnd, dlgSeq, dlgStack, dongOpts, download, feeMemo, fmtPhone, go,
   grid, gridbar, h, isPlaceholderContact, isStale, jobsPanel, kst, liveMaps,
   mb, md, modal, nowHM, pagehead, pendingActions, post, postOnce,
   prefsControls, promptDlg, reasonDlg, reasonFields, reauth, relogin, render, reqDone,

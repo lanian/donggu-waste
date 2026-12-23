@@ -9,7 +9,7 @@ import json
 import re
 import uuid
 
-from dgpc import store as _store, area, dispatch_review, finance, geo, label_auto, peer_numbers
+from dgpc import store as _store, area, dispatch_review, finance, geo, label_auto, peer_numbers, users
 from dgpc.addresses import address_warnings
 from dgpc.core import (
     ACTOR, KST, StaleError, UserError, _after_close, _date_ok, _secs, audit, check_req_ver, close_info, get_setting, is_chosung, norm_addr, norm_phone, now, one,
@@ -296,13 +296,22 @@ def _reason(codes: dict, code: str | None, text: str | None, what: str) -> tuple
     return code, text[:200], full[:220]
 
 
+# 이미 수거한 접수. 취소하면 납부 전액이 환불 대상이 되고 통계의 완료가 취소로 바뀌므로 운영 관리자만 취소한다.
+COLLECTED = ("DONE", "PARTIAL")
+COLLECTED_CANCEL = ("이미 수거한 접수(수거 완료·일부 수거)는 운영 관리자만 취소할 수 있습니다. "
+                    "금액만 바로잡으려면 수납 기록 정정이나 일부 수거 차액 환불을 쓰세요.")
+
+
 def _cancel(con, rid: str, code: str, text: str, full: str) -> dict:
-    """취소 한 건(트랜잭션은 호출하는 쪽). 납부 기록이 남아 있으면 환불 필요로 표시된다."""
+    """취소 한 건(트랜잭션은 호출하는 쪽). 납부 기록이 남아 있으면 환불 필요로 표시된다.
+    이미 수거한 접수는 지금 작업자가 운영 관리자일 때만 취소한다(화면·일괄 처리·동 업무·현장 요청·PC 간 요청 모두 여기를 거친다)."""
     cur = one(con, "SELECT status, planned_date FROM request WHERE id=?", (rid,))
     if not cur:
         raise UserError("접수를 찾을 수 없습니다.")
     if cur["status"] == "CANCELLED":
         raise UserError("이미 취소된 접수입니다.")
+    if cur["status"] in COLLECTED and not users.actor_is_admin(con):
+        raise UserError(COLLECTED_CANCEL)
     act = one(con, "SELECT a.batch_id, b.crew_id, b.work_date FROM active_assignment a JOIN assignment_batch b ON b.id=a.batch_id WHERE a.request_id=?", (rid,))
     sent = dispatch_review.notice_needed(con, act)
     if act:
@@ -674,6 +683,9 @@ def cancel_requests(con, ids, code: str | None = None, text: str = "") -> dict:
     ids = _ids(con, ids)
     res = {"cancelled": 0, "skipped": 0, "field_notice_needed": 0, "refund_needed": []}
     with tx(con):
+        collected = sum(one(con, "SELECT status FROM request WHERE id=?", (rid,))["status"] in COLLECTED for rid in ids)
+        if collected and not users.actor_is_admin(con):
+            raise UserError(f"고른 접수 가운데 {collected}건은 이미 수거했습니다. 아무것도 취소하지 않았습니다. " + COLLECTED_CANCEL)
         for rid in ids:
             if one(con, "SELECT status FROM request WHERE id=?", (rid,))["status"] == "CANCELLED":
                 res["skipped"] += 1

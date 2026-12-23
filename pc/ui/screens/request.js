@@ -2,7 +2,7 @@
 import * as M from '/web/map.js';
 import { searchFees } from '/web/fees.js';
 import { won } from '/web/fees.js';
-import { CONTACT, FEES, IDLE_RESET_MS, NAV_APP, NOTICE, NO_PHOTO, PAY, REASON, REFUND_CAUSE, REFUND_ST, SMS_T, STATUS, STICKER, api, boot, btn, can, canWork, chip, confirmDlg, copyNotice, dongOpts, fmtPhone, go, grid, h, isPlaceholderContact, isStale, kst, modal, pagehead, post, postOnce, promptDlg, reasonDlg, render, reqDone, sessionOwner, sortable, statusChip, toast, wrap } from '../core.js';
+import { COLLECTED_CANCEL_BLOCKED, COLLECTED_CANCEL_WARNING, CONTACT, FEES, IDLE_RESET_MS, NAV_APP, NOTICE, NO_PHOTO, PAY, REASON, REFUND_CAUSE, REFUND_ST, SMS_T, STATUS, STICKER, api, boot, btn, can, canWork, chip, collectedRequest, confirmDlg, copyNotice, dongOpts, fmtPhone, go, grid, h, isPlaceholderContact, isStale, kst, modal, pagehead, post, postOnce, promptDlg, reasonDlg, render, reqDone, sessionOwner, sortable, statusChip, toast, wrap } from '../core.js';
 import { itemPicker, mapIn } from '../widgets.js';
 import { vworldDialog } from './vworld.js';
 import { screenRefunds } from './refunds.js';
@@ -416,9 +416,10 @@ async function screenRequest(id, focusField = '') {
     }
   }, msg);
   const cancel = wrap(async () => {
-    const paid = r.payment ? r.payment.paid : 0;
+    const paid = r.payment ? r.payment.paid : 0, collected = collectedRequest(r.status);
+    if (collected && boot.me.role !== 'ADMIN') throw new Error(COLLECTED_CANCEL_BLOCKED);
     const res = await reasonDlg('접수 취소', boot.cancel_codes, { ok: '취소 기록', danger: true, label: '취소 사유',
-      lead: [h('p', {}, '기록은 지워지지 않습니다.'), paid > 0 ? h('div', { class: 'notice bad' }, `납부 기록 ${won(paid)}이 있습니다. 취소하면 '환불 필요'로 표시되고 마감 수납 확인 목록에 나옵니다.`) : null,
+      lead: [h('p', {}, '기록은 지워지지 않습니다.'), collected ? h('div', { class: 'notice bad' }, COLLECTED_CANCEL_WARNING) : null, paid > 0 ? h('div', { class: 'notice bad' }, `납부 기록 ${won(paid)}이 있습니다. 취소하면 '환불 필요'로 표시되고 마감 수납 확인 목록에 나옵니다.`) : null,
         r.closed ? h('div', { class: 'notice warn' }, `마감한 날(${r.closed.work_date})의 접수입니다. '마감 후 수정'으로 기록됩니다.`) : null],
       submit: async (v) => { try { return await post(`requests/${id}/cancel`, { code: v.code, reason: v.text, req_ver: baseVer }); } catch (e) { if (isStale(e)) { showStale(); return 'STALE'; } throw e; } } });
     if (!res || res === 'STALE') return;

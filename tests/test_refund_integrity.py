@@ -32,6 +32,16 @@ class RefundFixture(unittest.TestCase):
         self.collect()
         self.due = finance.partial_candidates(self.con)[0]['due']
 
+    def cancel_as_admin(self):
+        """이미 수거한 접수(여기서는 일부 수거)의 취소는 운영 관리자만 한다(0.14.80)."""
+        if not C.one(self.con, "SELECT 1 AS x FROM app_user WHERE username='virtual.refund.admin'"):
+            S.create_user(self.con, 'virtual.refund.admin', '가상 관리자', 'ADMIN', 'Virtual-Admin-2026!')
+        actor = C.ACTOR.set('virtual.refund.admin')
+        try:
+            return S.cancel_request(self.con, self.rid, '', 'RESIDENT')
+        finally:
+            C.ACTOR.reset(actor)
+
     def collect(self):
         body = self.pc.body({'id': self.rid}, 1, self.day)
         self.pc.P.save(self.con, self.rid, body)
@@ -193,7 +203,7 @@ class RefundIntegrityTests(RefundFixture):
 
     def test_corrected_nonpartial_payment_keeps_cancellation_history_and_one_new_draft(self):
         self.start()
-        S.cancel_request(self.con, self.rid, '', 'RESIDENT')
+        self.cancel_as_admin()
         case = finance.list_refunds(self.con, 'DRAFT')['rows'][0]
         self.case = finance.request_refund(self.con, {'case_id': case['id']})
         self.approve()

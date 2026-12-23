@@ -1,5 +1,5 @@
 // 동별 통합 업무. 전역 접수·배정 API를 재사용하지 않고 서버가 허용한 범위만 다룬다.
-import { FEES, api, apiRaw, boot, btn, chip, confirmDlg, fmtPhone, go, h, modal, post, postOnce, reasonFields, routeEpoch, sessionOwner, sortable, toast, wrap } from '../core.js';
+import { COLLECTED_CANCEL_BLOCKED, COLLECTED_CANCEL_WARNING, FEES, api, apiRaw, boot, btn, chip, collectedRequest, confirmDlg, fmtPhone, go, h, modal, post, postOnce, reasonFields, routeEpoch, sessionOwner, sortable, toast, wrap } from '../core.js';
 import { itemPicker } from '../widgets.js';
 import { won } from '/web/fees.js';
 import { collectionButton, unchangedCollectionItems } from './collection_entry.js';
@@ -320,8 +320,10 @@ async function screenDongs(arg = null) {
       h('label', { class: 'f' }, '요청 메모', F.memo), h('div', { class: 'dw-section-head' }, h('h3', {}, '수거 품목'), total), lines, picker,
       !isNew && !readonly ? h('label', { class: 'f' }, '수정 사유', why) : null, notice,
       !isNew && !readonly ? btn('접수 취소', async () => {
+        const collected = collectedRequest(request.status);
+        if (collected && boot.me.role !== 'ADMIN') { toast(COLLECTED_CANCEL_BLOCKED, true); return; }
         const codes = boot.cancel_codes || { RESIDENT: '주민 요청', OTHER: '기타' }, reasons = reasonFields(codes, '취소 사유');
-        const cancelled = await modal({ title: '접수 취소', ok: '취소 확정', danger: true, body: [h('p', {}, '기록을 남겨 접수를 취소합니다. 배정된 접수는 수거팀에 알려 주세요.'), ...reasons.nodes],
+        const cancelled = await modal({ title: '접수 취소', ok: '취소 확정', danger: true, body: [h('p', {}, '기록을 남겨 접수를 취소합니다. 배정된 접수는 수거팀에 알려 주세요.'), collected ? h('div', { class: 'notice bad' }, COLLECTED_CANCEL_WARNING) : null, ...reasons.nodes],
           onOk: async () => { if (!alive()) throw new Error('화면이나 담당 계정이 바뀌었습니다. 다시 열어 주세요.'); const value = reasons.get(); const result = await post(`dong-work/requests/${request.id}/cancel`, { code: value.code, reason: value.text, req_ver: version }); return result || true; } });
         if (cancelled && alive()) { s.drafts.delete(draftKey); go('/dongs'); toast('접수를 취소했습니다'); }
       }, 'danger small') : null);
