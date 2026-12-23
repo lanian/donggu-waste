@@ -12,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 import dgproto as P
 from dgpc import dispatch_review, privacy as _pv, route_depots as DP
 from dgpc.core import KST, StaleError, UserError, _chunks, _date_ok, _int_clamp, _num, audit, get_setting, now, one, require_current_crew, rows, today_kst, tx
-from dgpc.derive import FINAL, derive, request_round_unit
+from dgpc.derive import FINAL, derive, request_round_unit, restore_unassigned_status
 from dgpc.devices import device_ready, list_crews, pc_key
 from dgpc.fees import FEE_ROWS, fee_table_for_phone, volume_overrides, weight_overrides
 
@@ -255,13 +255,13 @@ def _check_fixed_crew(con, cid, stops):
 
 
 def _release_dropped(con, old_batch_ids):
-    """이전 버전에만 있고 새 버전에서 빠진 접수는 활성 배정을 풀고 접수 상태로 되돌린다."""
+    """이전 버전에만 있고 새 버전에서 빠진 접수는 활성 배정을 풀고 배정 전 상태(접수 또는 마지막 수거 결과)로 되돌린다."""
     old_batch_ids = list(old_batch_ids)
     if not old_batch_ids:
         return
     for rid, in con.execute("SELECT request_id FROM active_assignment WHERE batch_id IN (%s)" % ",".join("?" * len(old_batch_ids)), old_batch_ids).fetchall():
         con.execute("DELETE FROM active_assignment WHERE request_id=?", (rid,))
-        con.execute("UPDATE request SET status='RECEIVED', updated_at=? WHERE id=? AND status='ASSIGNED'", (now(), rid))
+        restore_unassigned_status(con, rid)
 
 
 def current_assignment(con, work_date: str) -> list[dict]:

@@ -15,7 +15,7 @@ from dgpc.core import (
     ACTOR, KST, StaleError, UserError, _after_close, _date_ok, _secs, audit, check_req_ver, close_info, get_setting, is_chosung, norm_addr, norm_phone, now, one,
     require_request_pii_writable, rows, safe_csv_writer, today_kst, tx,
 )
-from dgpc.derive import FINAL, REFUND_LEDGER, derive, payment_status, prefetch
+from dgpc.derive import FINAL, REFUND_LEDGER, derive, payment_status, prefetch, restore_unassigned_status
 from dgpc.fees import FEE_ROWS, FEE_TABLE, fee_rows, fee_state
 from dgpc.routing import haversine_km
 
@@ -266,8 +266,7 @@ def update_request(con, rid: str, data: dict, reason: str) -> dict:
             released = bool(con.execute("DELETE FROM active_assignment WHERE request_id=?", (rid,)).rowcount)
             if released:
                 dispatch_review.flag(con, act['batch_id'], rid, 'VISIT_REMOVED')
-            if released and cur["status"] == "ASSIGNED":
-                con.execute("UPDATE request SET status='RECEIVED' WHERE id=?", (rid,))
+                restore_unassigned_status(con, rid)
         elif act:
             updated = one(con, "SELECT * FROM request WHERE id=?", (rid,))
             current_items = rows(con, "SELECT * FROM request_item WHERE request_id=? AND removed=0", (rid,))
@@ -645,8 +644,9 @@ def _reschedule(con, rid: str, to: str, full: str, code: str):
         dispatch_review.flag(con, act['batch_id'], rid, 'VISIT_REMOVED')
         con.execute("DELETE FROM active_assignment WHERE request_id=?", (rid,))
         released = True
-    con.execute("UPDATE request SET req_ver=req_ver+1, planned_date=?, status=CASE WHEN status='ASSIGNED' AND ? THEN 'RECEIVED' ELSE status END, updated_at=? WHERE id=?",
-                (to, 1 if released else 0, now(), rid))
+    con.execute("UPDATE request SET req_ver=req_ver+1, planned_date=?, updated_at=? WHERE id=?", (to, now(), rid))
+    if released:
+        restore_unassigned_status(con, rid)
     audit(con, "request", rid, "RESCHEDULE", {"from": r["planned_date"], "to": to, "code": code, "reason": full, **({"released": True} if released else {}), **flag})
     return True
 

@@ -15,7 +15,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 import dgproto as P
 from dgpc import store as _store, area, label_auto, peer_numbers
 from dgpc.core import ACTOR, UserError, _after_close, _date_ok, _int_clamp, _num, _sane_ts, audit, norm_phone, now, one, require_current_crew, rows, today_kst, tx
-from dgpc.derive import FINAL, derive
+from dgpc.derive import FINAL, derive, restore_unassigned_status
 from dgpc.devices import _open_from_device, _require_active_device
 from dgpc.fees import fee_rows, fee_state
 from dgpc.intake import CANCEL_CODES, _cancel, _insert_item, _insert_request, _reason, _resolve_dong, _snapshot, build_items, validate
@@ -393,7 +393,11 @@ def _apply_revisit(con, rid: str, b: dict, *, office=False):
     released = False
     if date != r["planned_date"]:  # 날짜가 바뀌면 옛 날짜 배정을 푼다(그날 마감 점검·새 날짜 배정이 막히지 않게)
         released = bool(con.execute("DELETE FROM active_assignment WHERE request_id=?", (rid,)).rowcount)
-        if released and r["status"] == "ASSIGNED":
+        if released and office:
+            restore_unassigned_status(con, rid)
+        elif released and r["status"] == "ASSIGNED":
+            # 결과 파일·충돌 반영 중: 곧이어 _refresh_status 가 이번 기록까지 보고 상태·완료일·상태 이력을 정한다.
+            # 여기서 결과 상태로 먼저 바꾸면 '바뀐 것 없음'이 되어 완료일이 새 방문일로 갱신되지 않는다.
             con.execute("UPDATE request SET status='RECEIVED' WHERE id=?", (rid,))
     audit(con, "request", rid, "REVISIT_APPT", {**detail, **({"released": True} if released else {})})
 
@@ -589,7 +593,7 @@ def _apply_correction(con, rid: str, b: dict, office_reason: str):
         dong = area.detect_dong(con, new["address"])["dong"] or r["dong"]
         lat = lon = geo = None
     if "planned_date" in changed and con.execute("DELETE FROM active_assignment WHERE request_id=?", (rid,)).rowcount and status == "ASSIGNED":
-        status = "RECEIVED"
+        status = "RECEIVED"  # 부르는 쪽(resolve_conflict)이 곧이어 _refresh_status 로 지난 수거 결과 상태·완료일을 되살린다
     con.execute("""UPDATE request SET req_ver=req_ver+1, name=?, phone=?, address=?, spot_note=?, planned_date=?, dong=?, lat=?, lon=?, geo_source=?,
         status=?, updated_at=? WHERE id=?""", (new["name"], new["phone"], new["address"], new["spot_note"], new["planned_date"] or None, dong, lat, lon, geo,
                                                status, now(), rid))
@@ -767,14 +771,20 @@ def import_solo(con, raw: bytes, password: str, crew_id: str | None = None, prev
                 dcode = (one(con, "SELECT code FROM dong WHERE name=?", (dong_s,)) or {}).get("code") if dong_s else None
                 levy = _store.next_levy_no(con, _store.levy_year(received), dcode)
             rv = r.get("req_ver")
+            updated = _sane_ts(r.get("updated_at")) or now()
+            cancelled = r.get("status") == "CANCELLED"
+            # 휴대폰은 취소 시각(cancelled_at)만 적고 사유 코드는 없다. 취소일이 비면 완료일 기준 집계·마감의 취소 건 조회에서 빠지므로
+            # 시각이 없거나 틀린 옛 백업은 마지막 수정 시각을 쓰고, 코드는 직접 쓴 사유와 함께 '기타'로 둔다.
             con.execute("""INSERT INTO request (id, receipt_no, req_ver, name, phone, address, spot_note, memo, lat, lon, geo_source,
-                planned_date, appt_start, appt_end, extra_work_min, must_today, urgent, priority, status, cancel_reason, received_at, updated_at, dong, levy_no, pii_purged_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,0,0,?,?,?,?,?,?,?)""",
+                planned_date, appt_start, appt_end, extra_work_min, must_today, urgent, priority, status, cancel_reason, cancel_code, cancelled_at,
+                received_at, updated_at, dong, levy_no, pii_purged_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,0,0,?,?,?,?,?,?,?,?,?)""",
                         (r["request_id"], rec, rv if isinstance(rv, int) and rv > 0 else 1, d["name"], d["phone"], d["address"], d["spot_note"], d["memo"],
                          d["lat"], d["lon"], ({"ADDR": "ADDR", "GPS": "FIELD"}.get(r.get("geo_source"), "MANUAL")) if d["lat"] is not None else None,
                          d["planned_date"] or None, None, None, d["extra_work_min"],
-                         "CANCELLED" if r.get("status") == "CANCELLED" else "RECEIVED", None if purged else (str(r.get("cancel_reason"))[:200] if r.get("cancel_reason") else None),
-                         _sane_ts(r.get("received_at")) or now(), _sane_ts(r.get("updated_at")) or now(), dong_s,
+                         "CANCELLED" if cancelled else "RECEIVED", None if purged else (str(r.get("cancel_reason"))[:200] if r.get("cancel_reason") else None),
+                         "OTHER" if cancelled else None, (_sane_ts(r.get("cancelled_at")) or updated) if cancelled else None,
+                         _sane_ts(r.get("received_at")) or now(), updated, dong_s,
                          levy,
                          (r.get("pii_purged") if isinstance(r.get("pii_purged"), str) else now()) if purged else None))
             for it in c["items"]:

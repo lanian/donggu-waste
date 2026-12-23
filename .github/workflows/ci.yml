@@ -147,6 +147,7 @@ jobs:
       - run: python tests/test_dong_centers_api.py
       - run: python tests/test_pc_collection.py
       - run: python tests/test_pc_collection_api.py
+      - run: python tests/test_unassign_status.py
       - run: python tests/test_date_visibility_api.py
       - run: python tests/test_pc_import_field_review_api.py
       - run: python tests/test_mobile_field_intake_import.py

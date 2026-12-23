@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 
 from dgpc import settings as SR
-from dgpc.core import on_dirty, _chunks, _int_clamp, chosung_key, get_setting, one, rows
+from dgpc.core import on_dirty, _chunks, _int_clamp, chosung_key, get_setting, now, one, rows
 from dgpc.fees import FEE_ROWS
 
 FINAL = {"DONE", "PARTIAL", "NOT_COLLECTED", "ON_HOLD"}
@@ -218,6 +218,19 @@ def derive_pure(items: list[dict], events: list[dict], links: list[dict]) -> dic
                     "field_added": sum(l["price"] * l["qty_confirmed"] for l in lines if l["kind"] == "FIELD" and l["price"] is not None),
                     "pending_count": len(pending), "final": None if pending else subtotal, "qty_by_unit": qty_by_unit},
             "remaining_total": sum(l["remaining"] for l in lines)}
+
+
+def restore_unassigned_status(con, rid: str) -> str | None:
+    """활성 배정이 풀린 '배정' 상태 접수를 되돌리고 바뀐 상태를 돌려준다('배정'이 아니면 그대로 두고 None).
+    재방문으로 다시 배정하면 상태가 '배정'으로 덮이므로, 풀 때는 반영된 마지막 수거 결과(일부 수거·미수거·보류)로 되돌린다.
+    결과가 없던 접수만 '접수'가 된다. 무조건 '접수'로 돌리면 일부 수거 건이 마감의 재방문 목록·차액 환불 대상·집계에서 빠진다.
+    트랜잭션은 호출하는 쪽. 완료일(completed_at)은 그 결과가 들어올 때 적은 값이 남아 있다."""
+    if not one(con, "SELECT 1 AS x FROM request WHERE id=? AND status='ASSIGNED'", (rid,)):
+        return None
+    outcome = derive(con, {"id": rid})["outcome"]
+    status = outcome if outcome in FINAL - {"DONE"} else "RECEIVED"
+    con.execute("UPDATE request SET status=?, updated_at=? WHERE id=?", (status, now(), rid))
+    return status
 
 
 def refresh_request_summary(con, rids) -> int:

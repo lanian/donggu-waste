@@ -11,7 +11,7 @@ from dgpc import area, backup as _bk, close_receipt_store, close_receipt_view, l
 from dgpc.assign import list_unloads
 from dgpc.auditlog import _with_note
 from dgpc.core import ACTOR, KST, LABELS, UserError, _date_ok, _secs, audit, close_info, get_setting, idempotent, now, one, rows, today_kst, tx
-from dgpc.derive import derive, payment_core, payment_status, prefetch, settled_partial_ids
+from dgpc.derive import derive, payment_core, payment_status, prefetch, restore_unassigned_status, settled_partial_ids
 from dgpc.devices import crew_request_ids
 from dgpc.intake import _snapshot
 from dgpc.results import field_intakes, list_conflicts
@@ -47,8 +47,8 @@ def _carry(con, c: dict, work_date: str):
     con.execute("INSERT INTO request_version VALUES (?,?,?,?,?)",
                 (r["id"], r["req_ver"], json.dumps(_snapshot(con, r["id"]), ensure_ascii=False), f"마감 이월 ({work_date} → {c['to']})", now()))
     released = con.execute("DELETE FROM active_assignment WHERE request_id=?", (r["id"],)).rowcount
-    con.execute("UPDATE request SET req_ver=req_ver+1, planned_date=?, status=CASE WHEN status='ASSIGNED' THEN 'RECEIVED' ELSE status END, updated_at=? WHERE id=?",
-                (c["to"], now(), r["id"]))
+    con.execute("UPDATE request SET req_ver=req_ver+1, planned_date=?, updated_at=? WHERE id=?", (c["to"], now(), r["id"]))
+    restore_unassigned_status(con, r["id"])  # 결과 없이 넘기는 재방문 건은 지난 결과(일부 수거 등)로, 나머지는 접수로
     audit(con, "request", r["id"], "CARRY", {"reason": "마감 이월", "from": work_date, "to": c["to"], "kind": c["kind"], **({"released": True} if released else {})})
 
 
