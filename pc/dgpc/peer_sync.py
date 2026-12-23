@@ -118,6 +118,15 @@ def _clear(con, node):
     close_receipt_sync.forget(con, node)
 
 
+def _forget_source(con, node):
+    """그 상대가 이 PC에 주는 범위가 없거나(응답 scope "") 30일 넘게 받지 못했을 때.
+    그 상대에게서 받은 것(사본·마감 목록·확인증 연결)과 그 사본을 보고 이 PC가 보낸 요청만 지운다.
+    그 상대가 보낸 요청은 이 PC가 그 상대에게 준 범위로 받은 것이라 검토 대기에 남긴다(_clear 는 준 범위 변경·해제 때)."""
+    _forget_received(con, node)
+    peer_actions.clear_sent(con, node)
+    close_receipt_sync.forget(con, node)
+
+
 def reset_after_restore(con):
     """복원본에서 이전 PC 명의로 접속·승인하거나 이전 권한의 주민 자료를 다시 열 수 없게 한다."""
     if not con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='peer_local'").fetchone():
@@ -603,7 +612,7 @@ class Runtime:
                         elif batch != {"after": 0, "upto": 0, "changes": [], "more": False}:
                             raise ValueError("미승인 자료")
                         else:
-                            _clear(self.con, node)
+                            _forget_source(self.con, node)
                         proof_more = close_receipt_sync.receive(
                             self.con, local, p, req["close_proofs"], reply.get("close_proofs"), scope,
                             reply["closing"]["source"]["home"] if scope else None,
@@ -624,6 +633,9 @@ class Runtime:
                             "UPDATE_REQUIRED",
                             "두 PC의 프로그램을 같은 버전으로 업데이트한 뒤 동기화하세요.",
                         )
+                    elif not isinstance(exc, OSError):
+                        # 연결·인증·수신 오류는 모두 OSError다. 그 밖은 받은 자료를 반영하지 못한 경우라 주소 안내가 맞지 않는다.
+                        message = "연결은 됐지만 상대 PC에서 받은 자료를 반영하지 못했습니다. 두 PC의 프로그램 버전이 같은지 확인하세요."
                     with self.lock:
                         if self._same_connection(local, p):
                             self.con.execute(
@@ -656,7 +668,7 @@ class Runtime:
                     for p in partners:
                         if p["last_ok"] and not _current_time(p["last_ok"]):
                             with tx(self.con):
-                                _clear(self.con, p["node_id"])
+                                _forget_source(self.con, p["node_id"])
                                 self.con.execute(
                                     "UPDATE peer_partner SET last_ok=NULL,received_epoch='' WHERE node_id=?",
                                     (p["node_id"],),

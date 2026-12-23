@@ -188,6 +188,116 @@ class PeerSyncTest(unittest.TestCase):
         self.assertEqual(self.mod.peer_records.received_cursor(db, remote["node_id"]), 0)
         self.assertEqual(self.mod.shared_records(db, None, ""), [])
 
+    def schedule_request(self, owner, requester, rid):
+        """requester PC가 owner PC의 접수 사본을 보고 일정 변경을 요청해, owner PC의 검토 대기(받은 요청)에 들어가게 한다."""
+        import datetime as dt
+
+        from dgpc import core, peer_actions, users
+
+        reviewer = users.create_user(owner[0], "peer_reviewer", "가상 검토자", "ADMIN", "peer-review-only-123")
+        asker = users.create_user(requester[0], "peer_asker", "가상 요청자", "ADMIN", "peer-ask-only-123")
+        owner[1].listen()
+        requester[1].listen()
+        requester[1].sync_one(owner[2]["node_id"])
+        self.assertEqual([r["id"] for r in self.mod.shared_records(requester[0], None, "")], [rid])
+        day = (dt.date.fromisoformat(core.today_kst()) + dt.timedelta(days=7)).isoformat()
+        peer_actions.queue_action(
+            requester[0], owner[2]["node_id"], rid, "SCHEDULE",
+            {"planned_date": day, "code": "RESIDENT", "text": "가상 일정"},
+            actor={"user_id": asker, "username": "peer_asker", "role": "ADMIN"},
+        )
+        requester[1].sync_one(owner[2]["node_id"])
+        self.assertEqual(self.incoming(owner), ["PENDING"])
+        return {"user_id": reviewer, "username": "peer_reviewer", "role": "ADMIN"}, day
+
+    def incoming(self, node):
+        return [r[0] for r in node[0].execute("SELECT status FROM peer_action WHERE direction='in'")]
+
+    def review_id(self, node):
+        """화면의 받은 요청 목록에 실제로 보이는 요청 하나."""
+        from dgpc import peer_actions
+
+        (action,) = [a for a in peer_actions.list_actions(node[0]) if a["direction"] == "in"]
+        return action["id"]
+
+    def sent(self, node):
+        return [r[0] for r in node[0].execute("SELECT status FROM peer_action WHERE direction='out'")]
+
+    def test_one_way_grant_keeps_incoming_request_for_review(self):
+        from dgpc import peer_actions
+
+        x, y = self.a, self.b  # x는 y에게 전체를 주고, y는 x에게 x 담당이 아닌 동만 준다 → x가 y에게서 받을 범위가 없다.
+        x_card = self.mod.configure(
+            x[0], {"enabled": True, "label": "가상PC0", "scope": "가상B동", "host": "127.0.0.1", "port": x[2]["port"]}
+        )["card"]
+        self.mod.approve(x[0], {"card": y[2], "scope": "*", "label": "가상 A동 PC"})
+        self.mod.approve(y[0], {"card": x_card, "scope": "가상A동", "label": "가상 B동 PC"})
+        x = (x[0], x[1], x_card)
+        rid = self.create(x, "가상A동", "가상 일방 공유")["id"]
+        reviewer, day = self.schedule_request(x, y, rid)
+        x[1].sync_one(y[2]["node_id"])  # 주기 동기화와 같은 호출: y의 응답은 범위 없음(scope "")
+        self.assertEqual(self.incoming(x), ["PENDING"])
+        self.assertEqual(x[0].execute("SELECT count(*) FROM peer_action_receipt").fetchone()[0], 0)
+        y[1].sync_one(x[2]["node_id"])
+        self.assertEqual(self.sent(y), ["PENDING"])
+        result = peer_actions.decide(x[0], self.review_id(x), reviewer, True, "")
+        self.assertEqual((result["status"], result["applied"]), ("APPROVED", True))
+        self.assertEqual(x[0].execute("SELECT planned_date FROM request WHERE id=?", (rid,)).fetchone()[0], day)
+        y[1].sync_one(x[2]["node_id"])
+        self.assertEqual(self.sent(y), ["APPROVED"])
+
+    def test_no_overlap_reply_still_drops_what_came_from_that_peer(self):
+        a, b = self.a, self.b
+        self.pair()
+        rid = self.create(a, "가상A동", "가상 범위 축소")["id"]
+        self.schedule_request(a, b, rid)
+        self.mod.approve(a[0], {"card": b[2], "scope": "가상B동", "label": "가상 PC B"})  # 준 범위가 바뀌면 받은 요청도 지운다.
+        self.assertEqual(self.incoming(a), [])
+        b[1].sync_one(a[2]["node_id"])  # b가 받을 범위가 없어졌다: 사본과 그 사본으로 보낸 요청을 지운다.
+        self.assertEqual(self.mod.shared_records(b[0], None, ""), [])
+        self.assertEqual(self.sent(b), [])
+
+    def test_long_silence_keeps_incoming_request_for_review(self):
+        from dgpc import peer_actions
+
+        a, b = self.a, self.b
+        self.pair()
+        mine = self.create(a, "가상A동", "가상 오래 끊김")["id"]
+        self.create(b, "가상A동", "가상 받은 사본")
+        reviewer, day = self.schedule_request(a, b, mine)
+        a[1].sync_one(b[2]["node_id"])
+        self.assertEqual(len(self.mod.shared_records(a[0], None, "")), 1)
+        b[1].close()
+        a[0].execute("UPDATE peer_partner SET last_ok='2020-01-01T00:00:00+00:00'")
+        with patch.object(a[1]._wake, "wait", side_effect=lambda timeout: a[1]._stop.set()):
+            a[1]._loop()  # 30일 넘게 받지 못한 상대: 받은 사본만 지운다.
+        self.assertEqual(a[0].execute("SELECT count(*) FROM peer_record_received").fetchone()[0], 0)
+        self.assertEqual(self.incoming(a), ["PENDING"])
+        self.assertEqual(peer_actions.decide(a[0], self.review_id(a), reviewer, True, "")["status"], "APPROVED")
+        self.assertEqual(a[0].execute("SELECT planned_date FROM request WHERE id=?", (mine,)).fetchone()[0], day)
+
+    def test_rejected_data_is_told_apart_from_a_connection_problem(self):
+        self.pair()
+        db, runtime, card = self.a
+        remote = self.b[2]
+
+        def broken_figures(host, port, identity, certificate, query, **kwargs):
+            envelope = self.b[1].exchange(card["node_id"], query)
+            envelope["closing"]["days"] = "가상 깨진 값"
+            return envelope
+
+        with patch.object(self.mod.peer_transport, "send", side_effect=broken_figures):
+            with self.assertRaisesRegex(service.UserError, "받은 자료"):
+                runtime.sync_one(remote["node_id"])
+        peer = self.mod.status(db)["peers"][0]
+        self.assertEqual(peer["state"], "WAITING")
+        self.assertIn("받은 자료", peer["message"])
+        self.assertNotIn("주소", peer["message"])
+        with patch.object(self.mod.peer_transport, "send", side_effect=ConnectionRefusedError()):
+            with self.assertRaisesRegex(service.UserError, "기관망 주소"):
+                runtime.sync_one(remote["node_id"])
+        self.assertIn("기관망 주소", self.mod.status(db)["peers"][0]["message"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

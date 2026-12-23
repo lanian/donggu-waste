@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 import test_peer_sync as fixture
-from dgpc import area, close, core, peer_close, peer_records, peer_sync, service, store
+from dgpc import area, close, core, finance, intake, payments, peer_close, peer_records, peer_sync, service, store
 
 
 A, B = "가상A동", "가상B동"
@@ -258,6 +258,49 @@ class PeerCloseTests(unittest.TestCase):
         close.close_day(b, DAY)
         pull_b()
         self.assertEqual((self.view()["combined"]["total"], self.view()["blockers"]), (1, []))
+
+    def overrefunded(self, con):
+        """납부 → 취소 → 환불 지급 → 원래 납부 기록 정정: 납부 합계가 0보다 작은 '환불 초과 확인 필요' 접수 한 건."""
+        rid = self.request(con)
+        payments.add_payment(con, rid, {"amount": 2000, "method": "현장 카드", "paid_on": DAY})
+        paid = core.one(con, "SELECT id FROM payment WHERE request_id=?", (rid,))["id"]
+        intake.cancel_request(con, rid, "", "RESIDENT")
+        case = finance.request_refund(con, {"case_id": finance.list_refunds(con, "DRAFT")["rows"][0]["id"]})
+        reviewer = core.ACTOR.set("가상검토자")
+        try:
+            finance.approve_refund(con, case, True, "가상 확인")
+        finally:
+            core.ACTOR.reset(reviewer)
+        finance.pay_refund(con, case, {"method": "현금", "paid_on": DAY})
+        payments.void_payment(con, paid, "가상 중복 기록")
+        state = core.one(con, "SELECT paid_total, pay_status FROM request WHERE id=?", (rid,))
+        self.assertEqual((state["paid_total"], state["pay_status"]), (-2000, "OVERREFUNDED_REVIEW"))
+        return rid
+
+    def test_overrefunded_day_is_sent_received_and_closed(self):
+        self.overrefunded(self.dong)
+        manifest = peer_close.outbound(self.dong, "*")
+        day = next(d for d in manifest["days"] if d["work_date"] == DAY)
+        self.assertEqual(day["figures"][A]["paid"], -2000)
+        self.receive(manifest)
+        self.assertEqual(self.view()["sources"][0]["figures"]["paid"], -2000)
+        self.assertEqual(close.close_day(self.dong, DAY)["seq"], 1)
+        self.receive()
+        self.assertEqual((self.view()["combined"]["paid"], self.view()["blockers"]), (-2000, []))
+        for bad in ({"paid": -10**13 - 1}, {"total": -1}, {"refund_paid": -1}, {"paid": -1.0}):
+            broken = json.loads(json.dumps(manifest))
+            next(d for d in broken["days"] if d["work_date"] == DAY)["figures"][A].update(bad)
+            with self.assertRaises(peer_close.PeerDataError, msg=str(bad)):
+                self.receive(broken)
+
+    def test_overrefunded_day_does_not_stop_the_whole_exchange(self):
+        self.overrefunded(self.dong)
+        self.request(self.dong)
+        self.b[1].listen()
+        self.a[1].sync_one(self.node)
+        self.assertGreater(peer_records.received_cursor(self.hq, self.node), 0)
+        self.assertEqual(peer_sync.status(self.hq)["peers"][0]["state"], "OK")
+        self.assertEqual(len(peer_sync.shared_records(self.hq, None, "")), 2)
 
     def test_previous_close_protocol_is_explicitly_a_version_mismatch(self):
         manifest = peer_close.outbound(self.dong, "*")

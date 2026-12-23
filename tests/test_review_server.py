@@ -124,6 +124,35 @@ def restore_future_schema():
            "더 새 백업 복원 거부 시 원래 DB와 파일 상태 보존")
 
 
+def restore_over_damaged_database():
+    """지금 업무 DB가 깨져 열리지 않을 때: 키 탓으로만 안내하지 않고, 손상 파일을 옮긴 뒤에는 같은 키로 복원된다."""
+    with test_state() as directory:
+        con = store.connect(create=True)
+        try:
+            dest = store.backup_to(con, directory / "damaged.dgbak", PASSWORD)
+        finally:
+            con.close()
+        db = directory / "pc.db"
+        db.write_bytes(os.urandom(4096) + db.read_bytes()[4096:])  # 첫 쪽이 깨진 파일: 맞는 키로도 열리지 않는다
+        before = hashlib.sha256(db.read_bytes()).digest()
+        try:
+            store.restore_from(dest, PASSWORD)
+        except ValueError as error:
+            ok("DB 키" in str(error) and "손상" in str(error), f"열 수 없는 업무 DB: 키가 다르거나 손상됐다고 안내 → {error}")
+        else:
+            raise AssertionError("실패: 열 수 없는 업무 DB를 확인 없이 바꿔 넣음")
+        ok(hashlib.sha256(db.read_bytes()).digest() == before and not list(directory.glob("pc.db.before-restore-*")),
+           "복원 거부 시 손상된 파일도 그대로 둠(사람이 옮겨 보관)")
+        db.rename(directory / "pc.db.damaged-fixture")
+        result = store.restore_from(dest, PASSWORD)
+        restored = store.connect()
+        try:
+            ok(result["kept"] is None and metadata(restored)[0] == store.LATEST and (directory / "pc.db.damaged-fixture").exists(),
+               "손상 파일을 다른 이름으로 옮긴 뒤에는 같은 DB 키로 복원되고 옮긴 파일은 남음")
+        finally:
+            restored.close()
+
+
 class FailAfterExport:
     """실제 SQLCipher 내보내기가 끝난 직후 오류를 내어 롤백·파일 정리를 검사한다."""
     def __init__(self, con):
@@ -272,6 +301,7 @@ def main():
     backup_metadata()
     restore_metadata()
     restore_future_schema()
+    restore_over_damaged_database()
     export_rollback()
     export_caller_transaction()
     for change in ("중지", "암호 초기화", "팀 변경"):

@@ -189,6 +189,18 @@ class SessionRevocationTest(SessionHTTPTestCase):
             self.assertEqual(self.post(f"users/{self.worker_id}/password", {"password": "session-reset-test-123"}, self.admin_cookie)[0], 200)
             self.assert_denied_without_mutation(finish)
 
+    def test_admin_password_reset_lifts_the_login_lock(self):
+        wrong = {"password": "wrong-password-fixture"}
+        for name in ("session_worker", "session_other"):
+            for _ in range(5):
+                self.assertEqual(self.post("login", {"username": name, **wrong})[0], 400)
+        status, body, _ = self.post("login", {"username": "session_worker", "password": "session-worker-test-123"})
+        self.assertEqual(status, 400)
+        self.assertIn("여러 번 틀렸습니다", body["error"])
+        self.assertEqual(self.post(f"users/{self.worker_id}/password", {"password": "session-reset-test-123"}, self.admin_cookie)[0], 200)
+        self.login("session_worker", "session-reset-test-123")  # 운영매뉴얼: 잠기면 기다리거나 관리자가 비밀번호 재설정
+        self.assertIn("여러 번 틀렸습니다", self.post("login", {"username": "session_other", **wrong})[1]["error"])
+
     def test_logout_during_body_wait_prevents_write(self):
         with self.delayed() as finish:
             self.assertEqual(self.post("logout", cookie=self.worker_cookie)[0], 200)

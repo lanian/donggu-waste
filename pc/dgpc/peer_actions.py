@@ -100,6 +100,14 @@ def clear_peer(con, peer_id: str):
         con.execute("DELETE FROM peer_action WHERE peer_id=?", (peer_id,))
 
 
+def clear_sent(con, peer_id: str):
+    """그 상대에게서 받을 범위가 없어졌거나 오래 받지 못했을 때: 그 상대의 사본을 보고 내가 보낸 요청만 지운다.
+    그 상대가 보내 이 PC가 검토할 받은 요청은 이 PC가 그 상대에게 준 범위로 받은 것이므로 남긴다
+    (준 범위를 바꾸거나 연결을 해제할 때 clear_peer 가 지운다). 지우면 사람의 결정 없이 '반려'로 답하게 된다."""
+    with tx(con):
+        con.execute("DELETE FROM peer_action WHERE direction='out' AND peer_id=?", (peer_id,))
+
+
 # ------------------------------------------------------------------ 요청 내용 검사 (요청 PC·원본 PC가 같은 규칙으로)
 def _line(value, what: str, *, required=False, limit=MAX_TEXT) -> str:
     if value is None:

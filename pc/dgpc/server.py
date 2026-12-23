@@ -2229,6 +2229,10 @@ class Handler(BaseHTTPRequestHandler):
         for k in [k for k, v in list(SESSIONS.items()) if v["user_id"] == uid]:
             SESSIONS.pop(k, None)
             PAIRINGS.drop(k)
+        # 여러 번 틀려 잠긴 계정도 새 임시 비밀번호로 바로 들어올 수 있게 그 아이디의 실패 기록을 지운다(접속 위치별 제한은 그대로).
+        name = S.one(self.c, "SELECT username FROM app_user WHERE id=?", (uid,))["username"]
+        with FAIL_LOCK:
+            FAILS.pop(_fail_key(name), None)
         return {"ok": True}
 
     @endpoint("POST", "geocode/missing", WORK)

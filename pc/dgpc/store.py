@@ -1080,7 +1080,9 @@ def _restore_target_state(path: Path, key: str | None):
                     peer_proofs[table] = values
         return participated, purged, peer_proofs
     except dbapi.DatabaseError as error:
-        raise ValueError("DB 키(비밀번호)가 지금 업무 DB와 맞지 않습니다. 복원하지 않았습니다. 키를 확인한 뒤 다시 하세요.") from error
+        # SQLCipher는 틀린 키와 깨진 파일을 같은 오류로 알린다. 어느 쪽인지 여기서는 가릴 수 없다.
+        raise ValueError("지금 업무 DB를 열 수 없습니다. DB 키(비밀번호)가 다르거나 지금 업무 DB가 손상되었습니다. 복원하지 않았습니다. "
+                         "키를 확인한 뒤 다시 하고, 키가 맞는데도 같으면 운영매뉴얼 6장 '업무 DB가 손상됐을 때'를 따르세요.") from error
     finally:
         c.close()
 

@@ -417,6 +417,16 @@ def _int(value, top=10**13) -> int:
     return value
 
 
+def _count(key: str, value, top=10**13) -> int:
+    """집계 칸 하나. 납부 합계(paid)만 0보다 작을 수 있다: 환불을 지급한 뒤 원래 납부 기록을 정정하면
+    그 접수는 '환불 초과 확인 필요'가 되고 납부 합계가 음수다. 그날 그 동의 다른 납부가 그보다 적으면 합도 음수다."""
+    if key != "paid":
+        return _int(value, top)
+    if type(value) is not int or not -top <= value <= top:
+        _bad()
+    return value
+
+
 def _name(value) -> bool:
     return isinstance(value, str) and 0 < len(value) <= 40
 
@@ -429,7 +439,7 @@ def _clean_figures(value) -> dict:
     for name, f in value.items():
         if not isinstance(name, str) or len(name) > 40 or not isinstance(f, dict) or not isinstance(f.get("pay", {}), dict):
             _bad()
-        out[name] = {**{k: _int(f.get(k, 0)) for k in COUNTS}, "pay": {k: _int(f["pay"][k], 10**9) for k in PAY_KEYS if f.get("pay", {}).get(k)}}
+        out[name] = {**{k: _count(k, f.get(k, 0)) for k in COUNTS}, "pay": {k: _int(f["pay"][k], 10**9) for k in PAY_KEYS if f.get("pay", {}).get(k)}}
     return out
 
 
@@ -443,7 +453,7 @@ def _review_cell(cell, *, aggregate=False):
     # 여러 원본을 합한 화면 숫자는 한 PC에서 받은 집계의 상한을 넘을 수 있다.
     count_limit, pay_limit = (2**53 - 1, 2**53 - 1) if aggregate else (10**13, 10**9)
     payments = {k: _int(v, pay_limit) for k, v in pay.items()}
-    return {**{k: _int(cell[k], count_limit) for k in COUNTS}, "pay": {k: n for k, n in payments.items() if n}}
+    return {**{k: _count(k, cell[k], count_limit) for k in COUNTS}, "pay": {k: n for k, n in payments.items() if n}}
 
 
 def _review_evidence(data, reviewed):
