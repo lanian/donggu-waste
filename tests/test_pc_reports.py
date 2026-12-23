@@ -184,6 +184,36 @@ class ReportsTest(unittest.TestCase):
             self.assertEqual(report["revenue"]["totals"], {"pay_n": 2, "pay": 1300, "refund_n": 1, "refund": 200, "net": 1100})
         self.assertEqual(self.daily()["totals"]["paid"], 4800)
 
+    def test_summary_amounts_cover_every_live_request_including_those_not_collected_yet(self):
+        """요약의 계산·부과·납부는 취소가 아닌 접수 전체다. 선납하고 아직 수거 전인 접수도 들어가고, 품목 분류별 합과 같은 접수를 더한다."""
+        self.con.execute("SAVEPOINT report_before_collection")
+        try:
+            for rid, status, qty, price in (("prepaid", "RECEIVED", 2, 2500), ("waiting", "ASSIGNED", 1, 3000), ("gone", "CANCELLED", 1, 9000)):
+                self.con.execute("""INSERT INTO request
+                    (id,receipt_no,name,phone,address,spot_note,memo,planned_date,status,received_at,updated_at,cancelled_at,dong,channel)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (rid, "PRIVATE-RECEIPT-" + rid, "가상주민비공개", "01000009090", "가상주민주소비공개", "가상상세위치비공개", "가상메모비공개",
+                     "2026-12-02", status, "2026-12-01T01:00:00Z", "2026-12-01T01:00:00Z",
+                     "2026-12-01T02:00:00Z" if status == "CANCELLED" else None, "가상2동", "전화"))
+                self.con.execute("""INSERT INTO request_item
+                    (line_id,request_id,name,spec,unit,unit_label,qty,unit_price,amount,price_status)
+                    VALUES (?,?,'=가상 품목','기본','EA','개',?,?,?,'CONFIRMED')""", ("line-" + rid, rid, qty, price, price * qty))
+            self.con.execute("""INSERT INTO payment (id,request_id,kind,amount,method,paid_on,note,recorded_at,void_reason)
+                VALUES ('pay-prepaid','prepaid','PAY',5000,'현금','2026-12-01','가상납부메모비공개','2026-12-01T01:00:00Z',NULL)""")
+            report = R.stats(self.con, "2026-12-02", "2026-12-02")
+            totals = report["totals"]
+            self.assertEqual((totals["calculated"], totals["levied"], totals["paid"]), (8000, 8000, 5000))
+            self.assertEqual((totals["unpaid"], totals["amount_pending"]), (1, 0))
+            self.assertEqual(sum(row["amount"] for row in report["categories"]), totals["calculated"])
+            day = next(row for row in report["days"] if row["date"] == "2026-12-02")
+            self.assertEqual((day["calculated"], day["levied"], day["paid"]), (8000, 8000, 5000))
+            self.assertEqual([(row["calculated"], row["levied"], row["paid"]) for row in report["months"]], [(8000, 8000, 5000)])
+            self.assertEqual([(row["dong"], row["levied"], row["paid"]) for row in report["dongs"]], [("가상2동", 8000, 5000)])
+            self.assertIn("취소가 아닌 접수 전체", R.daily_report(self.con, "2026-12-02")["source_note"])
+        finally:
+            self.con.execute("ROLLBACK TO report_before_collection")
+            self.con.execute("RELEASE report_before_collection")
+
     def test_monthly_uses_full_calendar_month_and_keeps_stats_contract(self):
         report = self.monthly(basis="received")
         self.assertEqual((report["kind"], report["month"], report["start"], report["end"]),

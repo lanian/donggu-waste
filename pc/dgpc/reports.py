@@ -183,20 +183,20 @@ def stats(con, start: str, end: str, basis: str = "planned") -> dict:
         if r["status"] == "CANCELLED":
             continue
         st = derive(con, r, pre)
-        if r["status"] in ("DONE", "PARTIAL", "NOT_COLLECTED", "ON_HOLD"):
-            ps = payment_core(r, st["fee"]["final"], pre["payments"][r["id"]], pre["partial"][r["id"]], state=st)
-            if ps["calculated"] is None:
-                totals["amount_pending"] += 1
-            else:
-                totals["calculated"] += ps["calculated"]; dd["calculated"] += ps["calculated"]; mm["calculated"] += ps["calculated"]
-                totals["levied"] += ps["levied"]; dd["levied"] += ps["levied"]; mm["levied"] += ps["levied"]; dg["levied"] += ps["levied"]
-                if ps["reduction_rate"]:
-                    totals["reduction"] += ps["reduction"]; mm["reduction"] += ps["reduction"]
-                    rd = reds.setdefault(r["reduction_label"] or r["reduction_code"], {"label": r["reduction_label"] or r["reduction_code"], "rate": ps["reduction_rate"], "count": 0, "amount": 0})
-                    rd["count"] += 1; rd["amount"] += ps["reduction"]
-            totals["paid"] += ps["paid"]; dd["paid"] += ps["paid"]; mm["paid"] += ps["paid"]; dg["paid"] += ps["paid"]
-            if ps["status"] in ("UNPAID", "UNDERPAID"):
-                totals["unpaid"] += 1
+        # 금액·납부는 취소가 아닌 접수 전체를 더한다(수거 전 접수 포함). 아래 품목 분류별 금액과 같은 접수다.
+        ps = payment_core(r, st["fee"]["final"], pre["payments"][r["id"]], pre["partial"][r["id"]], state=st)
+        if ps["calculated"] is None:
+            totals["amount_pending"] += 1
+        else:
+            totals["calculated"] += ps["calculated"]; dd["calculated"] += ps["calculated"]; mm["calculated"] += ps["calculated"]
+            totals["levied"] += ps["levied"]; dd["levied"] += ps["levied"]; mm["levied"] += ps["levied"]; dg["levied"] += ps["levied"]
+            if ps["reduction_rate"]:
+                totals["reduction"] += ps["reduction"]; mm["reduction"] += ps["reduction"]
+                rd = reds.setdefault(r["reduction_label"] or r["reduction_code"], {"label": r["reduction_label"] or r["reduction_code"], "rate": ps["reduction_rate"], "count": 0, "amount": 0})
+                rd["count"] += 1; rd["amount"] += ps["reduction"]
+        totals["paid"] += ps["paid"]; dd["paid"] += ps["paid"]; mm["paid"] += ps["paid"]; dg["paid"] += ps["paid"]
+        if ps["status"] in ("UNPAID", "UNDERPAID"):
+            totals["unpaid"] += 1
         if r.get("reduction_code"):
             totals["reduction_count"] += 1
         for l in st["lines"]:
@@ -285,6 +285,8 @@ def _operational_report(con, start: str, end: str, basis: str, kind: str, period
     result["work_date" if kind == "daily" else "month"] = period
     result["source_note"] = (
         f"접수·품목·부과 금액은 {STATS_BASIS[basis]} 기준으로 고른 접수의 현재 상태를 집계합니다. "
+        "계산·감면·부과 금액과 납부 기록, 미납·부족 건수는 그 가운데 취소가 아닌 접수 전체를 더합니다. "
+        "아직 수거하지 않은 접수는 접수 때 계산한 금액이며 수거 결과에 따라 달라질 수 있습니다. "
         "수거 수량과 접수별 납부 기록은 현재 확인된 누적 값입니다. "
         "완료일은 마지막 최종 결과일이며 취소 건은 취소일을 사용합니다. "
         "별도로 표시한 기간 내 접수 건수는 접수일, 하차 기록은 작업일, 세입은 납부일이 보고 기간에 속하는 기록을 집계합니다. "
