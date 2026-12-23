@@ -341,19 +341,60 @@ jobs:
       - uses: actions/setup-python@v7
         with: { python-version: '${{ env.PYTHON_VERSION }}', cache: pip, cache-dependency-path: .github/requirements-e2e.txt }
       - run: pip install -r .github/requirements-e2e.txt   # pc/requirements.txt 와 같은 버전 + Playwright (해시 고정)
+      - name: 브라우저 캐시 키
+        id: browser-key
+        # 실행기 이미지가 바뀌면(기본 패키지 버전이 달라짐) 캐시한 패키지 파일이 맞지 않을 수 있어 이미지 판을 키에 넣는다.
+        # 캐시 내용이 잘못됐을 때는 맨 앞 번호(b1)를 올려 새로 만든다.
+        run: echo "key=e2e-browser-b1-${ImageOS:-linux}-${ImageVersion:-none}-${{ hashFiles('.github/requirements-e2e.txt') }}" >> "$GITHUB_OUTPUT"
+      - name: 브라우저 캐시 꺼내기
+        id: browser-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cache/ms-playwright
+            ~/.cache/dg-e2e-debs
+          key: ${{ steps.browser-key.outputs.key }}
       - name: Playwright Chromium 설치
-        # 실행기의 apt 저장소가 막히거나(403) 내려받기가 멈추면 이 단계가 끝나지 않는다
-        # (2026-12-22: 평소 30초인 단계가 100개 작업 중 3개꼴로 10분 넘게 멈춤).
-        # → 명령마다 시간 제한을 두고 30초 간격으로 세 번까지 시도한다. 받다 만 파일은 다음 시도에서 apt가 이어 받는다.
+        # 화면 시험 작업마다 브라우저(Playwright 서버)·의존 패키지·한글 글꼴(61MB, Ubuntu 패키지 저장소)을 내려받으면
+        # 저장소가 느린 날 작업 몇 개가 멈춘다(2026-12-22: 평소 30초인 단계가 118개 작업 중 3개꼴로 10분 넘게 멈춤).
+        # → 한 번 내려받은 브라우저와 패키지 파일(.deb)을 캐시에 두고, 캐시가 있으면 내려받지 않고 그 파일로 설치한다.
+        #   캐시의 패키지 파일은 처음 받을 때 apt가 서명을 확인한 것이고, 캐시는 이 저장소의 같은 분기(또는 main) 실행만 쓴다.
+        # → 캐시가 없거나 그것으로 설치가 안 되면 전처럼 내려받는다. 명령마다 시간 제한을 두고 30초 간격으로 세 번까지
+        #   시도한다. 받다 만 파일은 다음 시도에서 apt가 이어 받는다.
         # apt는 root로 도는 timeout 아래에서 실행한다(일반 사용자의 timeout은 sudo 아래 프로세스를 끝내지 못한다).
+        env:
+          DEBS: /home/runner/.cache/dg-e2e-debs
         run: |
+          works() {   # 브라우저가 실제로 뜨고 한글 글꼴이 있는지
+            fc-list | grep -q "Noto Sans CJK" &&
+            timeout -k 15 60 python -c "from playwright.sync_api import sync_playwright as s; p = s().start(); b = p.chromium.launch(); g = b.new_page(); g.set_content('<p>한글 확인</p>'); b.close(); p.stop()"
+          }
+          from_cache() {
+            ls "$DEBS"/*.deb > /dev/null 2>&1 || return 1
+            sudo timeout -k 15 200 apt-get install -y --no-install-recommends "$DEBS"/*.deb &&   # 저장소 목록을 새로 받지 않고 파일로 설치
+            timeout -k 15 150 python -m playwright install chromium &&   # 캐시에 있으면 내려받지 않는다
+            works
+          }
           install() {
             sudo env "PATH=$PATH" "LD_LIBRARY_PATH=${LD_LIBRARY_PATH:-}" timeout -k 15 200 python -m playwright install-deps chromium &&
             timeout -k 15 150 python -m playwright install chromium &&
             sudo timeout -k 15 200 apt-get install -y --no-install-recommends fonts-noto-cjk   # 글꼴은 화면 캡처의 한글 표시용
           }
+          if [ "${{ steps.browser-cache.outputs.cache-hit }}" = "true" ]; then
+            if from_cache; then echo "캐시로 설치했습니다."; exit 0; fi
+            echo "::warning::캐시로 설치하지 못해 내려받습니다."
+            sudo dpkg --configure -a || true
+          fi
+          echo 'APT::Keep-Downloaded-Packages "true";' | sudo tee /etc/apt/apt.conf.d/99dg-keep-debs > /dev/null   # 받은 .deb 를 지우지 않게
+          touch "$RUNNER_TEMP/before-install"
           for attempt in 1 2 3; do
-            if install; then exit 0; fi
+            if install; then
+              # 이번에 받은 패키지 파일만 모아 둔다(아래 저장 단계가 캐시에 넣는다)
+              rm -rf "$DEBS" && mkdir -p "$DEBS"
+              find /var/cache/apt/archives -maxdepth 1 -name '*.deb' -newer "$RUNNER_TEMP/before-install" -exec cp {} "$DEBS"/ \;
+              echo "모은 패키지 파일: $(ls "$DEBS" | wc -l)개, $(du -sh "$DEBS" | cut -f1)"
+              exit 0
+            fi
             echo "::warning::브라우저 설치 실패 또는 시간 초과 (${attempt}번째 시도)"
             if [ "$attempt" != 3 ]; then
               sleep 30
@@ -361,14 +402,15 @@ jobs:
             fi
           done
           exit 1
-      - name: 시험이 쓸 브라우저 지정 (CHROME)
-        # 시험은 CHROME 환경변수(기본 /usr/bin/google-chrome)로 브라우저를 고른다 → Playwright 가 받은 Chromium 으로
-        run: |
-          python - <<'EOF' >> "$GITHUB_ENV"
-          from playwright.sync_api import sync_playwright
-          with sync_playwright() as p:
-              print("CHROME=" + p.chromium.executable_path)
-          EOF
+      - name: 브라우저 캐시 넣기
+        # 작업 118개가 같은 내용을 올리지 않게 한 작업만 저장한다. 캐시가 이미 있으면 건너뛴다.
+        if: matrix.suite == 'e2e' && steps.browser-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.cache/ms-playwright
+            ~/.cache/dg-e2e-debs
+          key: ${{ steps.browser-key.outputs.key }}
       - name: 한국 시간 자정 직전이면 자정 뒤에 시작
         # 시험이 자정을 걸치면 시작할 때 만든 '오늘' 자료와 서버·브라우저의 '오늘'이 갈려 엉뚱하게 실패한다 (tests/kst_midnight.py)
         run: python tests/kst_midnight.py --margin-min 6
