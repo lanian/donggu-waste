@@ -83,7 +83,7 @@ class Maintenance(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory(prefix="dg-maintenance-case-")
         self.addCleanup(self.directory.cleanup)
-        root = Path(self.directory.name)
+        root = Path(self.directory.name).resolve()  # Windows 임시 폴더의 짧은 이름(RUNNER~1)을 긴 이름으로
         self.state = root / "선택한 자료 폴더"
         shutil.copytree(self.seed, self.state)
         shutil.rmtree(self.state / "backups", ignore_errors=True)
