@@ -320,7 +320,7 @@ async function screenDongs(arg = null) {
       h('label', { class: 'f' }, '요청 메모', F.memo), h('div', { class: 'dw-section-head' }, h('h3', {}, '수거 품목'), total), lines, picker,
       !isNew && !readonly ? h('label', { class: 'f' }, '수정 사유', why) : null, notice,
       !isNew && !readonly ? btn('접수 취소', async () => {
-        const collected = collectedRequest(request.status);
+        const collected = collectedRequest(request);
         if (collected && boot.me.role !== 'ADMIN') { toast(COLLECTED_CANCEL_BLOCKED, true); return; }
         const codes = boot.cancel_codes || { RESIDENT: '주민 요청', OTHER: '기타' }, reasons = reasonFields(codes, '취소 사유');
         const cancelled = await modal({ title: '접수 취소', ok: '취소 확정', danger: true, body: [h('p', {}, '기록을 남겨 접수를 취소합니다. 배정된 접수는 수거팀에 알려 주세요.'), collected ? h('div', { class: 'notice bad' }, COLLECTED_CANCEL_WARNING) : null, ...reasons.nodes],

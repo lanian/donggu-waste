@@ -298,8 +298,14 @@ def _reason(codes: dict, code: str | None, text: str | None, what: str) -> tuple
 
 # 이미 수거한 접수. 취소하면 납부 전액이 환불 대상이 되고 통계의 완료가 취소로 바뀌므로 운영 관리자만 취소한다.
 COLLECTED = ("DONE", "PARTIAL")
-COLLECTED_CANCEL = ("이미 수거한 접수(수거 완료·일부 수거)는 운영 관리자만 취소할 수 있습니다. "
+COLLECTED_CANCEL = ("이미 수거한 접수(수거 완료·일부 수거, 재방문 배정 포함)는 운영 관리자만 취소할 수 있습니다. "
                     "금액만 바로잡으려면 수납 기록 정정이나 일부 수거 차액 환불을 쓰세요.")
+
+
+def _collected(con, rid: str, status: str) -> bool:
+    """이미 수거한 것이 있는 접수인지. 상태 이름만 보지 않는다: 일부 수거 뒤 재방문으로 다시 배정하면 상태는 '배정'이지만
+    수거한 품목은 그대로다."""
+    return status in COLLECTED or any(line["qty_collected"] > 0 for line in derive(con, {"id": rid})["lines"])
 
 
 def _cancel(con, rid: str, code: str, text: str, full: str) -> dict:
@@ -310,7 +316,7 @@ def _cancel(con, rid: str, code: str, text: str, full: str) -> dict:
         raise UserError("접수를 찾을 수 없습니다.")
     if cur["status"] == "CANCELLED":
         raise UserError("이미 취소된 접수입니다.")
-    if cur["status"] in COLLECTED and not users.actor_is_admin(con):
+    if _collected(con, rid, cur["status"]) and not users.actor_is_admin(con):
         raise UserError(COLLECTED_CANCEL)
     act = one(con, "SELECT a.batch_id, b.crew_id, b.work_date FROM active_assignment a JOIN assignment_batch b ON b.id=a.batch_id WHERE a.request_id=?", (rid,))
     sent = dispatch_review.notice_needed(con, act)
@@ -683,7 +689,8 @@ def cancel_requests(con, ids, code: str | None = None, text: str = "") -> dict:
     ids = _ids(con, ids)
     res = {"cancelled": 0, "skipped": 0, "field_notice_needed": 0, "refund_needed": []}
     with tx(con):
-        collected = sum(one(con, "SELECT status FROM request WHERE id=?", (rid,))["status"] in COLLECTED for rid in ids)
+        statuses = {rid: one(con, "SELECT status FROM request WHERE id=?", (rid,))["status"] for rid in ids}
+        collected = sum(status != "CANCELLED" and _collected(con, rid, status) for rid, status in statuses.items())
         if collected and not users.actor_is_admin(con):
             raise UserError(f"고른 접수 가운데 {collected}건은 이미 수거했습니다. 아무것도 취소하지 않았습니다. " + COLLECTED_CANCEL)
         for rid in ids:

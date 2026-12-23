@@ -416,7 +416,7 @@ async function screenRequest(id, focusField = '') {
     }
   }, msg);
   const cancel = wrap(async () => {
-    const paid = r.payment ? r.payment.paid : 0, collected = collectedRequest(r.status);
+    const paid = r.payment ? r.payment.paid : 0, collected = collectedRequest(r);
     if (collected && boot.me.role !== 'ADMIN') throw new Error(COLLECTED_CANCEL_BLOCKED);
     const res = await reasonDlg('접수 취소', boot.cancel_codes, { ok: '취소 기록', danger: true, label: '취소 사유',
       lead: [h('p', {}, '기록은 지워지지 않습니다.'), collected ? h('div', { class: 'notice bad' }, COLLECTED_CANCEL_WARNING) : null, paid > 0 ? h('div', { class: 'notice bad' }, `납부 기록 ${won(paid)}이 있습니다. 취소하면 '환불 필요'로 표시되고 마감 수납 확인 목록에 나옵니다.`) : null,

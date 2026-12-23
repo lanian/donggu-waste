@@ -15,12 +15,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "pc"))
-from dgpc import area, core as C, dong_work, intake, numbered_labels as NL, payments, pc_collection, store, users  # noqa: E402
+from dgpc import area, assign, core as C, devices, dong_work, intake, numbered_labels as NL, payments, pc_collection, store, users  # noqa: E402
 from dgpc.derive import payment_status  # noqa: E402
 from dgpc.fees import FEE_ROWS  # noqa: E402
 
 DONG = "가상취소동"
-DAY = "2026-06-10"
+DAY, REVISIT = "2026-06-10", "2026-06-11"
 PASSWORD = "Virtual-Pass-2026!"
 
 
@@ -108,6 +108,25 @@ class CancelCollected(unittest.TestCase):
         self.assertEqual((self.status(waiting), self.status(done)), ("RECEIVED", "DONE"))
         self.as_user("virtual.admin")
         self.assertEqual(intake.cancel_requests(self.con, [waiting, done], "RESIDENT", "주민 요청")["cancelled"], 2)
+
+    def test_partial_request_assigned_again_for_a_revisit_is_still_collected(self):
+        """일부 수거 뒤 재방문으로 다시 배정하면 상태는 '배정'이지만 수거한 물건은 그대로다. 상태 이름만 보고 풀어 주면 안 된다."""
+        partial, also = self.request(1), self.request(1)
+        crew = devices.save_crew(self.con, {"name": "가상 재방문팀"})
+        assign.confirm_plan(self.con, REVISIT, {crew: [{"request_id": partial}, {"request_id": also}]})
+        self.assertEqual((self.status(partial), self.status(also)), ("ASSIGNED", "ASSIGNED"))
+        self.as_user("virtual.intake")
+        with self.assertRaises(C.UserError) as caught:
+            intake.cancel_request(self.con, partial, "가상 사유", "OTHER")
+        self.assertIn("운영 관리자", str(caught.exception))
+        with self.assertRaises(C.UserError) as caught:
+            intake.cancel_requests(self.con, [partial, also], "OTHER", "가상 사유")
+        self.assertIn("2건", str(caught.exception))
+        self.assertEqual((self.status(partial), self.status(also)), ("ASSIGNED", "ASSIGNED"))
+        self.assertTrue(any(line["qty_collected"] > 0 for line in intake.get_request(self.con, partial)["state"]["lines"]),
+                        "화면도 수거 수량으로 같은 판단을 한다")
+        self.as_user("virtual.admin")
+        self.assertTrue(intake.cancel_request(self.con, partial, "결과가 잘못 들어옴", "OTHER")["refund_needed"])
 
     def test_dong_staff_cannot_cancel_collected_request(self):
         done = self.request(3)

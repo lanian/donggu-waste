@@ -427,8 +427,9 @@ function promptDlg(title, label, opts = {}) {
 }
 // 사유 코드 고르기 + 직접 입력 (기타는 글 필수)
 // 이미 수거한 접수(수거 완료·일부 수거)는 운영 관리자만 취소한다. 서버(intake._cancel)가 같은 규칙으로 막고, 화면은 사유를 적기 전에 알려 준다.
-const collectedRequest = (status) => status === 'DONE' || status === 'PARTIAL';
-const COLLECTED_CANCEL_BLOCKED = '이미 수거한 접수(수거 완료·일부 수거)는 운영 관리자만 취소할 수 있습니다. 금액만 바로잡으려면 수납 기록 정정이나 일부 수거 차액 환불을 쓰세요.';
+// 상태 이름만 보지 않는다: 일부 수거 뒤 재방문으로 다시 배정하면 상태는 '배정'이지만 수거한 품목(state.lines)은 그대로다.
+const collectedRequest = (r) => r.status === 'DONE' || r.status === 'PARTIAL' || ((r.state && r.state.lines) || []).some((l) => l.qty_collected > 0);
+const COLLECTED_CANCEL_BLOCKED = '이미 수거한 접수(수거 완료·일부 수거, 재방문 배정 포함)는 운영 관리자만 취소할 수 있습니다. 금액만 바로잡으려면 수납 기록 정정이나 일부 수거 차액 환불을 쓰세요.';
 const COLLECTED_CANCEL_WARNING = '이미 수거한 접수입니다. 취소하면 수거 결과가 취소로 바뀌고 납부 기록 전액이 환불 대상이 됩니다. 수거 결과가 다른 접수에 잘못 들어온 경우처럼 꼭 필요할 때만 취소하세요.';
 function reasonFields(codes, label = '사유') {
   const sel = h('select', {}, h('option', { value: '' }, `(${label} 고르기)`), ...Object.entries(codes).map(([k, t]) => h('option', { value: k }, k === 'OTHER' ? '기타(직접 입력)' : t)));
