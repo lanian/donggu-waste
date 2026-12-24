@@ -195,6 +195,22 @@ class CollectionTraceTests(unittest.TestCase):
         self.mobile(checked=True, qty=2, day="2026-06-02", start=None)
         self.assertEqual(self.unchecked(), [], "다른 휴대폰의 기록은 쓰지 않는다")
 
+    def test_old_app_missing_sticker_is_used_once_and_the_last_note_counts(self):
+        def note(seq, result, day):
+            self.add(seq, "STICKER_CHECK", {"line_id": "chair", "result": result}, day)
+        note(1, "MISSING", "2026-06-01")
+        self.mobile(checked=True, qty=1, day="2026-06-02", start=None)
+        self.mobile(checked=True, qty=2, day="2026-06-03", start=None)
+        self.assertEqual([(s["date"], bool(s.get("unchecked"))) for s in self.trace()["segments"]], [("2026-06-02", True), ("2026-06-03", False)],
+                         "이미 결과를 저장한 뒤의 수거까지 보류하지 않는다")
+        for later in ("2026-06-02", "2026-06-03"):  # 적은 날과 같은 날 저장, 하루 지나 저장
+            with self.subTest(later=later):
+                self.events = []
+                note(1, "MISSING", "2026-06-01")
+                note(2, "OK", "2026-06-02")
+                self.mobile(checked=True, qty=1, day=later, start=None)
+                self.assertEqual(self.unchecked(), [], "나중에 확인으로 바꿨으면 보류하지 않는다")
+
     def test_out_of_order_import_reconstructs_phone_sequence(self):
         self.result(1, 1)
         self.result(3, 3, "2026-06-02")

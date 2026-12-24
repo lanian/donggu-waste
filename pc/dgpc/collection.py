@@ -113,7 +113,11 @@ def trace_pure(items: list[dict], events: list[dict], links: list[dict] | None =
             # 이전 방문의 실물 확인이 재방문 추가분까지 승인하지 않도록 방문마다 소진한다.
             checked = checks.pop(origin, {})
             ranged = "labels_from" in body
-            stale = set() if ranged else {lid for noted, notes in checks.items() if noted[0] == stream for lid, passed in notes.items() if not passed}
+            stale = {}
+            if not ranged:  # 품목마다 마지막 기록만 보고, 이 결과에서 소진한다
+                for noted in [key for key in checks if key[0] == stream]:
+                    stale.update(checks.pop(noted))
+                stale.update(checked)
             started = body["labels_from"] if ranged and isinstance(body["labels_from"], dict) else {}
             for lid, passed in checked.items():
                 if passed:
@@ -128,7 +132,7 @@ def trace_pure(items: list[dict], events: list[dict], links: list[dict] | None =
                 if after > before:
                     segments[lid].append({"line_id": lid, "start": before, "end": after, "qty": after - before,
                                           "at": at, "date": C._kst_date(at), "source_event": event["event_id"], "order": ordinal})
-                    if event.get("mobile") and not (confirmed and (first is not None and before >= first if ranged else lid not in stale)):
+                    if event.get("mobile") and not (confirmed and (first is not None and before >= first if ranged else stale.get(lid, True))):
                         segments[lid][-1]["unchecked"] = True
                 elif after < before:
                     retirements.append({"line_id": lid, "start": after, "end": before, "order": ordinal,
