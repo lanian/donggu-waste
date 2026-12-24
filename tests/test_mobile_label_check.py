@@ -99,10 +99,12 @@ def check_after_saving_is_recorded(browser, url):
         ctx.close()
 
 
-def trace_unchecked(page):
-    """저장된 기록을 실제 PC 규칙(collection.trace_pure)으로 읽었을 때 실물 확인이 빠진 개수."""
+def trace_unchecked(page, earlier=()):
+    """저장된 기록을 실제 PC 규칙(collection.trace_pure)으로 읽었을 때 실물 확인이 빠진 개수. earlier=전날 이 휴대폰이 보낸 기록(종류, 내용)."""
     events = page.evaluate("""async () => (await (await import('./store.js')).getSecure('state')).events""")
     items = [{"line_id": "line-1", "name": "가상 의자", "unit_price": 1000, "price_status": "CONFIRMED"}]
+    events = [{**events[0], "event_id": f"earlier-{n}", "seq": n - len(earlier), "kind": kind, "body": body, "ts": "2026-01-01T01:00:00Z"}
+              for n, (kind, body) in enumerate(earlier)] + events
     trace = collection.trace_pure(items, [{"event_id": e["event_id"], "device_id": "phone", "gen": e["gen"], "device_seq": e["seq"], "kind": e["kind"],
         "body_json": json.dumps(e["body"]), "device_ts": e["ts"], "imported_at": e["ts"], "mobile": 1, "assign_ver": e["assign_ver"]} for e in events])
     return sum(s["qty"] for s in trace["segments"] if s.get("unchecked"))
@@ -172,26 +174,44 @@ def check_says_where_this_collection_started(browser, url):
         ctx.close()
 
 
+def mark(page, name, then=None):
+    """품목별 스티커 확인을 누르고 저장될 때까지 기다린다."""
+    options = page.locator("#st-result .sticker-options")
+    if options.get_attribute("open") is None:
+        options.locator("summary").click()
+    page.get_by_role("group", name="가상 의자 스티커·신고필증", exact=True).get_by_role("button", name=name, exact=True).click()
+    if then:
+        page.get_by_role("dialog").get_by_role("button", name=then, exact=True).click()
+    page.wait_for_function("""async result => (await import('./core.js')).st.events.filter(e => e.kind === 'STICKER_CHECK').at(-1)?.body.result === result""",
+                           arg="OK" if name == "확인" else "MISSING")
+    page.evaluate("async () => { await (await import('./core.js')).saving; }")
+
+
+def sticker_ok_without_loading_confirms_nothing_earlier(browser, url):
+    print("\n— 싣지 않고 스티커만 확인으로 적은 재방문 —")
+    ctx, page, _, _ = open_stop(browser, url, qty=3, prior=1)
+    try:
+        mark(page, "확인")
+        page.get_by_role("button", name="보류", exact=True).click()
+        page.get_by_role("button", name="보류로 저장", exact=True).click()
+        expect(page.get_by_text("저장된 결과: 보류", exact=False)).to_be_visible()
+        # 전날 1개를 수량만 적고 결과는 저장하지 않았다: 오늘 결과와 함께 확정되지만 오늘 확인한 것은 아니다
+        ok(trace_unchecked(page, [("ITEM_RESULT", {"line_id": "line-1", "qty_confirmed": 3, "qty_collected": 1})]) == 1,
+           "오늘 싣지 않았으면 전날 저장하지 않은 1개까지 확인된 것으로 보내지 않는다")
+    finally:
+        ctx.close()
+
+
 def item_marked_ok_after_missing(browser, url):
     print("\n— 스티커 없음으로 적은 품목 —")
     ctx, page, check, done = open_stop(browser, url)
     try:
-        def mark(name, then=None):
-            options = page.locator("#st-result .sticker-options")
-            if options.get_attribute("open") is None:
-                options.locator("summary").click()
-            page.get_by_role("group", name="가상 의자 스티커·신고필증", exact=True).get_by_role("button", name=name, exact=True).click()
-            if then:
-                page.get_by_role("dialog").get_by_role("button", name=then, exact=True).click()
-            page.wait_for_function("""async result => (await import('./core.js')).st.events.filter(e => e.kind === 'STICKER_CHECK').at(-1)?.body.result === result""",
-                                   arg="OK" if name == "확인" else "MISSING")
-            page.evaluate("async () => { await (await import('./core.js')).saving; }")
-        mark("없음", "그래도 수거")
+        mark(page, "없음", "그래도 수거")
         check.check()
         done.click()
         expect(page.get_by_text("저장된 결과: 수거 완료", exact=False)).to_be_visible()
         ok(trace_unchecked(page) == 2, "전체 확인을 표시해도 없음으로 적은 품목은 PC에서 보류")
-        mark("확인")
+        mark(page, "확인")
         page.get_by_role("button", name="수거 완료", exact=False).first.click()
         page.wait_for_function("async () => (await import('./core.js')).st.events.filter(e => e.kind === 'ATTEMPT').length === 2")
         page.evaluate("async () => { await (await import('./core.js')).saving; }")
@@ -232,6 +252,7 @@ def main():
         try:
             for case in (c for c in (tick_survives_redraw, quantity_change_needs_a_new_check, check_after_saving_is_recorded, saved_check_does_not_cover_more_items,
                          check_right_after_tapping_the_quantity, check_says_where_this_collection_started, item_marked_ok_after_missing,
+                         sticker_ok_without_loading_confirms_nothing_earlier,
                          earlier_load_is_not_confirmed_by_an_empty_visit, nothing_collected_has_nothing_to_check)
                          if not sys.argv[1:] or c.__name__ in sys.argv[1:]):
                 case(browser, url)

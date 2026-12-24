@@ -776,10 +776,9 @@ async function screenStop(id) {
   const checkedVisit = (body, now, before = now) => {
     const loaded = (x) => x.lines.some((l) => l.qty_collected > priorQty(stop, l));
     const seen = labelsSaved ? labelBasis(d) : ticks.get(id);
-    if (!loaded(now)) return body;
-    // 품목별 스티커 확인도 같은 범위로 본다
+    // 품목별 스티커 확인도 같은 범위로 본다. 이번에 실은 것이 없으면 빈 범위를 보내 앞서 실은 것까지 확인된 것으로 보지 않게 한다
     if (Object.keys(now.stickers).length) body = { ...body, labels_from: labelsFrom(now) };
-    if (!seen) return body;
+    if (!loaded(now) || !seen) return body;
     if (seen === labelBasis(now) || (!labelsSaved && !loaded(before) && seen === labelBasis(before))) return { ...body, labels_checked: true, labels_from: labelsFrom(now) };
     ticks.set(id, null);
     return body;

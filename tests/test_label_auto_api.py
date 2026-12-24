@@ -1,10 +1,16 @@
 """실제 서명 결과 반영과 동별 번호 배정·권한을 함께 검사한다."""
+import hashlib
+import json
+import os
 import unittest
 import datetime as dt
 import uuid
+import zlib
+
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 import test_label_usage_api as fixture
-from dgpc import area, close, core as C, official_forms, server as SV
+from dgpc import area, close, core as C, official_forms, results, server as SV
 
 
 class LabelAutoAPITests(fixture.UsageHTTPCase):
@@ -93,6 +99,26 @@ class LabelAutoAPITests(fixture.UsageHTTPCase):
         again = self.post("import/result", seal([event("ATTEMPT", {"outcome": "DONE", "labels_checked": True, "labels_from": {line: 0}})]), self.admin_cookie)[1]
         self.assertEqual((again["applied"], again["labels_pending"]), (1, 2))
         self.assertEqual(self.con.execute("SELECT count(*) FROM numbered_label_event WHERE action='USE'").fetchone()[0], 0)
+
+    def test_solo_backup_check_follows_the_item_when_its_row_id_is_replaced(self):
+        """단독 백업의 품목 행 ID가 PC에 이미 있어 새 ID로 바뀌어도, 휴대폰에서 확인한 범위는 그 품목을 따라간다."""
+        self.receive_collection_stock()
+        r, line = self.request(qty=2)
+        item, rid, ts = r["items"][0], str(uuid.uuid4()), C.now()
+        def event(seq, kind, body):
+            return {"event_id": str(uuid.uuid4()), "seq": seq, "request_id": rid, "kind": kind, "body": body, "ts": ts}
+        state = {"mode": "SOLO", "requests": [{"request_id": rid, "receipt_no": "DG-20260802-0001", "name": "가상겹침", "phone": "01000007402",
+            "address": "가상시 동구 예시로 10", "dong": r["dong"], "status": "RECEIVED",
+            "items": [{"line_id": line, "fee_rate_id": item["fee_rate_id"], "name": item["name"], "spec": item["spec"], "qty": 2}]}],
+            "events": [event(1, "ITEM_RESULT", {"line_id": line, "line_kind": "RECEIVED", "qty_confirmed": 2, "qty_collected": 2, "reason": ""}),
+                       event(2, "ATTEMPT", {"outcome": "DONE", "labels_checked": True, "labels_from": {line: 0}})]}
+        salt, iv = os.urandom(16), os.urandom(12)
+        comp = zlib.compressobj(wbits=-15)
+        plain = comp.compress(json.dumps({"format": "dg.backup/1", "created_at": ts, "state": state, "photos": {}}).encode()) + comp.flush()
+        key = hashlib.pbkdf2_hmac("sha256", b"solo-pass-1", salt, 600000, 32)
+        saved = results.import_solo(self.con, b"DGB1" + salt + iv + AESGCM(key).encrypt(iv, plain, b"DGB1"), "solo-pass-1")
+        self.assertEqual((saved["requests"], saved["lines_renumbered"]), (1, 1))
+        self.assertEqual((saved["labels_assigned"], saved["labels_pending"]), (2, 0))
 
     def test_pending_list_is_optional_read_only_and_scoped_by_dong(self):
         dong = area.get_dong(self.con, "충장동")

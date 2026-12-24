@@ -829,6 +829,8 @@ def import_solo(con, raw: bytes, password: str, crew_id: str | None = None, prev
                 continue
             if (e["request_id"], body.get("line_id")) in line_map:
                 body = {**body, "line_id": line_map[(e["request_id"], body["line_id"])]}
+            if isinstance(body.get("labels_from"), dict):  # 배출표 확인 범위도 품목 행 ID로 적혀 있다
+                body = {**body, "labels_from": {line_map.get((e["request_id"], lid), lid): start for lid, start in body["labels_from"].items()}}
             kind = str(e.get("kind") or "?")[:40]
             private_event = e["request_id"] in purgedids and kind in ("FIELD_INTAKE", "CORRECTION", "CANCEL_REQUEST", "FIELD_MEMO", "LOCATION_FIX", "PHOTO_META")
             if private_event:
