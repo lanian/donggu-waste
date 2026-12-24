@@ -64,6 +64,7 @@ def trace_pure(items: list[dict], events: list[dict], links: list[dict] | None =
     마지막 구간부터 줄이며, 다음 증가분은 새 수거일에 남긴다. 수량만큼 배열을 만들지 않는다.
     실물 확인을 빠뜨린 구간(unchecked)은 같은 휴대폰이 같은 날 확인해 다시 저장하면 풀린다. 단, 휴대폰이 알려 준
     범위(labels_from: 품목별 이번 수거가 시작한 순서)만 푼다. 범위가 없으면 어디까지 확인했는지 알 수 없어 풀지 않는다.
+    새 구간도 범위보다 앞에서 시작하면(전에 수량만 적고 확정하지 않은 분) 보류한다. 범위가 없던 옛 앱의 새 구간은 확인으로 본다.
     스티커를 '없음·불일치'로 적은 품목은 그날 전체 확인으로 풀지 않고 그 품목의 확인(STICKER_CHECK OK)을 기다린다.
     """
     by = {i["line_id"]: {"line_id": i["line_id"], "kind": "RECEIVED", "name": i["name"], "spec": i.get("spec") or "",
@@ -99,7 +100,8 @@ def trace_pure(items: list[dict], events: list[dict], links: list[dict] | None =
             checked = checks.pop(stream, {})
             source_orders[event["event_id"]] = ordinal
             origin = origins[event["event_id"]] = (stream, C._kst_date(at))
-            started = body.get("labels_from") if isinstance(body.get("labels_from"), dict) else {}
+            ranged = "labels_from" in body
+            started = body["labels_from"] if ranged and isinstance(body["labels_from"], dict) else {}
             for lid, passed in checked.items():
                 if passed:
                     denied.pop((stream, lid), None)
@@ -108,10 +110,12 @@ def trace_pure(items: list[dict], events: list[dict], links: list[dict] | None =
             for lid, metadata in by.items():
                 before, after = metadata["qty_collected"], pending[lid]
                 confirmed = denied.get((stream, lid)) != origin and (checked.get(lid) or body.get("labels_checked") is True)
+                first = started.get(lid)
+                first = first if type(first) is int and first >= 0 else None
                 if after > before:
                     segments[lid].append({"line_id": lid, "start": before, "end": after, "qty": after - before,
                                           "at": at, "date": C._kst_date(at), "source_event": event["event_id"], "order": ordinal})
-                    if event.get("mobile") and not confirmed:
+                    if event.get("mobile") and not (confirmed and (not ranged or first is not None and before >= first)):
                         segments[lid][-1]["unchecked"] = True
                 elif after < before:
                     retirements.append({"line_id": lid, "start": after, "end": before, "order": ordinal,
@@ -121,9 +125,9 @@ def trace_pure(items: list[dict], events: list[dict], links: list[dict] | None =
                     if segments[lid] and segments[lid][-1]["end"] > after:
                         last = segments[lid][-1]
                         last["end"], last["qty"] = after, after - last["start"]
-                if event.get("mobile") and confirmed and type(started.get(lid)) is int:
+                if event.get("mobile") and confirmed and first is not None:
                     for segment in segments[lid]:
-                        if origins[segment["source_event"]] == origin and segment["start"] >= started[lid]:
+                        if origins[segment["source_event"]] == origin and segment["start"] >= first:
                             segment.pop("unchecked", None)
                 metadata["qty_collected"] = after
     for link in links or []:

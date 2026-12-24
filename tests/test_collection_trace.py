@@ -92,12 +92,28 @@ class CollectionTraceTests(unittest.TestCase):
         self.assertEqual((self.unchecked(), self.trace()["total"]), ([], 2))
 
     def test_check_of_another_day_phone_or_addition_does_not_settle_the_earlier_collection(self):
-        for later in ({"day": "2026-06-02"}, {"device": "phone-b", "gen": "g-b"}, {"qty": 3, "start": 2}, {"start": 2}, {"start": None}, {"start": "0"}):
+        for later in ({"day": "2026-06-02"}, {"device": "phone-b", "gen": "g-b"}, {"qty": 3, "start": 2}, {"start": 2}, {"start": None}, {"start": "0"}, {"start": -1}):
             with self.subTest(later=later):
                 self.events = []
                 self.mobile(qty=2)
                 self.mobile(checked=True, **later)
                 self.assertEqual(self.unchecked(), [2])
+
+    def test_check_does_not_settle_quantity_left_unfinalized_before_its_range(self):
+        """전날 수량만 적고 결과를 저장하지 않은 1개는 다음 날 결과와 한 구간이 된다. 휴대폰이 2개째부터 확인했다고 했으면 보류한다."""
+        for check in ({"checked": True}, {"sticker": "OK"}):
+            for start, held in ((1, [2]), (-1, [2]), ("0", [2]), (0, []), (None, [])):
+                with self.subTest(check=check, start=start):
+                    self.events = []
+                    self.add(1, "ITEM_RESULT", {"line_id": "chair", "qty_confirmed": 3, "qty_collected": 1})
+                    self.mobile(qty=2, day="2026-06-02", start=start, **check)
+                    self.assertEqual((self.unchecked(), self.trace()["total"]), (held, 2))
+
+    def test_check_does_not_settle_an_item_outside_its_range(self):
+        self.items.append({**self.items[0], "line_id": "desk", "name": "가상 책상"})
+        self.add(1, "ITEM_RESULT", {"line_id": "chair", "qty_confirmed": 3, "qty_collected": 1})
+        self.mobile(checked=True, qty=2, line="desk", day="2026-06-02")
+        self.assertEqual([(s["line_id"], bool(s.get("unchecked"))) for s in self.trace()["segments"]], [("chair", True), ("desk", False)])
 
     def test_check_after_loading_more_in_the_same_visit_covers_the_whole_visit(self):
         """휴대폰의 '이번 수거 수량'은 그 목록에서 실은 전체다. 1개 저장 → 2개로 늘리고 확인하면 2개를 확인한 것이다."""
