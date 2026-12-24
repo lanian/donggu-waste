@@ -83,6 +83,17 @@ class LabelAutoAPITests(fixture.UsageHTTPCase):
         self.assertEqual(close.day_summary(self.con, today)["labels_pending"], 0)
         self.assertEqual(self.con.execute("SELECT count(*) FROM numbered_label_event WHERE action='USE'").fetchone()[0], 2)
 
+    def test_missing_sticker_stays_on_hold_after_the_general_check_is_saved_again(self):
+        self.receive_collection_stock()
+        r, line = self.request(qty=2)
+        seal, event = self.phone(r)
+        self.post("import/result", seal([event("STICKER_CHECK", {"line_id": line, "result": "MISSING", "decision": "COLLECT"}),
+                                         event("ITEM_RESULT", {"line_id": line, "qty_confirmed": 2, "qty_collected": 2}),
+                                         event("ATTEMPT", {"outcome": "DONE", "labels_checked": True})]), self.admin_cookie)
+        again = self.post("import/result", seal([event("ATTEMPT", {"outcome": "DONE", "labels_checked": True})]), self.admin_cookie)[1]
+        self.assertEqual((again["applied"], again["labels_pending"]), (1, 2))
+        self.assertEqual(self.con.execute("SELECT count(*) FROM numbered_label_event WHERE action='USE'").fetchone()[0], 0)
+
     def test_pending_list_is_optional_read_only_and_scoped_by_dong(self):
         dong = area.get_dong(self.con, "충장동")
         other = area.get_dong(self.con, "동명동")

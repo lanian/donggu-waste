@@ -57,15 +57,19 @@ class CollectionTraceTests(unittest.TestCase):
         self.result(7, 2, "2026-06-04")
         self.assertEqual([(s["date"], s["qty"]) for s in self.trace()["segments"]], [("2026-06-01", 1), ("2026-06-04", 1)])
 
-    def mobile(self, *, checked=False, qty=None, day="2026-06-01", line="chair", **kw):
+    def mobile(self, *, checked=False, qty=None, day="2026-06-01", line="chair", ver=1, sticker=None, **kw):
         """휴대폰이 저장한 결과 한 번. qty를 주면 수량도 함께 저장한다."""
         seq = len(self.events) + 1
         if qty is not None:
             self.add(seq, "ITEM_RESULT", {"line_id": line, "qty_confirmed": 3, "qty_collected": qty}, day, **kw)
             seq += 1
+        if sticker:
+            self.add(seq, "STICKER_CHECK", {"line_id": line, "result": sticker}, day, **kw)
+            seq += 1
         self.add(seq, "ATTEMPT", {"outcome": "PARTIAL", **({"labels_checked": True} if checked else {})}, day, **kw)
         for event in self.events:
             event["mobile"] = 1
+            event.setdefault("assign_ver", ver)
 
     def unchecked(self):
         return [s["qty"] for s in self.trace()["segments"] if s.get("unchecked")]
@@ -88,12 +92,29 @@ class CollectionTraceTests(unittest.TestCase):
         self.assertEqual((self.unchecked(), self.trace()["total"]), ([], 2))
 
     def test_check_of_another_day_phone_or_addition_does_not_settle_the_earlier_collection(self):
-        for later in ({"day": "2026-06-02"}, {"device": "phone-b", "gen": "g-b"}, {"qty": 3}):
+        for later in ({"day": "2026-06-02"}, {"device": "phone-b", "gen": "g-b"}, {"qty": 3, "ver": 2}):
             with self.subTest(later=later):
                 self.events = []
                 self.mobile(qty=2)
                 self.mobile(checked=True, **later)
                 self.assertEqual(self.unchecked(), [2])
+
+    def test_check_after_loading_more_in_the_same_visit_covers_the_whole_visit(self):
+        """휴대폰의 '이번 수거 수량'은 그 목록에서 실은 전체다. 1개 저장 → 2개로 늘리고 확인하면 2개를 확인한 것이다."""
+        self.mobile(qty=1)
+        self.mobile(checked=True, qty=2)
+        self.assertEqual((self.unchecked(), self.trace()["total"]), ([], 2))
+
+    def test_general_check_does_not_settle_an_item_recorded_as_missing_its_sticker(self):
+        for result in ("MISSING", "MISMATCH"):
+            with self.subTest(result=result):
+                self.events = []
+                self.mobile(checked=True, qty=2, sticker=result)
+                self.assertEqual(self.unchecked(), [2])
+                self.mobile(checked=True)
+                self.assertEqual(self.unchecked(), [2], "없음·불일치로 적은 품목은 그 품목을 다시 확인해야 한다")
+                self.mobile(sticker="OK")
+                self.assertEqual(self.unchecked(), [])
 
     def test_out_of_order_import_reconstructs_phone_sequence(self):
         self.result(1, 1)

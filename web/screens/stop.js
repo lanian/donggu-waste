@@ -736,7 +736,7 @@ async function screenStop(id) {
     if (!current()) return;
     ui.tried = null; ui.outcomeMsg = '';
     if (ui.photoThen?.id === id) delete ui.photoThen;
-    savedResult(await addEvent(stop, 'ATTEMPT', checkedVisit(body)), '', k);
+    savedResult(await addEvent(stop, 'ATTEMPT', checkedVisit(body, d)), '', k);
   };
   const outMsg = h('p', { class: 'msg err', role: 'alert' }, ui.outcomeMsg && ui.tried === id ? ui.outcomeMsg : '');
   // 저장한 결과가 지금 기록과 맞으면 결과 단추 4개를 선택형으로 그린다: 저장된 것만 ✓ + 선택 모양(aria-pressed), 큰 주 단추 없음.
@@ -744,7 +744,7 @@ async function screenStop(id) {
   const chosen = d.outcome && resultConfirmed ? d.outcome : null;
   if (!labelTicks.has(source)) labelTicks.set(source, new Map());
   const ticks = labelTicks.get(source), loadedNow = d.lines.some((l) => l.qty_collected > priorQty(stop, l));
-  if (chosen) ticks.delete(id);
+  if (chosen && (d.labelsChecked || !loadedNow || ticks.get(id))) ticks.delete(id); // 풀린 안내(null)는 다시 확인할 때까지 남긴다
   else if (!resultUnsaved && ticks.get(id) && ticks.get(id) !== labelBasis(d)) ticks.set(id, null);
   const labelsSaved = !!chosen && d.labelsChecked;
   const labelsChecked = h('input', { type: 'checkbox', checked: labelsSaved || !!ticks.get(id),
@@ -758,14 +758,27 @@ async function screenStop(id) {
     savedResult(await addEvent(stop, 'ATTEMPT', { outcome: now.outcome, ...(now.noPhotoReason ? { no_photo_reason: now.noPhotoReason } : {}), labels_checked: true }),
       '(배출표 확인)', now.outcome);
   });
-  labelsChecked.addEventListener('change', () => {
-    if (chosen) saveLabelCheck();
-    else if (labelsChecked.checked) { ticks.set(id, labelBasis(deriveStop(stop, st.events))); labelNote.hidden = true; }
-    else ticks.delete(id);
+  labelsChecked.addEventListener('change', async () => {
+    if (chosen) { saveLabelCheck(); return; }
+    if (!labelsChecked.checked) { ticks.delete(id); return; }
+    ticks.set(id, labelBasis(deriveStop(stop, st.events))); labelNote.hidden = true;
+    await flushSteps(); // 방금 누른 수량이 아직 저장 전이면 그 수량까지 보고 표시한 것이다
+    if (!owned()) return;
+    const basis = labelBasis(deriveStop(stop, st.events));
+    if (ticks.get(id) !== basis) { ticks.set(id, basis); if (location.hash === route) await render(); }
   });
   const labelNote = h('p', { class: 'small warn', role: 'status' }, '수량이 바뀌어 배출표 확인 표시를 풀었습니다. 실물을 다시 확인하고 표시해 주세요.');
   labelNote.hidden = ticks.get(id) !== null;
-  const checkedVisit = (body) => labelsChecked.checked ? { ...body, labels_checked: true } : body;
+  // 확인은 표시한 때의 수량에만 붙인다. now=저장할 수량, before=[전부 실음]으로 채우기 전 수량.
+  // 아무것도 싣기 전에 표시하고 [전부 실음]을 누른 것은 채운 수량 전체를 확인한 것이다. 그 밖에 수량이 달라졌으면 붙이지 않고 다시 묻는다.
+  const checkedVisit = (body, now, before = now) => {
+    const loaded = (x) => x.lines.some((l) => l.qty_collected > priorQty(stop, l));
+    const seen = labelsSaved ? labelBasis(d) : ticks.get(id);
+    if (!seen || !loaded(now)) return body;
+    if (seen === labelBasis(now) || (!labelsSaved && !loaded(before) && seen === labelBasis(before))) return { ...body, labels_checked: true };
+    ticks.set(id, null);
+    return body;
+  };
   const choiceLabel = (k, text) => (chosen === k ? [h('span', { class: 'sel-mark', 'aria-hidden': 'true' }, '✓ '), text] : text);
   const outcome = h('section', { class: 'card' }, h('h2', { id: 'st-result-title', tabindex: '-1' }, '수거 결과', d.outcome ? h('span', { class: 'hint ' + (chosen ? 'ok' : 'warn') },
     (resultUnsaved ? ' — 저장 대기: ' : d.resultNeedsConfirmation ? ' — 결과 재확인 필요: ' : ' — 저장됨: ') + LABEL.outcome[d.outcome]) : null),
@@ -794,8 +807,8 @@ async function screenStop(id) {
       const after = await fillAll();
       if (!after || !current()) return;
       const left = after.lines.filter((l) => l.qty_collected < l.qty_confirmed);
-      if (left.length) { savedResult(await addEvent(stop, 'ATTEMPT', checkedVisit({ outcome: 'PARTIAL' })), `(안 싣기로 한 품목 ${left.length}개는 남김)`, 'PARTIAL'); return; }
-      savedResult(await addEvent(stop, 'ATTEMPT', checkedVisit({ outcome: 'DONE' })), '', 'DONE');
+      if (left.length) { savedResult(await addEvent(stop, 'ATTEMPT', checkedVisit({ outcome: 'PARTIAL' }, after, d)), `(안 싣기로 한 품목 ${left.length}개는 남김)`, 'PARTIAL'); return; }
+      savedResult(await addEvent(stop, 'ATTEMPT', checkedVisit({ outcome: 'DONE' }, after, d)), '', 'DONE');
     }), chosen ? 'opt big' + (chosen === 'DONE' ? ' on' : '') : 'primary huge', { disabled: pendingSave || busySave, 'data-fk': `${id}:result:DONE` }),
     outMsg,
     h('div', { class: 'grid3' }, ...['PARTIAL', 'NOT_COLLECTED', 'ON_HOLD'].map((k) => btn(choiceLabel(k, LABEL.outcome[k]), runCollection(() => saveOutcome(k)),

@@ -1425,7 +1425,7 @@ class Handler(BaseHTTPRequestHandler):
         return S.field_intakes(self.c)
 
     @endpoint("GET", "close", ALL, access=("LIST", lambda h, out, qs: (
-        "", len(out.get("no_result") or []) + len(out.get("revisit") or []), f"마감 점검 {qs['date']}")))
+        "", sum(len(out.get(k) or []) for k in ("no_result", "revisit", "cancelled_collected")) + sum(len(c.get("carried_items") or []) for c in out.get("closes") or []), f"마감 점검 {qs['date']}")))
     def ep_close(self, qs):
         """마감 점검 요약(수거팀은 자기 팀 범위)."""
         return S.day_summary(self.c, qs["date"], self.crew_scope())

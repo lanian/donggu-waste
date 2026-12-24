@@ -155,6 +155,7 @@ class TeamRecoveryTest(UsageHTTPCase):
         row = self.team_row(crew)
         # 옛 갱신본의 결과는 '이번 갱신본 반영'으로 세지 않는다. 다만 새 목록 뒤에 반영됐으므로 더 기다릴 결과도 없다.
         self.assertEqual((row["assign_ver"], row["receipt_status"], row["applied"], row["earlier"], row["missing"]), (2, "UNCONFIRMED", 0, 1, 0))
+        self.assertEqual(row["last_applied_at"], DAY + "T01:00:00Z", "마지막 관련 반영 시각에는 앞 갱신본의 반영도 보인다")
         self.assertEqual(self.team_row(crew, NEXT)["applied"], 1)
         self.assertEqual(self.team_row(foreign)["receipt_status"], "UNSENT")
         S.resolve_conflict(self.con, foreign_event["event_id"], "APPLY", "가상 다른 팀 결과 수동 반영")
@@ -177,6 +178,19 @@ class TeamRecoveryTest(UsageHTTPCase):
         row = self.team_row(crew)
         self.assertEqual((row["assign_ver"], row["applied"], row["earlier"], row["missing"], row["stage"]), (2, 0, 1, 2, "PARTIAL"))
         self.assertEqual({x["id"] for x in self.summary()["no_result"]}, {waiting["id"], added["id"]})
+
+    def test_earlier_result_counts_across_several_lists_but_not_from_another_team(self):
+        crew, phone = self.team("가상 세 번 받은 팀")
+        other, _ = self.team("가상 넘겨받은 팀")
+        stays, moves = (self.request()[0] for _ in range(2))
+        _, stops, _ = self.send(DAY, self.plan(DAY, crew, stays, moves), phone)
+        events = [self.event(DAY, phone, s, at="00:18") for s in stops]
+        self.send(DAY, self.plan(DAY, crew, stays, moves, at="00:20"), phone, at="00:21")
+        self.send(DAY, self.plan(DAY, crew, stays, at="00:30"), phone, at="00:31")
+        self.plan(DAY, other, moves, at="00:32")
+        self.upload(DAY, phone, *events)
+        self.assertEqual((self.team_row(crew)["earlier"], self.team_row(crew)["missing"]), (1, 0))
+        self.assertEqual((self.team_row(other)["earlier"], self.team_row(other)["missing"]), (0, 1), "다른 팀이 가져간 접수의 결과로 치지 않는다")
 
     def test_result_applied_before_the_new_list_is_a_revisit_and_still_awaited(self):
         crew, phone = self.team("가상 같은 날 재방문 팀")
