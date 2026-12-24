@@ -748,7 +748,9 @@ async function screenStop(id) {
   else if (!resultUnsaved && ticks.get(id) && ticks.get(id) !== labelBasis(d)) ticks.set(id, null);
   const labelsSaved = !!chosen && d.labelsChecked;
   // PC에 알릴 확인 범위: 품목마다 이번 수거가 시작한 개수(이전 수거분). PC는 이 뒤에 실은 것만 확인된 것으로 본다.
-  const labelsFrom = (now) => Object.fromEntries(now.lines.filter((l) => l.qty_collected > priorQty(stop, l)).map((l) => [l.line_id, priorQty(stop, l)]));
+  // 스티커를 없음·불일치로 적은 품목은 뺀다. PC는 범위에 없는 품목을 보류한다(적은 뒤 자정을 넘겨 저장해도 그렇다).
+  const labelsFrom = (now) => Object.fromEntries(now.lines.filter((l) => l.qty_collected > priorQty(stop, l) && (now.stickers[l.line_id]?.result ?? 'OK') === 'OK')
+    .map((l) => [l.line_id, priorQty(stop, l)]));
   const labelsChecked = h('input', { type: 'checkbox', checked: labelsSaved || !!ticks.get(id),
     disabled: resultUnsaved || labelsSaved || (!!chosen && !loadedNow) });
   // 결과를 저장한 뒤 표시하면 같은 결과에 확인을 더해 다시 저장한다(앞 기록은 그대로 남는다)

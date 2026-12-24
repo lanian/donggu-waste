@@ -66,6 +66,7 @@ def trace_pure(items: list[dict], events: list[dict], links: list[dict] | None =
     범위(labels_from: 품목별 이번 수거가 시작한 순서)만 푼다. 범위가 없으면 어디까지 확인했는지 알 수 없어 풀지 않는다.
     새 구간도 범위보다 앞에서 시작하면(전에 수량만 적고 확정하지 않은 분) 보류한다. 범위가 없던 옛 앱의 새 구간은 확인으로 본다.
     스티커를 '없음·불일치'로 적은 품목은 그날 전체 확인으로 풀지 않고 그 품목의 확인(STICKER_CHECK OK)을 기다린다.
+    확인해 저장한 뒤 그렇게 바꾸면 그날 그 휴대폰이 확정한 구간도 다시 보류하고, 확인으로 되돌리면 그 구간을 푼다.
     품목별 스티커 기록은 적은 날의 결과에만 쓴다(휴대폰도 새 날짜 목록에서는 전날 기록을 보지 않는다).
     """
     by = {i["line_id"]: {"line_id": i["line_id"], "kind": "RECEIVED", "name": i["name"], "spec": i.get("spec") or "",
@@ -74,7 +75,7 @@ def trace_pure(items: list[dict], events: list[dict], links: list[dict] | None =
                          "qty_collected": 0} for i in items}
     pending = {line: 0 for line in by}
     segments = {line: [] for line in by}
-    retirements, source_orders, origins, denied = [], {}, {}, {}
+    retirements, source_orders, origins, denied, revoked = [], {}, {}, {}, {}
     checks = {}
     for ordinal, event in enumerate(event_order(events)):
         try:
@@ -86,7 +87,16 @@ def trace_pure(items: list[dict], events: list[dict], links: list[dict] | None =
         kind, line = event["kind"], body.get("line_id")
         stream = (event.get("device_id"), event.get("gen") or "")
         if kind == "STICKER_CHECK" and isinstance(line, str):
-            checks.setdefault((stream, C._kst_date(event_time(event))), {})[line] = body.get("result") == "OK"
+            noted, passed = (stream, C._kst_date(event_time(event))), body.get("result") == "OK"
+            checks.setdefault(noted, {})[line] = passed
+            if passed:
+                for segment in revoked.pop((noted, line), []):
+                    segment.pop("unchecked", None)
+            elif event.get("mobile"):
+                for segment in segments.get(line, []):
+                    if origins[segment["source_event"]] == noted and not segment.get("unchecked"):
+                        segment["unchecked"] = True
+                        revoked.setdefault((noted, line), []).append(segment)
         elif kind == "FIELD_ITEM_ADD" and isinstance(line, str) and line and line not in by:
             by[line] = {"line_id": line, "kind": "FIELD", "name": str(body.get("name") or "현장 추가 품목")[:60],
                         "spec": str(body.get("spec") or "")[:60], "unit": str(body.get("unit") or "EA")[:10],

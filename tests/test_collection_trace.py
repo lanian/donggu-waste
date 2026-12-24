@@ -145,6 +145,34 @@ class CollectionTraceTests(unittest.TestCase):
         self.mobile(checked=True, qty=2, day="2026-06-02")
         self.assertEqual(self.unchecked(), [], "다음 방문에는 앞 방문의 기록이 이어지지 않는다")
 
+    def test_missing_sticker_found_after_the_check_holds_that_days_collection_again(self):
+        """확인해 저장한 뒤 배출표가 없는 것을 알고 '없음'으로 바꾸면 결과를 다시 저장하지 않아도 보류하고, 잘못 눌러 '확인'으로 되돌리면 푼다."""
+        def note(result, **kw):
+            self.add(len(self.events) + 1, "STICKER_CHECK", {"line_id": "chair", "result": result}, **kw)
+            self.events[-1]["mobile"] = 1
+        self.mobile(checked=True, qty=2)
+        self.assertEqual(self.unchecked(), [])
+        note("MISSING", day="2026-06-02")
+        note("MISSING", device="phone-b", gen="g-b")
+        self.assertEqual(self.unchecked(), [], "다른 날·다른 휴대폰의 기록은 그날 확인한 것을 되돌리지 않는다")
+        self.events = self.events[:2]
+        note("MISMATCH")
+        self.assertEqual(self.unchecked(), [2])
+        note("OK")
+        self.assertEqual(self.unchecked(), [])
+        note("MISSING")
+        self.mobile(checked=True)
+        self.assertEqual(self.unchecked(), [2], "전체 확인을 다시 저장해도 풀리지 않는다")
+        self.mobile(sticker="OK")
+        self.assertEqual(self.unchecked(), [])
+
+    def test_sticker_ok_does_not_settle_quantity_never_confirmed(self):
+        self.mobile(qty=2)
+        for result in ("MISSING", "OK"):
+            self.add(len(self.events) + 1, "STICKER_CHECK", {"line_id": "chair", "result": result})
+            self.events[-1]["mobile"] = 1
+            self.assertEqual(self.unchecked(), [2], "확인해 저장한 적이 없으면 결과를 다시 저장할 때까지 보류한다")
+
     def test_sticker_noted_on_an_earlier_day_does_not_judge_todays_collection(self):
         """전날 스티커만 적고 결과를 저장하지 않았다. 휴대폰은 새 날짜 목록에서 그 기록을 보지 않으므로 PC도 오늘 수거분에 쓰지 않는다."""
         for result, checked, held in (("OK", False, [1]), ("MISSING", True, [])):

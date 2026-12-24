@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import datetime as dt
 import json
 import sys
 
@@ -99,10 +100,14 @@ def check_after_saving_is_recorded(browser, url):
         ctx.close()
 
 
-def trace_unchecked(page, earlier=()):
-    """저장된 기록을 실제 PC 규칙(collection.trace_pure)으로 읽었을 때 실물 확인이 빠진 개수. earlier=전날 이 휴대폰이 보낸 기록(종류, 내용)."""
+def trace_unchecked(page, earlier=(), overnight=False):
+    """저장된 기록을 실제 PC 규칙(collection.trace_pure)으로 읽었을 때 실물 확인이 빠진 개수. earlier=전날 이 휴대폰이 보낸 기록(종류, 내용).
+    overnight=마지막 결과만 자정을 넘겨 저장한 것으로 본다."""
     events = page.evaluate("""async () => (await (await import('./store.js')).getSecure('state')).events""")
     items = [{"line_id": "line-1", "name": "가상 의자", "unit_price": 1000, "price_status": "CONFIRMED"}]
+    if overnight:
+        before = (dt.datetime.fromisoformat(events[-1]["ts"].replace("Z", "+00:00")) - dt.timedelta(days=1)).isoformat()
+        events = [{**e, "ts": before} for e in events[:-1]] + events[-1:]
     events = [{**events[0], "event_id": f"earlier-{n}", "seq": n - len(earlier), "kind": kind, "body": body, "ts": "2026-01-01T01:00:00Z"}
               for n, (kind, body) in enumerate(earlier)] + events
     trace = collection.trace_pure(items, [{"event_id": e["event_id"], "device_id": "phone", "gen": e["gen"], "device_seq": e["seq"], "kind": e["kind"],
@@ -211,6 +216,7 @@ def item_marked_ok_after_missing(browser, url):
         done.click()
         expect(page.get_by_text("저장된 결과: 수거 완료", exact=False)).to_be_visible()
         ok(trace_unchecked(page) == 2, "전체 확인을 표시해도 없음으로 적은 품목은 PC에서 보류")
+        ok(trace_unchecked(page, overnight=True) == 2, "없음으로 적고 자정을 넘겨 저장해도 보류")
         mark(page, "확인")
         page.get_by_role("button", name="수거 완료", exact=False).first.click()
         page.wait_for_function("async () => (await import('./core.js')).st.events.filter(e => e.kind === 'ATTEMPT').length === 2")
