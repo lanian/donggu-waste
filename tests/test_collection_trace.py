@@ -145,6 +145,15 @@ class CollectionTraceTests(unittest.TestCase):
         self.mobile(checked=True, qty=2, day="2026-06-02")
         self.assertEqual(self.unchecked(), [], "다음 방문에는 앞 방문의 기록이 이어지지 않는다")
 
+    def test_sticker_noted_on_an_earlier_day_does_not_judge_todays_collection(self):
+        """전날 스티커만 적고 결과를 저장하지 않았다. 휴대폰은 새 날짜 목록에서 그 기록을 보지 않으므로 PC도 오늘 수거분에 쓰지 않는다."""
+        for result, checked, held in (("OK", False, [1]), ("MISSING", True, [])):
+            with self.subTest(result=result):
+                self.events = []
+                self.add(1, "STICKER_CHECK", {"line_id": "chair", "result": result})
+                self.mobile(qty=1, day="2026-06-02", checked=checked)
+                self.assertEqual((self.unchecked(), self.trace()["total"]), (held, 1))
+
     def test_out_of_order_import_reconstructs_phone_sequence(self):
         self.result(1, 1)
         self.result(3, 3, "2026-06-02")

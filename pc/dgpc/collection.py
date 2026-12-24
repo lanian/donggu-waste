@@ -66,6 +66,7 @@ def trace_pure(items: list[dict], events: list[dict], links: list[dict] | None =
     범위(labels_from: 품목별 이번 수거가 시작한 순서)만 푼다. 범위가 없으면 어디까지 확인했는지 알 수 없어 풀지 않는다.
     새 구간도 범위보다 앞에서 시작하면(전에 수량만 적고 확정하지 않은 분) 보류한다. 범위가 없던 옛 앱의 새 구간은 확인으로 본다.
     스티커를 '없음·불일치'로 적은 품목은 그날 전체 확인으로 풀지 않고 그 품목의 확인(STICKER_CHECK OK)을 기다린다.
+    품목별 스티커 기록은 적은 날의 결과에만 쓴다(휴대폰도 새 날짜 목록에서는 전날 기록을 보지 않는다).
     """
     by = {i["line_id"]: {"line_id": i["line_id"], "kind": "RECEIVED", "name": i["name"], "spec": i.get("spec") or "",
                          "unit": i.get("unit") or "EA", "unit_label": i.get("unit_label") or "개",
@@ -85,7 +86,7 @@ def trace_pure(items: list[dict], events: list[dict], links: list[dict] | None =
         kind, line = event["kind"], body.get("line_id")
         stream = (event.get("device_id"), event.get("gen") or "")
         if kind == "STICKER_CHECK" and isinstance(line, str):
-            checks.setdefault(stream, {})[line] = body.get("result") == "OK"
+            checks.setdefault((stream, C._kst_date(event_time(event))), {})[line] = body.get("result") == "OK"
         elif kind == "FIELD_ITEM_ADD" and isinstance(line, str) and line and line not in by:
             by[line] = {"line_id": line, "kind": "FIELD", "name": str(body.get("name") or "현장 추가 품목")[:60],
                         "spec": str(body.get("spec") or "")[:60], "unit": str(body.get("unit") or "EA")[:10],
@@ -96,10 +97,10 @@ def trace_pure(items: list[dict], events: list[dict], links: list[dict] | None =
             pending[line] = min(C._int_clamp(body.get("qty_confirmed")), C._int_clamp(body.get("qty_collected")))
         elif kind == "ATTEMPT" and isinstance(body.get("outcome"), str) and body["outcome"] in FINAL:
             at = event_time(event)
-            # 이전 방문의 실물 확인이 재방문 추가분까지 승인하지 않도록 방문마다 소진한다.
-            checked = checks.pop(stream, {})
             source_orders[event["event_id"]] = ordinal
             origin = origins[event["event_id"]] = (stream, C._kst_date(at))
+            # 이전 방문의 실물 확인이 재방문 추가분까지 승인하지 않도록 방문마다 소진한다.
+            checked = checks.pop(origin, {})
             ranged = "labels_from" in body
             started = body["labels_from"] if ranged and isinstance(body["labels_from"], dict) else {}
             for lid, passed in checked.items():
