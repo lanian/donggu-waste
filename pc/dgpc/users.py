@@ -163,15 +163,20 @@ def set_user_active(con, uid: str, active: bool, me: str):
         audit(con, "user", uid, "ACTIVE" if active else "DEACTIVATE", None)
 
 
-def set_password(con, uid: str, password: str, must_change: bool = False, old: str | None = None):
+_ADMIN_RESET = object()  # 요청 본문의 null(None)이 '확인 생략'으로 읽히지 않게 따로 둔 표시
+
+
+def set_password(con, uid: str, password: str, must_change: bool = False, old=_ADMIN_RESET):
+    """본인 변경은 old(현재 비밀번호)를 반드시 넘긴다. 관리자 재설정·관리 명령만 old 없이 부른다."""
     _check_pw_rules(password)
     u = one(con, "SELECT * FROM app_user WHERE id=?", (uid,))
     if not u:
         raise UserError("사용자를 찾을 수 없습니다.")
-    if old is not None and not _hmac.compare_digest(_pw_hash(old, bytes.fromhex(u["pw_salt"])), u["pw_hash"]):
-        raise UserError("현재 비밀번호가 맞지 않습니다.")
-    if old is not None and password == old:  # 관리자가 정해 준 임시 비밀번호를 그대로 두고 강제 변경만 풀리지 않게
-        raise UserError("지금과 다른 비밀번호로 정해 주세요.")
+    if old is not _ADMIN_RESET:
+        if not isinstance(old, str) or not _hmac.compare_digest(_pw_hash(old, bytes.fromhex(u["pw_salt"])), u["pw_hash"]):
+            raise UserError("현재 비밀번호가 맞지 않습니다.")
+        if password == old:  # 관리자가 정해 준 임시 비밀번호를 그대로 두고 강제 변경만 풀리지 않게
+            raise UserError("지금과 다른 비밀번호로 정해 주세요.")
     salt = _secrets.token_bytes(16)
     with tx(con):
         con.execute("UPDATE app_user SET pw_salt=?, pw_hash=?, must_change=? WHERE id=?", (salt.hex(), _pw_hash(password, salt), 1 if must_change else 0, uid))

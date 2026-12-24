@@ -210,6 +210,18 @@ class SessionRevocationTest(SessionHTTPTestCase):
         self.assertEqual((status, bool(body.get("login"))), (401, True), "비밀번호를 바꿨는데 다른 곳의 세션이 살아 있음")
         self.assertEqual(self.post("prefs", {"theme": "dark"}, self.admin_cookie)[0], 200, "다른 사람의 세션은 건드리지 않는다")
 
+    def test_own_password_change_always_checks_the_current_password(self):
+        """로그인된 화면만으로는 비밀번호를 바꿀 수 없다. 현재 비밀번호를 비우거나 null·숫자로 보내도 확인을 건너뛰지 않는다."""
+        temporary = "session-reset-test-123"
+        self.assertEqual(self.post(f"users/{self.worker_id}/password", {"password": temporary}, self.admin_cookie)[0], 200)
+        cookie = self.login("session_worker", temporary)
+        for old in ({"old": None}, {}, {"old": ""}, {"old": 0}, {"old": False}, {"old": [temporary]}, {"old": {"a": 1}}):
+            for new in ("session-changed-test-123", temporary):
+                with self.subTest(old=old, new=new):
+                    status, body, _ = self.post("password", {**old, "password": new}, cookie)
+                    self.assertEqual((status, body.get("error")), (400, "현재 비밀번호가 맞지 않습니다."))
+        self.login("session_worker", temporary)  # 비밀번호가 그대로다
+
     def test_temporary_password_cannot_be_kept_as_the_new_password(self):
         temporary = "session-reset-test-123"
         self.assertEqual(self.post(f"users/{self.worker_id}/password", {"password": temporary}, self.admin_cookie)[0], 200)
