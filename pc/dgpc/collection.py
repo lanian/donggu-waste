@@ -68,6 +68,7 @@ def trace_pure(items: list[dict], events: list[dict], links: list[dict] | None =
     스티커를 '없음·불일치'로 적은 품목은 그날 전체 확인으로 풀지 않고 그 품목의 확인(STICKER_CHECK OK)을 기다린다.
     확인해 저장한 뒤 그렇게 바꾸면 그날 그 휴대폰이 확정한 구간도 다시 보류하고, 확인으로 되돌리면 그 구간을 푼다.
     품목별 스티커 기록은 적은 날의 결과에만 쓴다(휴대폰도 새 날짜 목록에서는 전날 기록을 보지 않는다).
+    범위가 없는 옛 앱 결과만은 전날의 '없음·불일치'도 본다. 자정을 넘긴 것인지 새 날짜 목록인지 가를 수 없어 보류한다.
     """
     by = {i["line_id"]: {"line_id": i["line_id"], "kind": "RECEIVED", "name": i["name"], "spec": i.get("spec") or "",
                          "unit": i.get("unit") or "EA", "unit_label": i.get("unit_label") or "개",
@@ -112,6 +113,7 @@ def trace_pure(items: list[dict], events: list[dict], links: list[dict] | None =
             # 이전 방문의 실물 확인이 재방문 추가분까지 승인하지 않도록 방문마다 소진한다.
             checked = checks.pop(origin, {})
             ranged = "labels_from" in body
+            stale = set() if ranged else {lid for noted, notes in checks.items() if noted[0] == stream for lid, passed in notes.items() if not passed}
             started = body["labels_from"] if ranged and isinstance(body["labels_from"], dict) else {}
             for lid, passed in checked.items():
                 if passed:
@@ -126,7 +128,7 @@ def trace_pure(items: list[dict], events: list[dict], links: list[dict] | None =
                 if after > before:
                     segments[lid].append({"line_id": lid, "start": before, "end": after, "qty": after - before,
                                           "at": at, "date": C._kst_date(at), "source_event": event["event_id"], "order": ordinal})
-                    if event.get("mobile") and not (confirmed and (not ranged or first is not None and before >= first)):
+                    if event.get("mobile") and not (confirmed and (first is not None and before >= first if ranged else lid not in stale)):
                         segments[lid][-1]["unchecked"] = True
                 elif after < before:
                     retirements.append({"line_id": lid, "start": after, "end": before, "order": ordinal,

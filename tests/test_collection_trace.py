@@ -182,6 +182,19 @@ class CollectionTraceTests(unittest.TestCase):
                 self.mobile(qty=1, day="2026-06-02", checked=checked)
                 self.assertEqual((self.unchecked(), self.trace()["total"]), (held, 1))
 
+    def test_old_app_missing_sticker_still_holds_after_midnight(self):
+        """확인 범위를 싣지 않던 옛 앱은 '없음' 품목을 알려 주지 못한다. 자정을 넘겨 저장했어도 그 품목은 보류한다."""
+        for result, held in (("MISSING", [2]), ("MISMATCH", [2]), ("OK", [])):
+            with self.subTest(result=result):
+                self.events = []
+                self.add(1, "STICKER_CHECK", {"line_id": "chair", "result": result})
+                self.mobile(checked=True, qty=2, day="2026-06-02", start=None)
+                self.assertEqual((self.unchecked(), self.trace()["total"]), (held, 2))
+        self.events = []
+        self.add(1, "STICKER_CHECK", {"line_id": "chair", "result": "MISSING"}, device="phone-b", gen="g-b")
+        self.mobile(checked=True, qty=2, day="2026-06-02", start=None)
+        self.assertEqual(self.unchecked(), [], "다른 휴대폰의 기록은 쓰지 않는다")
+
     def test_out_of_order_import_reconstructs_phone_sequence(self):
         self.result(1, 1)
         self.result(3, 3, "2026-06-02")
