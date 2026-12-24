@@ -78,7 +78,7 @@ class LabelAutoAPITests(fixture.UsageHTTPCase):
         seal, event = self.phone(r)
         first = seal([event("ITEM_RESULT", {"line_id": line, "qty_confirmed": 2, "qty_collected": 2}), event("ATTEMPT", {"outcome": "DONE"})])
         self.assertEqual(self.post("import/result", first, self.admin_cookie)[1]["labels_pending"], 2)
-        again = self.post("import/result", seal([event("ATTEMPT", {"outcome": "DONE", "labels_checked": True})]), self.admin_cookie)[1]
+        again = self.post("import/result", seal([event("ATTEMPT", {"outcome": "DONE", "labels_checked": True, "labels_from": {line: 0}})]), self.admin_cookie)[1]
         self.assertEqual((again["applied"], again["labels_pending"]), (1, 0))
         self.assertEqual(close.day_summary(self.con, today)["labels_pending"], 0)
         self.assertEqual(self.con.execute("SELECT count(*) FROM numbered_label_event WHERE action='USE'").fetchone()[0], 2)
@@ -90,7 +90,7 @@ class LabelAutoAPITests(fixture.UsageHTTPCase):
         self.post("import/result", seal([event("STICKER_CHECK", {"line_id": line, "result": "MISSING", "decision": "COLLECT"}),
                                          event("ITEM_RESULT", {"line_id": line, "qty_confirmed": 2, "qty_collected": 2}),
                                          event("ATTEMPT", {"outcome": "DONE", "labels_checked": True})]), self.admin_cookie)
-        again = self.post("import/result", seal([event("ATTEMPT", {"outcome": "DONE", "labels_checked": True})]), self.admin_cookie)[1]
+        again = self.post("import/result", seal([event("ATTEMPT", {"outcome": "DONE", "labels_checked": True, "labels_from": {line: 0}})]), self.admin_cookie)[1]
         self.assertEqual((again["applied"], again["labels_pending"]), (1, 2))
         self.assertEqual(self.con.execute("SELECT count(*) FROM numbered_label_event WHERE action='USE'").fetchone()[0], 0)
 

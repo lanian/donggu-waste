@@ -62,8 +62,9 @@ def trace_pure(items: list[dict], events: list[dict], links: list[dict] | None =
 
     구간의 start/end는 품목 안에서의 0부터 시작하는 수거 순서다. 감소 정정은
     마지막 구간부터 줄이며, 다음 증가분은 새 수거일에 남긴다. 수량만큼 배열을 만들지 않는다.
-    실물 확인을 빠뜨린 구간(unchecked)은 같은 휴대폰이 같은 날 같은 방문을 확인해 다시 저장하면 풀린다.
-    스티커를 '없음·불일치'로 적은 품목은 전체 확인으로 풀지 않고 그 품목의 확인(STICKER_CHECK OK)을 기다린다.
+    실물 확인을 빠뜨린 구간(unchecked)은 같은 휴대폰이 같은 날 확인해 다시 저장하면 풀린다. 단, 휴대폰이 알려 준
+    범위(labels_from: 품목별 이번 수거가 시작한 순서)만 푼다. 범위가 없으면 어디까지 확인했는지 알 수 없어 풀지 않는다.
+    스티커를 '없음·불일치'로 적은 품목은 그날 전체 확인으로 풀지 않고 그 품목의 확인(STICKER_CHECK OK)을 기다린다.
     """
     by = {i["line_id"]: {"line_id": i["line_id"], "kind": "RECEIVED", "name": i["name"], "spec": i.get("spec") or "",
                          "unit": i.get("unit") or "EA", "unit_label": i.get("unit_label") or "개",
@@ -71,7 +72,7 @@ def trace_pure(items: list[dict], events: list[dict], links: list[dict] | None =
                          "qty_collected": 0} for i in items}
     pending = {line: 0 for line in by}
     segments = {line: [] for line in by}
-    retirements, source_orders, visits, denied = [], {}, {}, set()
+    retirements, source_orders, origins, denied = [], {}, {}, {}
     checks = {}
     for ordinal, event in enumerate(event_order(events)):
         try:
@@ -97,15 +98,20 @@ def trace_pure(items: list[dict], events: list[dict], links: list[dict] | None =
             # 이전 방문의 실물 확인이 재방문 추가분까지 승인하지 않도록 방문마다 소진한다.
             checked = checks.pop(stream, {})
             source_orders[event["event_id"]] = ordinal
-            visits[event["event_id"]] = (stream, C._kst_date(at), event.get("assign_ver"))
-            # 휴대폰의 '이번 수거 수량'은 그 목록에서 실은 전체다. 다른 목록(재방문)에서 더 실은 확인은 앞서 실은 것의 확인이 아니다.
-            loaded_more = any(pending[lid] > m["qty_collected"] for lid, m in by.items())
+            origin = origins[event["event_id"]] = (stream, C._kst_date(at))
+            started = body.get("labels_from") if isinstance(body.get("labels_from"), dict) else {}
+            for lid, passed in checked.items():
+                if passed:
+                    denied.pop((stream, lid), None)
+                else:
+                    denied[stream, lid] = origin
             for lid, metadata in by.items():
                 before, after = metadata["qty_collected"], pending[lid]
+                confirmed = denied.get((stream, lid)) != origin and (checked.get(lid) or body.get("labels_checked") is True)
                 if after > before:
                     segments[lid].append({"line_id": lid, "start": before, "end": after, "qty": after - before,
                                           "at": at, "date": C._kst_date(at), "source_event": event["event_id"], "order": ordinal})
-                    if event.get("mobile") and not checked.get(lid, body.get("labels_checked") is True):
+                    if event.get("mobile") and not confirmed:
                         segments[lid][-1]["unchecked"] = True
                 elif after < before:
                     retirements.append({"line_id": lid, "start": after, "end": before, "order": ordinal,
@@ -115,15 +121,10 @@ def trace_pure(items: list[dict], events: list[dict], links: list[dict] | None =
                     if segments[lid] and segments[lid][-1]["end"] > after:
                         last = segments[lid][-1]
                         last["end"], last["qty"] = after, after - last["start"]
-                for segment in segments[lid] if event.get("mobile") else ():
-                    source = segment["source_event"]
-                    if visits[source][:2] != visits[event["event_id"]][:2]:
-                        continue
-                    if checked.get(lid) is False:
-                        denied.add((source, lid))
-                    elif (visits[source] == visits[event["event_id"]] or not loaded_more) and (
-                            checked.get(lid) or body.get("labels_checked") is True and (source, lid) not in denied):
-                        segment.pop("unchecked", None)
+                if event.get("mobile") and confirmed and type(started.get(lid)) is int:
+                    for segment in segments[lid]:
+                        if origins[segment["source_event"]] == origin and segment["start"] >= started[lid]:
+                            segment.pop("unchecked", None)
                 metadata["qty_collected"] = after
     for link in links or []:
         line = by.get(link["line_id"])
@@ -144,7 +145,7 @@ def read_traces(con, reqs: list[dict]) -> dict:
         items, events, links = ({rid: [] for rid in ids} for _ in range(3))
         for item in C.rows(con, f"SELECT * FROM request_item WHERE request_id IN ({marks}) ORDER BY rowid", ids):
             items[item.pop("request_id")].append(item)
-        for event in C.rows(con, f"""SELECT e.request_id,e.event_id,e.kind,e.body_json,e.device_ts,e.device_id,e.gen,e.device_seq,e.assign_ver,i.imported_at,
+        for event in C.rows(con, f"""SELECT e.request_id,e.event_id,e.kind,e.body_json,e.device_ts,e.device_id,e.gen,e.device_seq,i.imported_at,
                 (i.device_id='SOLO' OR i.release_code IS NOT NULL) AS mobile
                 FROM result_event e JOIN result_import i ON i.id=e.import_id
                 WHERE e.request_id IN ({marks}) AND e.apply_status='APPLIED' AND e.kind IN ('FIELD_ITEM_ADD','ITEM_RESULT','ATTEMPT','STICKER_CHECK')

@@ -747,6 +747,8 @@ async function screenStop(id) {
   if (chosen && (d.labelsChecked || !loadedNow || ticks.get(id))) ticks.delete(id); // 풀린 안내(null)는 다시 확인할 때까지 남긴다
   else if (!resultUnsaved && ticks.get(id) && ticks.get(id) !== labelBasis(d)) ticks.set(id, null);
   const labelsSaved = !!chosen && d.labelsChecked;
+  // PC에 알릴 확인 범위: 품목마다 이번 수거가 시작한 개수(이전 수거분). PC는 이 뒤에 실은 것만 확인된 것으로 본다.
+  const labelsFrom = (now) => Object.fromEntries(now.lines.filter((l) => l.qty_collected > priorQty(stop, l)).map((l) => [l.line_id, priorQty(stop, l)]));
   const labelsChecked = h('input', { type: 'checkbox', checked: labelsSaved || !!ticks.get(id),
     disabled: resultUnsaved || labelsSaved || (!!chosen && !loadedNow) });
   // 결과를 저장한 뒤 표시하면 같은 결과에 확인을 더해 다시 저장한다(앞 기록은 그대로 남는다)
@@ -755,7 +757,7 @@ async function screenStop(id) {
     if (!current()) return;
     const now = deriveStop(stop, st.events);
     if (now.resultNeedsConfirmation) { ticks.set(id, labelBasis(now)); return; }
-    savedResult(await addEvent(stop, 'ATTEMPT', { outcome: now.outcome, ...(now.noPhotoReason ? { no_photo_reason: now.noPhotoReason } : {}), labels_checked: true }),
+    savedResult(await addEvent(stop, 'ATTEMPT', { outcome: now.outcome, ...(now.noPhotoReason ? { no_photo_reason: now.noPhotoReason } : {}), labels_checked: true, labels_from: labelsFrom(now) }),
       '(배출표 확인)', now.outcome);
   });
   labelsChecked.addEventListener('change', async () => {
@@ -774,8 +776,11 @@ async function screenStop(id) {
   const checkedVisit = (body, now, before = now) => {
     const loaded = (x) => x.lines.some((l) => l.qty_collected > priorQty(stop, l));
     const seen = labelsSaved ? labelBasis(d) : ticks.get(id);
-    if (!seen || !loaded(now)) return body;
-    if (seen === labelBasis(now) || (!labelsSaved && !loaded(before) && seen === labelBasis(before))) return { ...body, labels_checked: true };
+    if (!loaded(now)) return body;
+    // 품목별 스티커 확인도 같은 범위로 본다
+    if (Object.keys(now.stickers).length) body = { ...body, labels_from: labelsFrom(now) };
+    if (!seen) return body;
+    if (seen === labelBasis(now) || (!labelsSaved && !loaded(before) && seen === labelBasis(before))) return { ...body, labels_checked: true, labels_from: labelsFrom(now) };
     ticks.set(id, null);
     return body;
   };

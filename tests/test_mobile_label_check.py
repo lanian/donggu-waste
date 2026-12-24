@@ -22,7 +22,7 @@ LABEL = "이번 수거 수량만큼 실물 배출표를 확인했습니다"
 
 def attempts(page):
     return page.evaluate("""async () => (await (await import('./store.js')).getSecure('state')).events
-        .filter(e => e.kind === 'ATTEMPT').map(({ body: { worker, ...body } }) => body)""")
+        .filter(e => e.kind === 'ATTEMPT').map(({ body: { worker, labels_from, ...body } }) => body)""")
 
 
 def redraw(page):
@@ -157,6 +157,49 @@ def check_right_after_tapping_the_quantity(browser, url):
         ctx.close()
 
 
+def check_says_where_this_collection_started(browser, url):
+    print("\n— 이전 수거분이 있는 방문의 확인 범위 —")
+    ctx, page, check, done = open_stop(browser, url, qty=3, prior=2)
+    try:
+        done.click()
+        expect(page.get_by_text("저장된 결과: 수거 완료", exact=False)).to_be_visible()
+        check.click()
+        expect(check).to_be_disabled()
+        bodies = page.evaluate("""async () => (await (await import('./store.js')).getSecure('state')).events
+            .filter(e => e.kind === 'ATTEMPT').map(e => [e.body.labels_checked || false, e.body.labels_from || null])""")
+        ok(bodies == [[False, None], [True, {"line-1": 2}]], "이전 2개 다음부터 확인했다고 PC에 알린다")
+    finally:
+        ctx.close()
+
+
+def item_marked_ok_after_missing(browser, url):
+    print("\n— 스티커 없음으로 적은 품목 —")
+    ctx, page, check, done = open_stop(browser, url)
+    try:
+        def mark(name, then=None):
+            options = page.locator("#st-result .sticker-options")
+            if options.get_attribute("open") is None:
+                options.locator("summary").click()
+            page.get_by_role("group", name="가상 의자 스티커·신고필증", exact=True).get_by_role("button", name=name, exact=True).click()
+            if then:
+                page.get_by_role("dialog").get_by_role("button", name=then, exact=True).click()
+            page.wait_for_function("""async result => (await import('./core.js')).st.events.filter(e => e.kind === 'STICKER_CHECK').at(-1)?.body.result === result""",
+                                   arg="OK" if name == "확인" else "MISSING")
+            page.evaluate("async () => { await (await import('./core.js')).saving; }")
+        mark("없음", "그래도 수거")
+        check.check()
+        done.click()
+        expect(page.get_by_text("저장된 결과: 수거 완료", exact=False)).to_be_visible()
+        ok(trace_unchecked(page) == 2, "전체 확인을 표시해도 없음으로 적은 품목은 PC에서 보류")
+        mark("확인")
+        page.get_by_role("button", name="수거 완료", exact=False).first.click()
+        page.wait_for_function("async () => (await import('./core.js')).st.events.filter(e => e.kind === 'ATTEMPT').length === 2")
+        page.evaluate("async () => { await (await import('./core.js')).saving; }")
+        ok(trace_unchecked(page) == 0, "그 품목을 확인으로 바꾸고 결과를 다시 저장하면 풀린다")
+    finally:
+        ctx.close()
+
+
 def earlier_load_is_not_confirmed_by_an_empty_visit(browser, url):
     print("\n— 이번에 실은 것이 없는 재방문 —")
     ctx, page, check, _ = open_stop(browser, url, prior=1)
@@ -188,7 +231,8 @@ def main():
         browser = launch_browser(pw)
         try:
             for case in (c for c in (tick_survives_redraw, quantity_change_needs_a_new_check, check_after_saving_is_recorded, saved_check_does_not_cover_more_items,
-                         check_right_after_tapping_the_quantity, earlier_load_is_not_confirmed_by_an_empty_visit, nothing_collected_has_nothing_to_check)
+                         check_right_after_tapping_the_quantity, check_says_where_this_collection_started, item_marked_ok_after_missing,
+                         earlier_load_is_not_confirmed_by_an_empty_visit, nothing_collected_has_nothing_to_check)
                          if not sys.argv[1:] or c.__name__ in sys.argv[1:]):
                 case(browser, url)
         finally:
