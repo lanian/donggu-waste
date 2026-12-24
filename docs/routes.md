@@ -178,7 +178,7 @@
 | `requests/{id}/location` | ✓ | ✓ |  |  |  | write |  |  | 위치 직접 지정. |
 | `assign` | ✓ | ✓ |  |  |  | write |  |  | 배정 확정. |
 | `assign/edit` | ✓ | ✓ |  |  |  | write |  |  | 순서 유지 재계산으로 검토한 확정 배정 변경 반영. |
-| `imports/{id}/confirm` | ✓ | ✓ | ✓ |  |  | write |  |  | 휴대폰 반영 확인. |
+| `imports/{id}/confirm` | ✓ | ✓ | ✓ |  |  | write |  |  | 휴대폰 반영 확인(수거팀은 자기 팀 휴대폰만). |
 | `conflicts/bulk` | ✓ | ✓ |  |  |  | write |  |  | 충돌 일괄 처리(접수별·가져오기별). |
 | `bundles` | ✓ | ✓ |  |  |  | write |  |  | 휴대폰 목록 묶음 만들기. |
 | `bundles/{id}/receipt` | ✓ | ✓ |  |  |  | write |  |  | 휴대폰 수신 확인 코드. |
@@ -226,7 +226,7 @@
 | `fee-revisions/{id}/reject` | ✓ | ✓ |  |  |  | write |  |  | 수수료표 개정 반려. |
 | `backups/verify` | ✓ |  |  |  |  | write |  |  | 수동 백업 파일 열어 확인. |
 | `prefs` | ✓ | ✓ | ✓ | ✓ | ✓ | write | ✓ |  | 본인 화면 설정(테마·글자 크기). |
-| `password` | ✓ | ✓ | ✓ | ✓ | ✓ | write | ✓ |  | 본인 비밀번호 변경. |
+| `password` | ✓ | ✓ | ✓ | ✓ | ✓ | write | ✓ |  | 본인 비밀번호 변경(이 계정의 다른 세션은 끊음). |
 | `peer/pair` | ✓ |  |  |  |  | write |  |  | 기관망에서 번호로 PC 연결을 요청·수신하거나 양쪽 번호 대조 후 이 PC의 공유 범위를 승인한다. |
 | `peer/config` | ✓ |  |  |  |  | none |  |  | 이 PC의 동기화 수신 주소와 담당 범위를 설정하거나 사용을 중지한다. |
 | `peer/auto-introduce` | ✓ |  |  |  |  | write |  |  | 이 PC가 직접 동기화한 지점들의 공개 연결카드 자동 소개를 켜거나 끈다. |

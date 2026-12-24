@@ -472,11 +472,16 @@ def _rel_covered(con, import_id: str, device_id: str, imported_at: str):
     return None
 
 
-def confirm_import(con, import_id: str) -> dict:
-    """담당자가 휴대폰에 확인 코드를 넣었다고 표시."""
+def confirm_import(con, import_id: str, crew_id: str | None = None) -> dict:
+    """담당자가 휴대폰에 확인 코드를 넣었다고 표시. crew_id가 있으면(수거팀 계정) 그 팀 휴대폰의 가져오기만: recent_imports가 보여 주는 범위와 같다.
+    범위 밖은 없는 기록과 똑같이 답한다(번호가 있는지 알려 주지 않는다)."""
+    scope, args = "", [S.now(), import_id]
+    if crew_id is not None:
+        scope = " AND device_id=?"
+        args.append((S.one(con, "SELECT device_id FROM crew WHERE id=?", (crew_id,)) or {}).get("device_id") or "-")
     with S.tx(con):
-        n = con.execute("UPDATE result_import SET phone_confirmed_at=COALESCE(phone_confirmed_at, ?) WHERE id=?", (S.now(), import_id)).rowcount
-        n += con.execute("UPDATE photo_import SET phone_confirmed_at=COALESCE(phone_confirmed_at, ?) WHERE id=?", (S.now(), import_id)).rowcount
+        n = con.execute("UPDATE result_import SET phone_confirmed_at=COALESCE(phone_confirmed_at, ?) WHERE id=?" + scope, args).rowcount
+        n += con.execute("UPDATE photo_import SET phone_confirmed_at=COALESCE(phone_confirmed_at, ?) WHERE id=?" + scope, args).rowcount
         if not n:
             raise S.UserError("가져오기 기록을 찾을 수 없습니다.")
         S.audit(con, "import", import_id, "PHONE_CONFIRM", None)

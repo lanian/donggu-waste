@@ -723,7 +723,7 @@ class Handler(BaseHTTPRequestHandler):
         with login_attempt(d.get("username") or "", ip) as record:
             with read_con() as rc:
                 good = S.verify_login(rc, d.get("username") or "", d.get("password") or "", evidence=evidence)
-                un = (d.get("username") or "").strip()[:30]
+                un = (d.get("username") or "").strip().lower()[:30]  # 로그인(verify_login)과 같은 기준: 대소문자를 가리지 않는다
                 known = bool(un and S.one(rc, "SELECT 1 AS x FROM app_user WHERE username=?", (un,)))
             with LOCK:
                 if good:
@@ -1885,8 +1885,8 @@ class Handler(BaseHTTPRequestHandler):
 
     @endpoint("POST", "imports/{id}/confirm", CREW)
     def ep_import_confirm(self, qs, iid):
-        """휴대폰 반영 확인."""
-        return OPS.confirm_import(self.c, iid)
+        """휴대폰 반영 확인(수거팀은 자기 팀 휴대폰만)."""
+        return OPS.confirm_import(self.c, iid, self.crew_scope())
 
     @endpoint("POST", "conflicts/bulk", WORK)
     def ep_conflicts_bulk(self, qs):
@@ -2270,10 +2270,15 @@ class Handler(BaseHTTPRequestHandler):
 
     @endpoint("POST", "password", SELF, must_change_ok=True)
     def ep_password(self, qs):
-        """본인 비밀번호 변경."""
+        """본인 비밀번호 변경(이 계정의 다른 세션은 끊음)."""
         d = self.json_body()
         S.set_password(self.c, self.user["user_id"], d.get("password", ""), old=d.get("old", ""))
         self.user["must_change"] = False
+        # 비밀번호를 바꾸는 까닭이 '누가 알았을지 몰라서'일 수 있다. 지금 쓰는 세션만 남기고 같은 계정의 다른 세션은 다시 로그인하게 한다.
+        mine = self.session()
+        for k in [k for k, v in list(SESSIONS.items()) if v["user_id"] == self.user["user_id"] and k != mine]:
+            SESSIONS.pop(k, None)
+            PAIRINGS.drop(k)
         return {"ok": True}
 
     def _peer_admin_here(self):

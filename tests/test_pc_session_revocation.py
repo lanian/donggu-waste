@@ -201,6 +201,53 @@ class SessionRevocationTest(SessionHTTPTestCase):
         self.login("session_worker", "session-reset-test-123")  # 운영매뉴얼: 잠기면 기다리거나 관리자가 비밀번호 재설정
         self.assertIn("여러 번 틀렸습니다", self.post("login", {"username": "session_other", **wrong})[1]["error"])
 
+    def test_own_password_change_ends_the_other_sessions_of_that_user(self):
+        elsewhere = self.login("session_worker", "session-worker-test-123")  # 같은 계정으로 다른 PC에서 로그인해 둔 세션
+        status, _, _ = self.post("password", {"old": "session-worker-test-123", "password": "session-changed-test-123"}, self.worker_cookie)
+        self.assertEqual(status, 200)
+        self.assertEqual(self.post("prefs", {"theme": "dark"}, self.worker_cookie)[0], 200, "비밀번호를 바꾼 세션은 그대로 쓴다")
+        status, body, _ = self.post("prefs", {"theme": "light"}, elsewhere)
+        self.assertEqual((status, bool(body.get("login"))), (401, True), "비밀번호를 바꿨는데 다른 곳의 세션이 살아 있음")
+        self.assertEqual(self.post("prefs", {"theme": "dark"}, self.admin_cookie)[0], 200, "다른 사람의 세션은 건드리지 않는다")
+
+    def test_login_failure_typed_with_capital_letters_is_recorded_under_that_account(self):
+        # 로그인은 아이디의 대소문자를 가리지 않는다. 실패 기록도 같은 계정으로 남아야 관리자가 그 계정의 시도를 본다.
+        self.assertEqual(self.post("login", {"username": " Session_Worker ", "password": "wrong-password-fixture"})[0], 400)
+        self.assertEqual(self.post("login", {"username": "Session_Nobody", "password": "wrong-password-fixture"})[0], 400)
+        with SV.LOCK:
+            SV.flush_login_fails(self.con, force=True)
+            actors = sorted(row[0] for row in self.con.execute("SELECT actor FROM audit_log WHERE action='LOGIN_FAIL'"))
+        self.assertEqual(actors, ["(없는 아이디)", "session_worker"])
+
+    def test_crew_account_confirms_only_the_imports_of_its_own_phone(self):
+        mine, other = str(uuid.uuid4()), str(uuid.uuid4())
+        with SV.LOCK, S.tx(self.con):
+            for device in (mine, other):
+                self.con.execute("INSERT INTO device (id,kex_pub,sign_pub,status,registered_at,label) VALUES (?,x'00',x'00','ACTIVE',?,'가상 폰')",
+                                 (device, S.now()))
+                self.con.execute("INSERT INTO result_import (id,channel,device_id,package_sha256,imported_at) VALUES (?,'USB',?,?,?)",
+                                 ("result-" + device, device, "result-hash-" + device, S.now()))
+                self.con.execute("INSERT INTO photo_import (id,package_sha256,device_id,imported_at) VALUES (?,?,?,?)",
+                                 ("photo-" + device, "photo-hash-" + device, device, S.now()))
+            crew = str(uuid.uuid4())
+            self.con.execute("INSERT INTO crew (id,name,device_id) VALUES (?,'가상 확인팀',?)", (crew, mine))
+            self.con.execute("UPDATE app_user SET role='FIELD',crew_id=? WHERE id=?", (crew, self.worker_id))
+            SV.SESSIONS[self.worker_token].update(role="FIELD", crew_id=crew)
+
+        def confirmed():
+            with SV.LOCK:
+                return sorted(row[0] for table in ("result_import", "photo_import")
+                              for row in self.con.execute(f"SELECT id FROM {table} WHERE phone_confirmed_at IS NOT NULL"))
+
+        for kind in ("result-", "photo-"):
+            status, body, _ = self.post(f"imports/{kind}{other}/confirm", {}, self.worker_cookie)
+            self.assertEqual((status, body.get("error")), (400, "가져오기 기록을 찾을 수 없습니다."), "다른 팀 휴대폰의 가져오기를 확인 처리함")
+        self.assertEqual(confirmed(), [])
+        for kind in ("result-", "photo-"):
+            self.assertEqual(self.post(f"imports/{kind}{mine}/confirm", {}, self.worker_cookie)[0], 200)
+        self.assertEqual(confirmed(), ["photo-" + mine, "result-" + mine])
+        self.assertEqual(self.post(f"imports/result-{other}/confirm", {}, self.admin_cookie)[0], 200, "사무실 계정은 팀 범위가 없다")
+
     def test_logout_during_body_wait_prevents_write(self):
         with self.delayed() as finish:
             self.assertEqual(self.post("logout", cookie=self.worker_cookie)[0], 200)

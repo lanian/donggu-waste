@@ -34,11 +34,20 @@ async function screenBackup() {
       if (!active()) return;
       const guest = await guestRecords();
       const hasGuest = !!(guest.journal.length || guest.list);
-      const photos = {};
+      const photos = {}, gone = [];
       if (withPhotos.checked) for (const pid of F.backupPhotoIds(owner)) {
         const b = await S.getSecureBytes('ph:' + pid);
-        if (!b) throw new Error('포함할 사진을 찾지 못했습니다. 저장된 사진을 확인하세요.');
-        photos[pid] = B.b64(b);
+        if (b) photos[pid] = B.b64(b); else gone.push(pid);
+      }
+      // 사진 없이 만든 백업을 복원한 휴대폰에는 사진 기록만 있고 원본이 없다. 그 사진 때문에 백업을 통째로 못 만들면
+      // 남은 기록·사진까지 지킬 수 없으므로, 빠지는 장수를 알리고 물은 뒤 나머지만 담는다(말없이 빼지는 않는다).
+      if (gone.length) {
+        if (!active()) return;
+        const kept = Object.keys(photos).length;
+        const text = `사진 ${gone.length}장의 원본이 이 휴대폰에 없습니다(사진 없이 만든 백업을 복원했거나 저장되지 않은 사진). ` +
+          `그 사진을 빼고 ${kept ? `나머지 ${kept}장과 ` : ''}기록을 백업할까요?`;
+        if (!(await ask(text, '빼고 백업', { title: '원본이 없는 사진' }))) { if (active()) say(msg, '백업을 만들지 않았습니다.'); return; }
+        if (!active()) return;
       }
       const at = new Date().toISOString();
       const { intakeDraft, ...state } = owner;
@@ -59,7 +68,8 @@ async function screenBackup() {
       pw1.value = pw2.value = '';
       ui.backupDone = true; flow.replaceWith(flow = flowSteps(BSTEPS, 2));
       say(msg, `백업 파일 ${name} (${(bytes.length / 1024).toFixed(0)}KB)을 만들었습니다. ` +
-        (hasGuest ? B.guestTotals(guest)+' 포함. ' : '') + '업무 메일이나 승인된 저장 매체에 보관하세요.');
+        (hasGuest ? B.guestTotals(guest)+' 포함. ' : '') + (gone.length ? `원본이 없는 사진 ${gone.length}장은 담지 못했습니다. ` : '') +
+        '업무 메일이나 승인된 저장 매체에 보관하세요.');
     } catch (e) { say(msg, '백업 실패: ' + errMsg(e), true); }
     finally { make.disabled = restore.disabled = false; }
   }, 'primary big');
@@ -83,7 +93,16 @@ async function screenBackup() {
         : `${when} 백업 (기록 ${(obj.state.events || []).length}건)을 이 휴대폰 자료와 합칩니다. 지금 휴대폰의 기록·PC 반영 확인은 그대로 남고, 기록 번호는 이어서 씁니다(PC에 이미 보낸 번호를 다시 쓰지 않음).`;
       const info = guest ? ' '+B.guestTotals(guest)+'을 현재 기록과 합칩니다. 현재 배차는 유지합니다.' :
         isSolo() ? '' : ' 이 파일에는 배차 QR 기록과 배차 없는 현장 접수가 없습니다.';
-      if (!(await ask(text + info, '복원하기', { title: '백업에서 복원' }))) { say(rmsg, ''); return; }
+      // 파일에도 이 휴대폰에도 원본이 없는 사진은 복원해도 보낼 수 없다. PC가 이미 회수한 사진은 원본이 없어도 되므로 세지 않는다.
+      const recovered = new Set([...(obj.state.recoveredPhotos || []), ...(st.recoveredPhotos || [])]);
+      let lacking = 0;
+      for (const pid of F.backupPhotoIds(obj.state)) {
+        if (recovered.has(pid) || (obj.photos || {})[pid]) continue;
+        if (!(await S.getSecureBytes('ph:' + pid).catch(() => null))) lacking++;
+      }
+      if (!active()) return;
+      const photoNote = !lacking ? '' : ` ${isSolo() ? '사진' : 'PC가 아직 회수하지 않은 사진'} ${lacking}장의 원본이 이 파일에도 이 휴대폰에도 없습니다. 복원해도 그 사진은 보낼 수 없습니다.`;
+      if (!(await ask(text + info + photoNote, '복원하기', { title: '백업에서 복원' }))) { say(rmsg, ''); return; }
       await settleWrites();
       if (!active()) return;
       const field = guest ? B.mergeGuest(await guestRecords(), guest) : {};
