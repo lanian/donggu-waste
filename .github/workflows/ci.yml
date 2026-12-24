@@ -269,6 +269,7 @@ jobs:
           - test_mobile_result_release
           - test_mobile_save_notice        # 저장 실패 때 결과 파일을 보내지 않고 '했습니다' 대신 저장 안 됨을 알림
           - test_mobile_photo_retry        # 저장 못 한 사진을 버리지 않고 간격을 두어 다시 저장, 읽지 못한 사진은 다시 찍기 안내
+          - test_mobile_label_check  # 실물 배출표 확인 표시가 화면을 다시 그려도 남고, 저장 뒤에 눌러도 기록
           - test_mobile_backup_missing_photo  # 원본 없는 사진 기록이 있어도 물은 뒤 나머지를 백업, 복원 전에 없는 사진 수 안내
           - test_mobile_field_layout
           - test_mobile_photo_preview
@@ -303,6 +304,7 @@ jobs:
           - test_unload_settings_ui
           - test_auto_unload_dispatch
           - test_team_result_recovery_ui
+          - test_close_review_ui  # 취소된 접수의 수거 기록·이전 갱신본 반영·회차가 이월한 접수
           - test_crew_delete_ui
           - test_solo_close_ui
           - test_solo_close_backup_ui

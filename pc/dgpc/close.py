@@ -11,7 +11,7 @@ from dgpc import area, backup as _bk, close_receipt_store, close_receipt_view, l
 from dgpc.assign import list_unloads
 from dgpc.auditlog import _with_note
 from dgpc.core import ACTOR, KST, LABELS, UserError, _date_ok, _secs, audit, close_info, get_setting, idempotent, now, one, rows, today_kst, tx
-from dgpc.derive import derive, payment_core, payment_status, prefetch, restore_unassigned_status, settled_partial_ids
+from dgpc.derive import collected_amount, derive, payment_core, payment_status, prefetch, restore_unassigned_status, settled_partial_ids
 from dgpc.devices import crew_request_ids
 from dgpc.intake import _snapshot
 from dgpc.results import field_intakes, list_conflicts
@@ -106,13 +106,21 @@ def _recovery_visits(con, batch_ids, dong=None):
             AND (json_type(sent.detail,'$.stop_versions') IS NULL OR EXISTS (
                 SELECT 1 FROM json_each(sent.detail,'$.stop_versions') AS stop
                 WHERE stop.key=e.request_id AND (e.base_req_ver IS NULL OR stop.value=e.base_req_ver))))
-    ), mobile AS (
+    ), judged AS (
         -- 날짜마다 갱신본 번호가 다시 시작한다. 접수·갱신본·기기만으로 후보가 둘이면 임의로 택하지 않는다.
+        SELECT *, candidates=1 AND (CASE WHEN file_date IS NULL THEN device_at IS NOT NULL ELSE file_date=work_date END) AS verified
+        FROM origins
+    ), mobile AS (
         SELECT request_id,batch_id,MAX(CASE WHEN verified THEN applied_at END) AS at,
             MAX(NOT verified) AS uncertain
-        FROM (SELECT *, candidates=1 AND (CASE WHEN file_date IS NULL THEN device_at IS NOT NULL ELSE file_date=work_date END) AS verified
-            FROM origins)
-        GROUP BY request_id,batch_id
+        FROM judged GROUP BY request_id,batch_id
+    ), earlier AS (
+        -- 일하는 중에 목록을 다시 보낸 날: 같은 팀이 앞 갱신본으로 끝낸 결과를 새 목록 뒤에 가져왔으면 더 기다릴 결과가 없다.
+        -- 새 목록보다 먼저 반영된 결과는 재방문 전의 것이라 치지 않는다.
+        SELECT v.request_id,v.batch_id,MAX(j.applied_at) AS at
+        FROM visits v JOIN judged j ON j.request_id=v.request_id AND j.batch_id<>v.batch_id AND j.verified
+        JOIN assignment_batch b ON b.id=j.batch_id AND b.crew_id=v.crew_id AND b.work_date=v.work_date
+        WHERE j.applied_at>v.created_at GROUP BY v.request_id,v.batch_id
     ), pc_entry AS (
         SELECT v.request_id,v.batch_id,MAX(e.at) AS at,
             MAX(CASE WHEN json_type(e.detail,'$.guest_entry')='text' THEN e.at END) AS guest_at
@@ -130,10 +138,11 @@ def _recovery_visits(con, batch_ids, dong=None):
     )
     SELECT v.request_id,v.batch_id,v.receipt_no,v.name,
         CASE WHEN p.guest_at IS NOT NULL AND (m.at IS NULL OR p.guest_at>m.at) THEN p.guest_at ELSE m.at END AS mobile_at,
-        p.at AS pc_at,m.uncertain
+        p.at AS pc_at,m.uncertain,x.at AS earlier_at
     FROM visits v LEFT JOIN mobile m ON m.request_id=v.request_id AND m.batch_id=v.batch_id
     LEFT JOIN pc_entry p ON p.request_id=v.request_id AND p.batch_id=v.batch_id
-    WHERE m.at IS NOT NULL OR m.uncertain OR p.at IS NOT NULL OR v.active_batch_id=v.batch_id
+    LEFT JOIN earlier x ON x.request_id=v.request_id AND x.batch_id=v.batch_id
+    WHERE m.at IS NOT NULL OR m.uncertain OR p.at IS NOT NULL OR x.at IS NOT NULL OR v.active_batch_id=v.batch_id
         OR (v.active_batch_id IS NULL AND v.planned_date=v.work_date)
         OR EXISTS (SELECT 1 FROM audit_log e WHERE e.entity='request' AND e.entity_id=v.request_id AND e.action='CARRY'
             AND e.at>=v.created_at AND json_extract(e.detail,'$.from')=v.work_date)
@@ -161,17 +170,18 @@ def _team_recovery(con, work_date, crew_id=None, dong=None):
     outstanding = []
     for b in batches:
         visits = grouped[b["batch_id"]]
-        waiting = [v for v in visits if not v["mobile_at"] and not v["pc_at"]]
+        waiting = [v for v in visits if not v["mobile_at"] and not v["pc_at"] and not v["earlier_at"]]
         applied = sum(bool(v["mobile_at"]) for v in visits)
         pc = sum(bool(v["pc_at"]) and not v["mobile_at"] for v in visits)
-        last = max((at for v in visits for at in (v["mobile_at"], v["pc_at"]) if at), default=None)
-        stage = "EMPTY" if not visits else "COMPLETE" if not waiting else "PARTIAL" if applied or pc else "WAITING"
+        earlier = sum(bool(v["earlier_at"]) and not v["mobile_at"] and not v["pc_at"] for v in visits)
+        last = max((at for v in visits for at in (v["mobile_at"], v["pc_at"], v["earlier_at"]) if at), default=None)
+        stage = "EMPTY" if not visits else "COMPLETE" if not waiting else "PARTIAL" if applied or pc or earlier else "WAITING"
         if b["sent_at"]:
             receipt = "CONFIRMED" if b["receipt_confirmed_at"] else "UNCONFIRMED"
         else:
             receipt = "GUEST_ISSUED" if b["guest_issued_at"] else "UNSENT"
             b["sent_at"] = b["guest_issued_at"]
-        b.update(total=len(visits), applied=applied, pc=pc, missing=len(waiting),
+        b.update(total=len(visits), applied=applied, earlier=earlier, pc=pc, missing=len(waiting),
                  uncertain=sum(bool(v["uncertain"]) for v in waiting), last_applied_at=last,
                  stage=stage, receipt_status=receipt)
         outstanding.extend({"id": v["request_id"], "receipt_no": v["receipt_no"], "name": v["name"]} for v in waiting)
@@ -212,7 +222,7 @@ def day_summary(con, work_date: str, crew_id: str | None = None) -> dict:
         reqs = [r for r in reqs if r["id"] in mine]
     holds = label_auto.day_holds(con, work_date, dong=dong, allowed=mine if scoped else None)
     by_status: dict[str, int] = {}
-    pending_fee, revisit = [], []
+    pending_fee, revisit, cancelled_collected = [], [], []
     result_recovery, no_result = _team_recovery(con, work_date, crew_id, dong)
     pre = prefetch(con, [r["id"] for r in reqs], ("items", "events", "links", "payments", "partial"))
     derived = {}
@@ -222,6 +232,10 @@ def day_summary(con, work_date: str, crew_id: str | None = None) -> dict:
         st = derived[r["id"]] = derive(con, r, pre)
         if st["fee"]["pending_count"] and r["status"] != "CANCELLED":
             pending_fee.append({"id": r["id"], "receipt_no": r["receipt_no"], "name": r["name"], "count": st["fee"]["pending_count"]})
+        # 취소는 그대로 두되(취소된 접수의 결과는 충돌함에서 사람이 반영한 것) 실제로 실어 온 물건의 수수료·환불을 놓치지 않게 드러낸다
+        if r["status"] == "CANCELLED" and (qty := sum(line["qty_collected"] for line in st["lines"])):
+            cancelled_collected.append({"id": r["id"], "receipt_no": r["receipt_no"], "name": r["name"], "qty": qty, "amount": collected_amount(st),
+                                        "paid": payment_core(r, st["fee"]["final"], pre["payments"][r["id"]], pre["partial"][r["id"]], state=st)["paid"]})
         if r["status"] in ("PARTIAL", "NOT_COLLECTED", "ON_HOLD") and r["id"] not in settled:
             revisit.append({"id": r["id"], "receipt_no": r["receipt_no"], "name": r["name"], "status": r["status"], "remaining": st["remaining_total"],
                             "next_date": r["planned_date"] if r["planned_date"] != work_date else None, "appt": [r["appt_start"], r["appt_end"]] if r["appt_start"] else None})
@@ -288,7 +302,10 @@ def day_summary(con, work_date: str, crew_id: str | None = None) -> dict:
         FROM day_close_log WHERE work_date=? AND (? IS NULL OR office_scope=? OR office_scope IS NULL)
         ORDER BY seq""", (work_date, scope, scope))
     for c in closes:
-        c["carried"] = len(json.loads(c.pop("carried_json") or "[]"))
+        moved = json.loads(c.pop("carried_json") or "[]")
+        c["carried"] = len(moved)
+        if not scoped:  # 이월하면 예정일이 바뀌어 '이월 대상'에서 사라진다. 팀장이 확인할 때 볼 수 있게 회차에 남긴 목록을 준다
+            c["carried_items"] = _carried_items(con, moved)
         c["approval_required"] = bool(c["approval_required"])
         # 단독 마감 회차: 마감 뒤 자동 백업 결과(성공·파일·실패 사유)를 회차와 함께 보여 준다. 팀장 확인 회차는 확인 때 백업하므로 없음
         completion = c.pop("completion")
@@ -303,7 +320,7 @@ def day_summary(con, work_date: str, crew_id: str | None = None) -> dict:
             "revisit": revisit, "photos_missing": len(photos), "conflicts": len(conflicts),
             "unconfirmed_bundles": sum(b["receipt_status"] == "UNCONFIRMED" for b in result_recovery),
             "field_intakes": sum(1 for r in field_intakes(con) if not dong or r["dong"] == dong),
-            "payments": unpaid, "unloads": unloads, "sticker_issues": sticker_issues, "fee_refused": fee_refused, "no_evidence": no_evidence,
+            "payments": unpaid, "cancelled_collected": cancelled_collected, "unloads": unloads, "sticker_issues": sticker_issues, "fee_refused": fee_refused, "no_evidence": no_evidence,
             "unload_total": {"volume_m3": round(sum(u["volume_m3"] or 0 for u in unloads), 2), "weight_kg": round(sum(u["weight_kg"] or 0 for u in unloads), 1)},
             "carry": [] if scoped else carry_candidates(con, work_date, dong), "dongs": dongs,
             "capacity": {"limit": cap["daily_count"], "booked": sum(1 for r in reqs if r["status"] != "CANCELLED")},
@@ -331,6 +348,14 @@ def close_day(con, work_date: str, note: str = "", close_secs=None, *, client_re
         _set_completion(con, round_key, {"pii_purge": None, "backup": {"ok": False,
             "error": "마감은 기록되었습니다. 자동 백업 완료 여부는 설정 → 백업의 실행 결과와 보관 목록에서 확인해 주세요."}})
     return {**result, **_finish_close(con, "CLOSE_SOLO", round_key)}
+
+
+def _carried_items(con, moved: list[dict]) -> list[dict]:
+    """회차가 옮긴 접수. 옮긴 날·사유는 마감 때 남긴 값, 이름·동은 지금 접수의 값(개인정보를 정리했으면 정리된 값)."""
+    names = {r["id"]: r for r in rows(con, "SELECT id, name, dong FROM request WHERE id IN (SELECT value FROM json_each(?))",
+                                      (json.dumps([m["id"] for m in moved]),))} if moved else {}
+    return [{"id": m["id"], "receipt_no": m["receipt_no"], "name": names.get(m["id"], {}).get("name"), "dong": names.get(m["id"], {}).get("dong"),
+             "kind": m.get("kind"), "to": m["to"]} for m in moved]
 
 
 def _round_backup(completion_json) -> dict | None:
@@ -401,7 +426,7 @@ def _record_day(con, work_date, note, close_secs):
     carry = s["carry"]
     for k in ("closed", "closes", "post_close_edits", "dongs", "receipt_archive"):
         s.pop(k, None)
-    for k in ("sticker_issues", "fee_refused", "no_evidence"):  # 요약에는 건수만
+    for k in ("sticker_issues", "fee_refused", "no_evidence", "cancelled_collected"):  # 요약에는 건수만
         s[k] = len(s.get(k) or [])
     with tx(con):
         for c in carry:

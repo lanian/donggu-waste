@@ -71,6 +71,18 @@ class LabelAutoAPITests(fixture.UsageHTTPCase):
         self.assertEqual(self.con.execute("SELECT count(*) FROM audit_log WHERE action='CHECK_LABELS'").fetchone()[0], 1)
         self.assertEqual(close.day_summary(self.con, today)["labels_pending"], 0)
 
+    def test_phone_result_saved_again_with_the_check_releases_the_hold(self):
+        today = C.today_kst()
+        self.receive_collection_stock()
+        r, line = self.request(qty=2)
+        seal, event = self.phone(r)
+        first = seal([event("ITEM_RESULT", {"line_id": line, "qty_confirmed": 2, "qty_collected": 2}), event("ATTEMPT", {"outcome": "DONE"})])
+        self.assertEqual(self.post("import/result", first, self.admin_cookie)[1]["labels_pending"], 2)
+        again = self.post("import/result", seal([event("ATTEMPT", {"outcome": "DONE", "labels_checked": True})]), self.admin_cookie)[1]
+        self.assertEqual((again["applied"], again["labels_pending"]), (1, 0))
+        self.assertEqual(close.day_summary(self.con, today)["labels_pending"], 0)
+        self.assertEqual(self.con.execute("SELECT count(*) FROM numbered_label_event WHERE action='USE'").fetchone()[0], 2)
+
     def test_pending_list_is_optional_read_only_and_scoped_by_dong(self):
         dong = area.get_dong(self.con, "충장동")
         other = area.get_dong(self.con, "동명동")

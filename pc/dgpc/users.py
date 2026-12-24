@@ -170,6 +170,8 @@ def set_password(con, uid: str, password: str, must_change: bool = False, old: s
         raise UserError("사용자를 찾을 수 없습니다.")
     if old is not None and not _hmac.compare_digest(_pw_hash(old, bytes.fromhex(u["pw_salt"])), u["pw_hash"]):
         raise UserError("현재 비밀번호가 맞지 않습니다.")
+    if old is not None and password == old:  # 관리자가 정해 준 임시 비밀번호를 그대로 두고 강제 변경만 풀리지 않게
+        raise UserError("지금과 다른 비밀번호로 정해 주세요.")
     salt = _secrets.token_bytes(16)
     with tx(con):
         con.execute("UPDATE app_user SET pw_salt=?, pw_hash=?, must_change=? WHERE id=?", (salt.hex(), _pw_hash(password, salt), 1 if must_change else 0, uid))

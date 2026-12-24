@@ -2,7 +2,7 @@
 import * as B from '../backup.js';
 import * as F from '../field.js';
 import * as S from '../store.js';
-import { ago, ask, backBtn, btn, commit, emptyState, ERR, errMsg, flowSteps, footBar, go, h, isSolo, msgBox, pcStops, say, setSt, settleWrites, st, toast, todayKST, ui } from '../core.js';
+import { ago, ask, backBtn, btn, commit, emptyState, ERR, errMsg, flowSteps, footBar, go, h, isSolo, kstStamp, msgBox, pcStops, say, setSt, settleWrites, st, toast, todayKST, ui } from '../core.js';
 import { APP_VERSION } from '../app.js';
 import { closeCheckBox } from './stoplist.js';
 
@@ -54,7 +54,7 @@ async function screenBackup() {
       const bytes = await B.makeBackup({ format: 'dg.backup/1', created_at: at, app_version: APP_VERSION, state, photos,
         ...(hasGuest ? {guest} : {}) }, pw1.value);
       if (!active()) return;
-      const name = `DG_B_${todayKST().replace(/-/g, '')}_${at.slice(11, 16).replace(':', '')}.dgb`;
+      const name = `DG_B_${kstStamp(at).replace(/[-:]/g, '').replace(' ', '_')}.dgb`;
       const file = new File([bytes], name, { type: 'application/octet-stream' });
       let sent = false;
       // 공유 창은 개인 메신저·클라우드로 바로 보낼 수 있어 단독 방식에서만 쓴다(PC 연결 방식은 내려받기만)
@@ -88,7 +88,7 @@ async function screenBackup() {
       const guest = obj.guest ? B.guestSnapshot(obj.guest.journal, obj.guest.list, todayKST()) : null;
       const n = (obj.state.requests || []).length;
       if ((obj.state.mode || 'SOLO') !== st.mode) { say(rmsg, '다른 사용 방식(PC 연결/단독)의 백업입니다. 같은 방식에서만 복원할 수 있습니다.', true); return; }
-      const when = obj.created_at.slice(0, 16).replace('T', ' ');
+      const when = kstStamp(obj.created_at);
       const text = isSolo() ? `${when} 백업 (접수 ${n}건)으로 저장된 단독 자료를 바꿉니다. 지금 휴대폰에만 저장된 단독 기록은 사라집니다. 작성 중인 일반 접수 초안은 유지됩니다.`
         : `${when} 백업 (기록 ${(obj.state.events || []).length}건)을 이 휴대폰 자료와 합칩니다. 지금 휴대폰의 기록·PC 반영 확인은 그대로 남고, 기록 번호는 이어서 씁니다(PC에 이미 보낸 번호를 다시 쓰지 않음).`;
       const info = guest ? ' '+B.guestTotals(guest)+'을 현재 기록과 합칩니다. 현재 배차는 유지합니다.' :

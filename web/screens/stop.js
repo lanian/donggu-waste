@@ -21,6 +21,10 @@ const collectionWrites = new WeakMap();
 const settledStateWrites = new WeakSet();
 const collectionPending = () => saveFailed || S.hasPendingSecure('state');
 const priorQty = (stop, line) => Math.max(0, Number(stop.items.find((item) => item.line_id === line.line_id)?.prior_collected) || 0);
+// 아직 결과로 저장하지 않은 '실물 배출표 확인' 표시: 업무 상태 → (접수 ID → 표시한 때의 수량). 화면을 다시 그려도 남기되,
+// 그 뒤 수량이 바뀌면 다시 확인해야 하므로 풀고 까닭을 알린다(null = 풀렸음). 저장 뒤에는 결과 기록이 원본이다.
+const labelTicks = new WeakMap();
+const labelBasis = (d) => JSON.stringify(d.lines.map((l) => [l.line_id, l.qty_confirmed, l.qty_collected]));
 const KEEP_OUT = ['FEE_REFUSED', 'NO_STICKER'];
 const memoOperations = new WeakMap(), memoRecoveries = new Map();
 // 저장에 실패한 메모는 잠금 뒤 다시 시도할 수 있게 이벤트 ID만 남긴다. 원문(text·draft)과 저장 중 작업(promise, 옛 업무 상태를 붙잡음)은
@@ -738,7 +742,29 @@ async function screenStop(id) {
   // 저장한 결과가 지금 기록과 맞으면 결과 단추 4개를 선택형으로 그린다: 저장된 것만 ✓ + 선택 모양(aria-pressed), 큰 주 단추 없음.
   // ✓는 읽지 않게(aria-hidden) 해서 단추 이름은 그대로 두고, 선택 여부는 aria-pressed로 알린다.
   const chosen = d.outcome && resultConfirmed ? d.outcome : null;
-  const labelsChecked = h('input', { type: 'checkbox', disabled: pendingSave || busySave });
+  if (!labelTicks.has(source)) labelTicks.set(source, new Map());
+  const ticks = labelTicks.get(source), loadedNow = d.lines.some((l) => l.qty_collected > priorQty(stop, l));
+  if (chosen) ticks.delete(id);
+  else if (!resultUnsaved && ticks.get(id) && ticks.get(id) !== labelBasis(d)) ticks.set(id, null);
+  const labelsSaved = !!chosen && d.labelsChecked;
+  const labelsChecked = h('input', { type: 'checkbox', checked: labelsSaved || !!ticks.get(id),
+    disabled: resultUnsaved || labelsSaved || (!!chosen && !loadedNow) });
+  // 결과를 저장한 뒤 표시하면 같은 결과에 확인을 더해 다시 저장한다(앞 기록은 그대로 남는다)
+  const saveLabelCheck = runCollection(async () => {
+    await flushSteps();
+    if (!current()) return;
+    const now = deriveStop(stop, st.events);
+    if (now.resultNeedsConfirmation) { ticks.set(id, labelBasis(now)); return; }
+    savedResult(await addEvent(stop, 'ATTEMPT', { outcome: now.outcome, ...(now.noPhotoReason ? { no_photo_reason: now.noPhotoReason } : {}), labels_checked: true }),
+      '(배출표 확인)', now.outcome);
+  });
+  labelsChecked.addEventListener('change', () => {
+    if (chosen) saveLabelCheck();
+    else if (labelsChecked.checked) { ticks.set(id, labelBasis(deriveStop(stop, st.events))); labelNote.hidden = true; }
+    else ticks.delete(id);
+  });
+  const labelNote = h('p', { class: 'small warn', role: 'status' }, '수량이 바뀌어 배출표 확인 표시를 풀었습니다. 실물을 다시 확인하고 표시해 주세요.');
+  labelNote.hidden = ticks.get(id) !== null;
   const checkedVisit = (body) => labelsChecked.checked ? { ...body, labels_checked: true } : body;
   const choiceLabel = (k, text) => (chosen === k ? [h('span', { class: 'sel-mark', 'aria-hidden': 'true' }, '✓ '), text] : text);
   const outcome = h('section', { class: 'card' }, h('h2', { id: 'st-result-title', tabindex: '-1' }, '수거 결과', d.outcome ? h('span', { class: 'hint ' + (chosen ? 'ok' : 'warn') },
@@ -748,6 +774,7 @@ async function screenStop(id) {
       h('p', { class: 'small' }, '이 창의 수량·결과는 남아 있습니다. 같은 기록을 다시 저장하며 새 수거 기록을 만들지 않습니다.'),
       btn('저장 다시 시도', retryCollection, 'primary big')) : null,
     h('label', { class: 'row' }, labelsChecked, '이번 수거 수량만큼 실물 배출표를 확인했습니다'),
+    labelNote,
     h('p', { class: 'small' }, '배출표가 없는 물품은 현장에 남기세요. 실물 확인이 빠진 수거분은 PC에서 대조할 때까지 마감이 보류됩니다.'),
     // 가장 흔한 경우를 한 번에: 모든 품목을 실은 것으로 채우고 완료 저장
     btn(choiceLabel('DONE', '전부 실음 · 수거 완료'), runCollection(async () => {

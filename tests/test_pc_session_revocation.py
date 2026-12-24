@@ -210,6 +210,18 @@ class SessionRevocationTest(SessionHTTPTestCase):
         self.assertEqual((status, bool(body.get("login"))), (401, True), "비밀번호를 바꿨는데 다른 곳의 세션이 살아 있음")
         self.assertEqual(self.post("prefs", {"theme": "dark"}, self.admin_cookie)[0], 200, "다른 사람의 세션은 건드리지 않는다")
 
+    def test_temporary_password_cannot_be_kept_as_the_new_password(self):
+        temporary = "session-reset-test-123"
+        self.assertEqual(self.post(f"users/{self.worker_id}/password", {"password": temporary}, self.admin_cookie)[0], 200)
+        cookie = self.login("session_worker", temporary)
+        status, body, _ = self.post("password", {"old": temporary, "password": temporary}, cookie)
+        self.assertEqual(status, 400, "관리자가 아는 임시 비밀번호로 강제 변경이 풀림")
+        self.assertIn("다른 비밀번호", body["error"])
+        status, body, _ = self.post("requests", {}, cookie)
+        self.assertEqual((status, body.get("must_change")), (403, True), "바꾸기 전에는 계속 막혀 있다")
+        self.assertEqual(self.post("password", {"old": temporary, "password": "session-changed-test-123"}, cookie)[0], 200)
+        self.assertNotEqual(self.post("requests", {}, cookie)[0], 403)
+
     def test_login_failure_typed_with_capital_letters_is_recorded_under_that_account(self):
         # 로그인은 아이디의 대소문자를 가리지 않는다. 실패 기록도 같은 계정으로 남아야 관리자가 그 계정의 시도를 본다.
         self.assertEqual(self.post("login", {"username": " Session_Worker ", "password": "wrong-password-fixture"})[0], 400)

@@ -77,6 +77,7 @@ const toast = (msg, kind = '') => {
   if (bad) { t.tabIndex = 0; const close = () => t.remove(); t.addEventListener('click', close); t.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === 'Escape') close(); }); }
   else setTimeout(() => t.remove(), toastMs(msg));
   toastHost(bad).append(t);
+  return t;
 };
 // 화면 안 안내 글(.msg): 오류는 role=alert(빨강), 일반 안내는 role=status. 같은 칸에 진행 안내와 오류가 번갈아 나오는 곳에서 쓴다.
 function say(el, text, bad = false) {
@@ -322,6 +323,8 @@ const feeTable = () => {
   if (ft.base_version === BUILTIN_FEES.version_id) return withOverrides(ft);
   return ft.rows ? ft : null;
 };
+// 저장된 시각(UTC)을 사람이 읽는 한국 시간 'YYYY-MM-DD HH:MM'으로. 날짜와 시각을 따로 자르면 9시간 어긋난다.
+const kstStamp = (iso) => new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }).format(new Date(iso));
 const todayKST = (offsetDays = 0) => new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Seoul' }).format(new Date(Date.now() + offsetDays * 864e5));
 const ago = (iso) => { if (!iso) return '없음'; const m = Math.round((Date.now() - Date.parse(iso)) / 60000); return m < 60 ? `${m}분 전` : m < 1440 ? `${Math.round(m / 60)}시간 전` : `${Math.round(m / 1440)}일 전`; };
 // 저장 실패는 알림 한 번으로 끝내지 않는다: 다시 저장될 때까지 화면에 계속 띄운다(메모리에만 있는 기록이 앱 종료로 사라지지 않게)
@@ -860,7 +863,7 @@ export {
   camera, cancelAsked, changeReqs, clearLiveMap, clearPhotoUrls, commit, commitListReceipt, currentTextSize, dial, digits,
   dongOf, emptyState, errMsg, feeMemo, feeTable, fieldEditable, findStop, flowSteps,
   clearRetakes, flushPhotos, flushPhotosNow, flushSteps, fmtPhone, footBar, go, h, handoff,
-  handoffUntil, hiddenAt, isDark, isIOS, isQuota, isSolo, lastActive, launchApp,
+  handoffUntil, hiddenAt, isDark, isIOS, isQuota, isSolo, kstStamp, lastActive, launchApp,
   lineFromRow, liveMap, loadState, lockMs, lockNow, locking, msgBox, onLock, outbox, lowSpaceWarned, mdOf,
   mergePrefs, needBackup, nextSeq, normAddr, openExternal, ro, openSheets, pcStops, pcWorkDate, pendingPhotos,
   photoFlushing, photoRetakes, photoUrls, prefs, reduceMotion, registeredNow, reloadWanted, reloadWhenSafe, render,

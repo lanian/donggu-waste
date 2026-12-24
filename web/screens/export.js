@@ -9,6 +9,9 @@ import { APP_VERSION } from '../app.js';
 import { closeCheckBox } from './stoplist.js';
 import { guestRecordSummary, openGuestRecords, screenGuestList } from './guest-list.js';
 
+// 틀린 코드로 띄운 오류 알림. 맞는 코드를 넣으면 이것만 치운다(다른 오류는 눌러서 닫을 때까지 둔다)
+let codeAlert = null;
+
 async function buildPhotoBatch(candidates, checkView, seal) {
   const photos = [];
   let size = F.PHOTO_EMPTY_PAYLOAD_BYTES, unavailable = 0, tooLarge = 0;
@@ -141,7 +144,7 @@ async function screenExport() {
     if (confirmingResult || st !== targetState) return;
     const r = F.checkCode(codeIn.value, 'RESULT', knownCodes());
     codeMsg.textContent = r.error || '';
-    if (r.error) return toast(r.error, 'bad');
+    if (r.error) { codeAlert = toast(r.error, 'bad'); return; }
     confirmingResult = true; confirm.disabled = true;
     // 확인·개인정보 정리는 저장에 성공해야 끝난 것이다. 저장에 실패하면 화면의 상태도 저장된 내용(미확인·개인정보 유지)으로 되돌려,
     // 안내와 실제 상태가 어긋나지 않게 하고 같은 코드를 다시 넣을 수 있게 한다.
@@ -160,6 +163,7 @@ async function screenExport() {
         toast('저장하지 못했습니다. 같은 코드를 다시 입력해 주세요.', 'bad');
         return render();  // 되돌린 상태로 화면을 다시 만든다(정리 전 기록을 가리키던 이전 화면을 쓰지 않게)
       }
+      codeAlert?.remove();
       toast('PC 반영이 확인되었습니다' + (n ? ` · 끝난 ${n}곳의 개인정보를 이 휴대폰에서 지웠습니다` : '')); render();
     } finally {
       confirmingResult = false;
@@ -236,7 +240,7 @@ async function screenExport() {
     if (makingPhotos || confirmingPhotos || cleaning || !photoViewCurrent()) return;
     const r = F.checkCode(pcode.value, 'PHOTO', knownCodes());
     pcodeMsg.textContent = r.error || '';
-    if (r.error) return toast(r.error, 'bad');
+    if (r.error) { codeAlert = toast(r.error, 'bad'); return; }
     const ex = (st.photoExports || []).find((x) => x.code === r.code);
     confirmingPhotos = true;
     pconfirm.disabled = true;
@@ -246,6 +250,7 @@ async function screenExport() {
       const saved = await commit();
       if (!photoViewCurrent()) return;
       if (!saved) return say(pcodeMsg, '사진 회수 확인을 저장하지 못했습니다. 같은 코드를 다시 입력해 주세요.', true);
+      codeAlert?.remove();
       toast(`사진 ${ex.ids.length}장 회수가 확인되었습니다`);
       await render();
     } finally {

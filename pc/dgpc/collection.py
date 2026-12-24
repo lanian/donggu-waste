@@ -62,6 +62,7 @@ def trace_pure(items: list[dict], events: list[dict], links: list[dict] | None =
 
     구간의 start/end는 품목 안에서의 0부터 시작하는 수거 순서다. 감소 정정은
     마지막 구간부터 줄이며, 다음 증가분은 새 수거일에 남긴다. 수량만큼 배열을 만들지 않는다.
+    실물 확인을 빠뜨린 구간(unchecked)은 같은 휴대폰이 같은 날 확인을 표시해 다시 저장하면 풀린다.
     """
     by = {i["line_id"]: {"line_id": i["line_id"], "kind": "RECEIVED", "name": i["name"], "spec": i.get("spec") or "",
                          "unit": i.get("unit") or "EA", "unit_label": i.get("unit_label") or "개",
@@ -69,7 +70,7 @@ def trace_pure(items: list[dict], events: list[dict], links: list[dict] | None =
                          "qty_collected": 0} for i in items}
     pending = {line: 0 for line in by}
     segments = {line: [] for line in by}
-    retirements, source_orders = [], {}
+    retirements, source_orders, source_streams = [], {}, {}
     checks = {}
     for ordinal, event in enumerate(event_order(events)):
         try:
@@ -95,6 +96,9 @@ def trace_pure(items: list[dict], events: list[dict], links: list[dict] | None =
             # 이전 방문의 실물 확인이 재방문 추가분까지 승인하지 않도록 방문마다 소진한다.
             checked = checks.pop(stream, {})
             source_orders[event["event_id"]] = ordinal
+            source_streams[event["event_id"]] = stream
+            # 더 실은 품목이 있으면 '이번 수거 수량' 확인은 그 추가분의 확인이다. 앞서 실은 것까지 확인했다고 보지 않는다.
+            recheck = body.get("labels_checked") is True and all(pending[lid] <= m["qty_collected"] for lid, m in by.items())
             for lid, metadata in by.items():
                 before, after = metadata["qty_collected"], pending[lid]
                 if after > before:
@@ -110,6 +114,10 @@ def trace_pure(items: list[dict], events: list[dict], links: list[dict] | None =
                     if segments[lid] and segments[lid][-1]["end"] > after:
                         last = segments[lid][-1]
                         last["end"], last["qty"] = after, after - last["start"]
+                if after <= before and event.get("mobile") and checked.get(lid, recheck):
+                    for segment in segments[lid]:
+                        if segment["date"] == C._kst_date(at) and source_streams[segment["source_event"]] == stream:
+                            segment.pop("unchecked", None)
                 metadata["qty_collected"] = after
     for link in links or []:
         line = by.get(link["line_id"])

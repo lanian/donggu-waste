@@ -119,6 +119,46 @@ def release_double_tap(browser, url):
         ctx.close()
 
 
+def right_code_clears_the_wrong_code_alert(browser, url):
+    print("\n— 틀린 코드 뒤 맞는 코드: 앞의 오류 알림이 남지 않음 —")
+    ctx, page = open_mobile(browser, url)
+    try:
+        today = page.evaluate("async () => (await import('./core.js')).todayKST()")
+        photo = {"request_id": "workflow-1", "kind": "PHOTO_META",
+                 "body": {"photo_id": "photo-1", "phase": "BEFORE", "sha256": "0" * 64, "bytes": 3, "line_id": None}}
+        seed(page, {"daylist": daylist(today, [stop(1, today)]), "events": [photo, event(1, outcome="DONE")], "exports": [export_entry(1, 2)],
+                    "photoExports": [{"code": "HGFEDCBA", "ids": ["photo-1"], "name": "DG_P_가상.dgp", "at": "2026-11-20T00:00:00.000Z"}]})
+        route(page, "#/export")
+        alert = page.locator(".toast.bad")
+        enter_code(page, "ZZZZZZZZ")
+        expect(alert).to_have_count(1)
+        enter_code(page)
+        expect(page.get_by_text("PC 반영이 확인되었습니다", exact=False)).to_be_visible()
+        expect(alert).to_have_count(0)
+        ok(True, "결과 반영 코드가 맞으면 앞의 빨간 알림이 사라짐")
+
+        def photo_code(code):
+            page.locator(".photo-code-card").evaluate("card => { card.open = true; }")
+            page.get_by_label("사진 회수 코드 (P-)").fill(code)
+            page.get_by_role("button", name="사진 회수 코드 입력", exact=True).click()
+        photo_code("ZZZZZZZZ")
+        expect(alert).to_have_count(1)
+        photo_code("HGFEDCBA")
+        expect(page.get_by_text("사진 1장 회수가 확인되었습니다", exact=False)).to_be_visible()
+        expect(alert).to_have_count(0)
+        ok(True, "사진 회수 코드도 같다([오늘 자료 정리]를 가리지 않음)")
+
+        # 코드와 상관없는 오류는 직접 닫을 때까지 남아야 한다
+        photo_code("ZZZZZZZZ")
+        page.evaluate("async () => (await import('./core.js')).toast('가상 저장 오류', 'bad')")
+        photo_code("HGFEDCBA")
+        expect(page.get_by_text("사진 1장 회수가 확인되었습니다", exact=False).last).to_be_visible()
+        expect(alert).to_have_text("가상 저장 오류닫기 ✕")
+        ok(True, "코드와 상관없는 오류 알림은 지우지 않음")
+    finally:
+        ctx.close()
+
+
 # ------------------------------------------------------------ 2. 첫 공유 취소
 SHARE_STUB = """mode => {
     window.__shares = [];
@@ -188,7 +228,7 @@ def share_cancel_keeps_editable(browser, url):
         ctx.close()
 
 
-CASES = (release_save_failure, release_double_tap, share_cancel_keeps_editable)
+CASES = (release_save_failure, release_double_tap, right_code_clears_the_wrong_code_alert, share_cancel_keeps_editable)
 
 
 def main():

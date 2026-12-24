@@ -57,6 +57,44 @@ class CollectionTraceTests(unittest.TestCase):
         self.result(7, 2, "2026-06-04")
         self.assertEqual([(s["date"], s["qty"]) for s in self.trace()["segments"]], [("2026-06-01", 1), ("2026-06-04", 1)])
 
+    def mobile(self, *, checked=False, qty=None, day="2026-06-01", line="chair", **kw):
+        """휴대폰이 저장한 결과 한 번. qty를 주면 수량도 함께 저장한다."""
+        seq = len(self.events) + 1
+        if qty is not None:
+            self.add(seq, "ITEM_RESULT", {"line_id": line, "qty_confirmed": 3, "qty_collected": qty}, day, **kw)
+            seq += 1
+        self.add(seq, "ATTEMPT", {"outcome": "PARTIAL", **({"labels_checked": True} if checked else {})}, day, **kw)
+        for event in self.events:
+            event["mobile"] = 1
+
+    def unchecked(self):
+        return [s["qty"] for s in self.trace()["segments"] if s.get("unchecked")]
+
+    def test_saving_again_with_the_label_check_settles_the_same_collection(self):
+        self.mobile(qty=2)
+        self.assertEqual(self.unchecked(), [2])
+        self.mobile(checked=True)
+        self.assertEqual(self.unchecked(), [], "빠뜨린 실물 확인을 표시해 다시 저장했다")
+        self.assertEqual([(s["date"], s["qty"]) for s in self.trace()["segments"]], [("2026-06-01", 2)], "수량·수거일은 그대로")
+
+    def test_saving_again_without_the_check_keeps_the_hold(self):
+        self.mobile(qty=2)
+        self.mobile()
+        self.assertEqual(self.unchecked(), [2])
+
+    def test_lowering_the_quantity_with_the_check_settles_what_is_left(self):
+        self.mobile(qty=3)
+        self.mobile(checked=True, qty=2)
+        self.assertEqual((self.unchecked(), self.trace()["total"]), ([], 2))
+
+    def test_check_of_another_day_phone_or_addition_does_not_settle_the_earlier_collection(self):
+        for later in ({"day": "2026-06-02"}, {"device": "phone-b", "gen": "g-b"}, {"qty": 3}):
+            with self.subTest(later=later):
+                self.events = []
+                self.mobile(qty=2)
+                self.mobile(checked=True, **later)
+                self.assertEqual(self.unchecked(), [2])
+
     def test_out_of_order_import_reconstructs_phone_sequence(self):
         self.result(1, 1)
         self.result(3, 3, "2026-06-02")

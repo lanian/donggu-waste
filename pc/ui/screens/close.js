@@ -140,6 +140,14 @@ function carryOverview(candidates, outstanding) {
   return { panel, breakdown };
 }
 
+// 마감 회차가 다음 업무일로 옮긴 접수. 마감하면 위 '이월 대상'은 비므로, 팀장은 여기서 보고 확인한다.
+function carriedRound(c, open) {
+  return h('details', { class: 'card', open: open || null }, h('summary', {}, `${c.seq}회차에서 이월한 접수 ${c.carried}건`),
+    sortable(h('table', {}, h('thead', {}, h('tr', {}, ...['접수', '동', '이월 사유', '옮긴 날'].map((t) => h('th', { scope: 'col' }, t)))),
+      h('tbody', {}, ...c.carried_items.map((x) => h('tr', {}, h('td', {}, h('a', { href: `#/request/${x.id}` }, `${x.receipt_no} ${x.name || ''}`)),
+        h('td', {}, x.dong || '-'), h('td', {}, x.kind || '-'), h('td', { class: 'code' }, x.to))))), { key: `close-carried-${c.seq}`, cols: ['text', 'text', 'text', 'date'] }));
+}
+
 async function screenClose() {
   const s = (screenClose.s ||= { date: boot.today });
   const date = h('input', { type: 'date', value: s.date });
@@ -215,6 +223,7 @@ async function screenClose() {
       ['재방문 후보 (일부·미수거·보류)', d.revisit, (x) => `${x.receipt_no} ${x.name} · ${STATUS[x.status]} · 남은 ${x.remaining}${x.next_date ? ` · 재방문 약속 ${x.next_date}${x.appt ? ' ' + x.appt[0] + (x.appt[1] ? '~' + x.appt[1] : '') : ''}` : ''}`],
       ['금액 확인 대기', d.pending_fee, (x) => `${x.receipt_no} ${x.name} · ${x.count}건`],
       ['수납 확인 필요 (미납·부족·과납·금액 미확정)', d.payments, (x) => `${x.receipt_no} ${x.name} · ${PAY[x.status]} · 부과 ${x.levied == null ? '미확정' : won(x.levied)} / 납부 ${won(x.paid)}`],
+      ['취소된 접수의 수거 기록', d.cancelled_collected || [], (x) => `${x.receipt_no} ${x.name} · 수거 ${x.qty}개 · 수거분 금액 ${x.amount == null ? '미확정' : won(x.amount)} / 납부 ${won(x.paid)}`],
       ['스티커·신고필증 없음·번호 불일치', d.sticker_issues || [], (x) => `${x.receipt_no} ${x.name} · ${x.kinds.join('·')} ${x.count}건${x.left ? ` · 미수거 ${x.left}` : ''}`],
       ['추가 금액 고지 거부', d.fee_refused || [], (x) => `${x.receipt_no} ${x.name} · 추가 ${won(x.extra || 0)} 거부 (해당 품목 미수거)`],
       ['미수거 부재 증거 없음 (사진·사유 없음)', d.no_evidence || [], (x) => `${x.receipt_no} ${x.name}`],
@@ -244,7 +253,7 @@ async function screenClose() {
           h('tbody', {}, ...teams.map((r) => h('tr', {}, h('th', { scope: 'row' }, r.crew, h('div', { class: 'muted small' }, `갱신본 ${r.assign_ver}`)),
             h('td', {}, h('div', { class: 'row' }, ...recoveryTags(r))), h('td', {}, recoveryCounts(r)))))))
           : h('p', { class: 'empty' }, chip('배정 전', 'neutral'), ' 확정된 배정이 없습니다.'),
-        teams.length ? h('p', { class: 'muted small' }, '현장 반영은 해당 날짜·팀·갱신본에서 확인된 최종 방문 결과를 셉니다.') : null),
+        teams.length ? h('p', { class: 'muted small' }, '현장 반영은 해당 날짜·팀·갱신본에서 확인된 최종 방문 결과를 셉니다. 목록을 다시 보내기 전에 받은 갱신본으로 끝낸 곳은 따로 표시합니다.') : null),
       carry.panel,
       activeChecks.length ? h('div', { class: 'grid2' }, ...activeChecks.map(([title, rows, fmt]) =>
         h('div', { class: 'card' }, h('h2', {}, `${title} ${rows.length}건`),
@@ -259,6 +268,7 @@ async function screenClose() {
       d.closes.length ? h('div', { class: 'card' }, h('h2', {}, '마감 기록 회차'), sortable(h('table', {}, h('thead', {}, h('tr', {}, ...['회차', '기록', '기록자', '이월', '메모', '마감 상태'].map((t) => h('th', {}, t)))),
         h('tbody', {}, ...d.closes.map((c) => h('tr', {}, h('td', {}, `${c.seq}회차`), cell(kst(c.closed_at), c.closed_at, 'nowrap'), h('td', {}, c.closed_by || '-'), h('td', {}, `${c.carried}건`), h('td', {}, c.note || ''),
           h('td', {}, roundStatus(c), c.approval_required === false && c.backup && !c.backup.ok ? chip('백업 실패', 'bad') : null))))), { key: 'close-log', cols: ['num', 'date', 'text', 'num', 'text', null] })) : null,
+      ...d.closes.filter((c) => c.carried_items?.length).reverse().map((c) => carriedRound(c, c.seq === last.seq)),
       h('div', { class: 'card row' }, ['ADMIN', 'INTAKE'].includes(role) ? [note, btn(last ? '마감 다시 기록' : '마감 기록', wrap(async () => {
         const warnBox = missing.length ? h('div', { class: 'notice bad close-warn' }, h('strong', {}, `결과 미회수 팀 ${missing.length}곳`),
           h('ul', {}, ...missing.map((c) => h('li', {}, teamMissing(c)))),

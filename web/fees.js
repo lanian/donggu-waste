@@ -114,7 +114,7 @@ export function deriveStop(stop, events) {
   let contact = 'NOT_CONTACTED', outcome = null, photos = [], loc = null, appt = null;
   const memos = [], stickers = {}, notices = [];
   // 이전 결과 이력은 보존하고, 그 뒤 품목 변경은 화면에서 재확정하도록 표시한다.
-  let arrive = null, noPhotoReason = null, resultNeedsConfirmation = false;
+  let arrive = null, noPhotoReason = null, labelsChecked = false, resultNeedsConfirmation = false;
   for (const e of mine) {
     const b = e.body || {};
     if (e.kind === 'CONTACT') contact = b.result;
@@ -127,7 +127,7 @@ export function deriveStop(stop, events) {
     } else if (e.kind === 'ITEM_RESULT' && byId[b.line_id]) {
       Object.assign(byId[b.line_id], { qty_confirmed: b.qty_confirmed, qty_collected: b.qty_collected, reason: b.reason || '' });
       if (outcome) resultNeedsConfirmation = true;
-    } else if (e.kind === 'ATTEMPT') { outcome = b.outcome; noPhotoReason = b.no_photo_reason || null; resultNeedsConfirmation = false; }
+    } else if (e.kind === 'ATTEMPT') { outcome = b.outcome; noPhotoReason = b.no_photo_reason || null; labelsChecked = b.labels_checked === true; resultNeedsConfirmation = false; }
     else if (e.kind === 'STICKER_CHECK') stickers[b.line_id] = { result: b.result, number: b.number || '', decision: b.decision || null };
     else if (e.kind === 'FEE_NOTICE') notices.push({ ...b, ts: e.ts });
     else if (e.kind === 'ARRIVE') arrive = { ts: e.ts, lat: b.lat ?? null, lon: b.lon ?? null, acc: b.acc ?? null };
@@ -141,7 +141,7 @@ export function deriveStop(stop, events) {
   if (!loc && stop.lat != null && stop.lon != null) loc = { lat: stop.lat, lon: stop.lon };
   const fee = calcFee(lines, stop.reduction ? stop.reduction.rate : 0, stop.reduction ? stop.reduction.round_unit : 1);
   const notice = notices.length ? notices[notices.length - 1] : null;
-  return { lines, contact, outcome, resultNeedsConfirmation, photos, loc, appt, fee, memos, stickers, notices, notice, arrive, noPhotoReason,
+  return { lines, contact, outcome, resultNeedsConfirmation, photos, loc, appt, fee, memos, stickers, notices, notice, arrive, noPhotoReason, labelsChecked,
     progress: progressOf(lines, mine.filter((e) => !NON_PROGRESS.includes(e.kind)).length) };
 }
 // 읽은 목록의 상태와 이 휴대폰에 저장된 방문 결과를 함께 본다.

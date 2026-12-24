@@ -153,7 +153,8 @@ class TeamRecoveryTest(UsageHTTPCase):
         self.assertEqual(old_applied["applied"], 1, "같은 팀의 옛 갱신본은 기존 규칙으로 반영")
         self.assertEqual(S.get_request(self.con, r["id"])["status"], "PARTIAL")
         row = self.team_row(crew)
-        self.assertEqual((row["assign_ver"], row["receipt_status"], row["applied"], row["missing"], row["last_applied_at"]), (2, "UNCONFIRMED", 0, 1, None))
+        # 옛 갱신본의 결과는 '이번 갱신본 반영'으로 세지 않는다. 다만 새 목록 뒤에 반영됐으므로 더 기다릴 결과도 없다.
+        self.assertEqual((row["assign_ver"], row["receipt_status"], row["applied"], row["earlier"], row["missing"]), (2, "UNCONFIRMED", 0, 1, 0))
         self.assertEqual(self.team_row(crew, NEXT)["applied"], 1)
         self.assertEqual(self.team_row(foreign)["receipt_status"], "UNSENT")
         S.resolve_conflict(self.con, foreign_event["event_id"], "APPLY", "가상 다른 팀 결과 수동 반영")
@@ -161,6 +162,75 @@ class TeamRecoveryTest(UsageHTTPCase):
         _, wrong_date = self.upload(NEXT, phone, self.event(DAY, phone, stops[0]))
         self.assertEqual(wrong_date["applied"], 1, "기존 결과 반영 규칙은 그대로 둔다")
         self.assertEqual(self.team_row(crew)["applied"], 0)
+
+    def test_results_of_the_earlier_list_are_not_reported_missing_after_a_second_list(self):
+        """일하는 중에 목록을 한 번 더 보낸 날: 1차 목록으로 끝낸 곳의 결과를 다 받았으면 미회수가 아니다."""
+        crew, phone = self.team("가상 두 번 받은 팀")
+        done, waiting, added = (self.request()[0] for _ in range(3))
+        first = self.plan(DAY, crew, done, waiting)
+        _, stops, _ = self.send(DAY, first, phone)
+        finished = self.event(DAY, phone, stops[0], at="00:18")
+        second = self.plan(DAY, crew, done, waiting, added, at="00:20")
+        self.send(DAY, second, phone, at="00:25")
+        self.assertEqual(self.team_row(crew)["missing"], 3, "아직 아무 결과도 가져오지 않음")
+        self.assertEqual(self.upload(DAY, phone, finished)[1]["applied"], 1)
+        row = self.team_row(crew)
+        self.assertEqual((row["assign_ver"], row["applied"], row["earlier"], row["missing"], row["stage"]), (2, 0, 1, 2, "PARTIAL"))
+        self.assertEqual({x["id"] for x in self.summary()["no_result"]}, {waiting["id"], added["id"]})
+
+    def test_result_applied_before_the_new_list_is_a_revisit_and_still_awaited(self):
+        crew, phone = self.team("가상 같은 날 재방문 팀")
+        r, _ = self.request()
+        first = self.plan(DAY, crew, r)
+        _, stops, _ = self.send(DAY, first, phone)
+        self.upload(DAY, phone, self.event(DAY, phone, stops[0], body={"outcome": "NOT_COLLECTED"}))
+        second = self.plan(DAY, crew, r, at="02:00")
+        self.send(DAY, second, phone, at="02:05")
+        row = self.team_row(crew)
+        self.assertEqual((row["earlier"], row["missing"]), (0, 1), "오전 결과가 오후 재방문의 결과를 대신하지 않는다")
+
+    def test_cancelled_request_collected_by_phone_is_listed_at_closing(self):
+        """목록을 보낸 뒤 취소된 접수를 수거해 온 경우: 충돌함에서 반영하면 취소는 그대로 두고 마감 점검에 드러낸다."""
+        self.receive_collection_stock()
+        crew, phone = self.team("가상 취소 수거 팀")
+        r, line = self.request()
+        untouched, _ = self.request()
+        batch = self.plan(DAY, crew, r, untouched)
+        _, stops, _ = self.send(DAY, batch, phone)
+        for x in (r, untouched):
+            S.cancel_request(self.con, x["id"], code="RESIDENT")
+        self.assertEqual(self.summary()["cancelled_collected"], [])
+        events = [self.event(DAY, phone, stops[0], "ITEM_RESULT", {"line_id": line, "qty_confirmed": 3, "qty_collected": 2}),
+                  self.event(DAY, phone, stops[0], body={"outcome": "PARTIAL", "labels_checked": True})]
+        self.assertEqual(self.upload(DAY, phone, *events)[1]["conflict"], 2)
+        for e in events:
+            S.resolve_conflict(self.con, e["event_id"], "APPLY", "가상 실제 수거 확인")
+        self.assertEqual(S.get_request(self.con, r["id"])["status"], "CANCELLED", "취소 기록은 바꾸지 않는다")
+        found, = self.summary()["cancelled_collected"]
+        price = r["items"][0]["unit_price"]
+        self.assertEqual((found["id"], found["qty"], found["amount"], found["paid"]), (r["id"], 2, price * 2, 0))
+        S.close_day(self.con, DAY)
+        saved = self.con.execute("SELECT json_extract(summary_json,'$.cancelled_collected') FROM day_close_log").fetchone()[0]
+        self.assertEqual(saved, 1, "회차 요약에는 건수만 남긴다")
+        self.assertEqual(S.get_request(self.con, r["id"])["status"], "CANCELLED")
+
+    def test_closed_round_lists_what_it_carried_for_the_lead(self):
+        crew, _ = self.team("가상 이월 팀")
+        r, _ = self.request()
+        self.plan(DAY, crew, r)
+        before = self.summary()["carry"]
+        self.assertEqual([x["id"] for x in before], [r["id"]])
+        S.close_day(self.con, DAY)
+        pw = "team-fixture-password-123"
+        S.create_user(self.con, "recovery_lead", "가상 팀장", "LEAD", pw)
+        S.create_user(self.con, "recovery_crew", "가상 수거팀", "FIELD", pw, crew_id=crew)
+        day = self.summary(cookie=self.login("recovery_lead", pw))
+        self.assertEqual(day["carry"], [], "이미 옮겨서 앞으로 옮길 접수는 없다")
+        self.assertEqual(day["closes"][-1]["carried"], 1)
+        self.assertEqual(day["closes"][-1]["carried_items"],
+                         [{"id": r["id"], "receipt_no": r["receipt_no"], "name": r["name"], "dong": r["dong"], "kind": before[0]["kind"], "to": before[0]["to"]}])
+        field = self.summary(cookie=self.login("recovery_crew", pw))
+        self.assertNotIn("carried_items", field["closes"][-1], "수거팀 계정에는 다른 팀 접수가 섞인 이월 목록을 주지 않는다")
 
     def test_item_only_conflict_manual_resolution_and_pc_entry(self):
         self.receive_collection_stock()

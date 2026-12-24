@@ -8,6 +8,8 @@
 """
 from __future__ import annotations
 
+import datetime as dt
+
 from playwright.sync_api import expect, sync_playwright
 
 from support.browser import launch_browser
@@ -72,6 +74,12 @@ def main():
             expect(page.locator("main .msg").filter(has_text="원본이 없는 사진 2장은 담지 못했습니다")).to_have_count(1)
             ok(True, "만든 뒤에도 빠진 사진 수를 알려 준다")
 
+            created = page.evaluate("""async (password) => (await (await import('./backup.js'))
+                .openBackup(new Uint8Array(window.__backupBytes), password)).created_at""", PASSWORD)
+            kst = dt.datetime.fromisoformat(created.replace("Z", "+00:00")).astimezone(dt.timezone(dt.timedelta(hours=9)))
+            expect(page.locator("main .msg").filter(has_text=f"백업 파일 DG_B_{kst:%Y%m%d_%H%M}.dgb")).to_have_count(1)
+            ok(True, "백업 파일 이름의 날짜·시각은 한국 시간이다")
+
             print("\n— 원본이 없는 사진 기록이 든 백업을 복원 —")
             buffer = bytes(page.evaluate("() => window.__backupBytes"))
             route(page, "#/backup")
@@ -81,6 +89,8 @@ def main():
             page.get_by_role("button", name="백업에서 복원", exact=True).click()
             dialog = page.get_by_role("dialog")
             expect(dialog).to_contain_text("합칩니다")
+            expect(dialog).to_contain_text(f"{kst:%Y-%m-%d %H:%M} 백업")
+            ok(True, "복원 확인 창의 백업 시각도 한국 시간이다")
             expect(dialog).to_contain_text("PC가 아직 회수하지 않은 사진 1장의 원본이 이 파일에도 이 휴대폰에도 없습니다")
             ok(True, "복원 전에 원본 없는 미회수 사진 수를 알려 준다(PC가 이미 회수한 사진은 세지 않는다)")
             dialog.get_by_role("button", name="복원하기", exact=True).click()
