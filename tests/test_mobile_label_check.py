@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import random
 import sys
 
 from playwright.sync_api import expect, sync_playwright
@@ -252,6 +253,108 @@ def nothing_collected_has_nothing_to_check(browser, url):
         ctx.close()
 
 
+def close_text(page):
+    route(page, "#/export")
+    return page.locator(".close-check").inner_text()
+
+
+def close_check_lists_what_pc_will_hold(browser, url):
+    print("\n— 결과 보내기의 마감 점검: 배출표 확인을 빠뜨린 곳 —")
+    ctx, page, check, done = open_stop(browser, url)
+    try:
+        page.evaluate("""async () => { const S = await import('./store.js');
+            await S.putRaw('device', window.__workflowDevice); await S.putRaw('pc', window.__workflowPc); }""")
+        done.click()
+        expect(page.get_by_text("저장된 결과: 수거 완료", exact=False)).to_be_visible()
+        ok(trace_unchecked(page) == 2 and "배출표 확인 안 함 1곳" in close_text(page), "확인 없이 저장한 곳을 알려 준다(PC도 보류)")
+        page.locator(".close-check summary").click()
+        page.get_by_role("button", name="1번 배출표 확인하러 가기", exact=True).click()
+        check.click()
+        expect(check).to_be_disabled()
+        ok(trace_unchecked(page) == 0 and "배출표" not in close_text(page), "가서 확인하면 사라진다(PC도 풀림)")
+        # 확인한 뒤 1개를 내려놓고 결과만 다시 저장: 마지막 기록에는 확인이 없지만 PC는 이미 확인된 것으로 본다
+        route(page, "#/stop/workflow-1")
+        page.get_by_role("button", name="가상 의자 실은 수량 빼기", exact=True).click()
+        page.wait_for_function("async () => (await import('./core.js')).st.events.at(-1).kind === 'ITEM_RESULT'")
+        page.evaluate("async () => { await (await import('./core.js')).saving; }")
+        redraw(page)
+        page.get_by_role("button", name="일부 수거", exact=True).click()
+        page.get_by_role("dialog").locator(".reason-chip").first.click()
+        page.get_by_role("dialog").get_by_role("button", name="이 사유로 일부 수거 저장", exact=True).click()
+        expect(page.get_by_text("저장된 결과: 일부 수거", exact=False)).to_be_visible()
+        ok("labels_checked" not in attempts(page)[-1] and trace_unchecked(page) == 0 and "배출표" not in close_text(page),
+           "확인한 뒤 수량만 줄여 다시 저장한 곳은 PC가 보류하지 않으므로 '안 함'이라고 하지 않는다")
+    finally:
+        ctx.close()
+
+    ctx, page, check, done = open_stop(browser, url)
+    try:
+        page.evaluate("""async () => { const S = await import('./store.js');
+            await S.putRaw('device', window.__workflowDevice); await S.putRaw('pc', window.__workflowPc); }""")
+        mark(page, "확인")
+        done.click()
+        expect(page.get_by_text("저장된 결과: 수거 완료", exact=False)).to_be_visible()
+        ok(trace_unchecked(page) == 0 and "배출표" not in close_text(page), "품목별 스티커를 모두 확인으로 적은 곳은 PC도 확인으로 보므로 뺀다")
+        route(page, "#/stop/workflow-1")
+        mark(page, "없음", "그래도 수거")
+        text = close_text(page)
+        ok(trace_unchecked(page) == 2 and "배출표 없음·불일치 1곳" in text and "확인 안 함" not in text,
+           "없음으로 적고 실은 곳은 PC가 보류하지만 '안 함'이 아니라 '없음·불일치'로 알린다")
+    finally:
+        ctx.close()
+
+
+def random_visit(rng):
+    """품목 두 개, 이틀에 걸친 휴대폰 기록을 앱이 남기는 모양으로 만든다. 첫 품목은 전날 다른 휴대폰이 확인해 실은 1개에서 이어 센다."""
+    prior, count, marks, events = {"a": 1, "b": 0}, {"a": 1, "b": 0}, {}, []
+    for n in range(rng.randint(3, 14)):
+        day = "02" if n < 6 else "03"   # 한국 시각 날짜가 중간에 바뀐다
+        line, kind = rng.choice("ab"), rng.choice(["ITEM_RESULT", "ITEM_RESULT", "STICKER_CHECK", "ATTEMPT", "ATTEMPT"])
+        body = {"line_id": line}
+        if kind == "ITEM_RESULT":
+            count[line] = rng.randint(prior[line], 4)
+            body.update(qty_confirmed=4, qty_collected=count[line])
+        elif kind == "STICKER_CHECK":
+            marks[line] = body["result"] = rng.choice(["OK", "MISSING", "MISMATCH"])
+        else:
+            body = {"outcome": rng.choice(["DONE", "PARTIAL", "ON_HOLD"])}
+            checked = rng.random() < 0.5
+            if marks or checked:
+                body["labels_from"] = {k: prior[k] for k in "ab" if count[k] > prior[k] and marks.get(k, "OK") == "OK"}
+            if checked:
+                body["labels_checked"] = True
+        events.append({"request_id": "r", "event_id": f"e{n}", "gen": "g", "seq": n + 1, "kind": kind, "body": body, "ts": f"2026-03-{day}T14:{n:02d}:00Z"})
+    return events
+
+
+def matches_the_pc_rule(browser, url):
+    print("\n— 마감 점검의 판정을 PC 규칙과 대조 —")
+    page = browser.new_page()
+    try:
+        page.goto(url)
+        rng = random.Random(82)
+        visits = [random_visit(rng) for _ in range(400)]
+        item = {"name": "가상 의자", "spec": "", "qty": 4}
+        found = page.evaluate("""async ({ visits, items }) => { const { labelsUnchecked } = await import('./fees.js');
+            return visits.map((events) => labelsUnchecked({ request_id: 'r', items }, events)); }""",
+            {"visits": visits, "items": [{**item, "line_id": "a", "prior_collected": 1}, {**item, "line_id": "b"}]})
+        held = []
+        for events in visits:
+            before = [("ITEM_RESULT", {"line_id": "a", "qty_confirmed": 4, "qty_collected": 1}),
+                      ("ATTEMPT", {"outcome": "PARTIAL", "labels_checked": True, "labels_from": {"a": 0}})]
+            rows = [{"event_id": f"old{n}", "device_id": "other", "gen": "", "device_seq": n, "kind": kind, "body_json": json.dumps(body),
+                     "device_ts": "2026-02-01T01:00:00Z", "imported_at": "2026-02-01T01:00:00Z", "mobile": 1} for n, (kind, body) in enumerate(before)]
+            rows += [{"event_id": e["event_id"], "device_id": "phone", "gen": e["gen"], "device_seq": e["seq"], "kind": e["kind"], "body_json": json.dumps(e["body"]),
+                      "device_ts": e["ts"], "imported_at": e["ts"], "mobile": 1} for e in events]
+            trace = collection.trace_pure([{"line_id": "a", "name": "가상 의자"}, {"line_id": "b", "name": "가상 의자"}], rows)
+            held.append(sorted({s["line_id"] for s in trace["segments"] if s.get("unchecked")}))
+        wrong = next((n for n in range(len(visits)) if sorted(found[n]) != held[n]), None)
+        ok(wrong is None, "PC가 보류하는 품목과 같다" if wrong is None else f"{wrong}번째: 휴대폰 {found[wrong]} / PC {held[wrong]} {visits[wrong]}")
+        ok(0 < sum(map(bool, held)) < len(held), f"보류되는 방문과 아닌 방문을 모두 견줬다({sum(map(bool, held))}/{len(held)})")
+    finally:
+        page.close()
+
+
 def main():
     with mobile_server() as url, sync_playwright() as pw:
         browser = launch_browser(pw)
@@ -259,7 +362,8 @@ def main():
             for case in (c for c in (tick_survives_redraw, quantity_change_needs_a_new_check, check_after_saving_is_recorded, saved_check_does_not_cover_more_items,
                          check_right_after_tapping_the_quantity, check_says_where_this_collection_started, item_marked_ok_after_missing,
                          sticker_ok_without_loading_confirms_nothing_earlier,
-                         earlier_load_is_not_confirmed_by_an_empty_visit, nothing_collected_has_nothing_to_check)
+                         earlier_load_is_not_confirmed_by_an_empty_visit, nothing_collected_has_nothing_to_check,
+                         close_check_lists_what_pc_will_hold, matches_the_pc_rule)
                          if not sys.argv[1:] or c.__name__ in sys.argv[1:]):
                 case(browser, url)
         finally:

@@ -95,13 +95,16 @@ export function feeQuoteText(quote, source = '') {
   ].filter(Boolean).join('\n');
 }
 
-// 한 접수 건의 현재 상태를 이벤트에서 계산한다 (이벤트는 추가만, 최신 값이 현재 값).
-export function deriveStop(stop, events) {
-  // since_seq: 새 날짜 목록을 받은 시점. 그 전 기록(전날 방문)은 재방문 상태 계산에 넣지 않는다(이전 수거분은 prior_collected로 옴)
+// since_seq: 새 날짜 목록을 받은 시점. 그 전 기록(전날 방문)은 재방문 상태 계산에 넣지 않는다(이전 수거분은 prior_collected로 옴)
+function currentEvents(stop, events) {
   const from = stop.since_seq || 0;
-  const mine = events.filter((e) => e.request_id === stop.request_id && !(e.seq <= from)
+  return events.filter((e) => e.request_id === stop.request_id && !(e.seq <= from)
     && (!(stop.pc_collection_ver && ['ITEM_RESULT', 'ATTEMPT', 'FIELD_ITEM_ADD', 'LOCATION_FIX', 'REVISIT_APPT'].includes(e.kind))
       || e.base_req_ver >= stop.pc_collection_ver && e.body?.pc_collection_ver === stop.pc_collection_ver));
+}
+// 한 접수 건의 현재 상태를 이벤트에서 계산한다 (이벤트는 추가만, 최신 값이 현재 값).
+export function deriveStop(stop, events) {
+  const mine = currentEvents(stop, events);
   // 재방문 목록은 남은 품목만 오며, 이전 방문에서 이미 수거한 수량(prior_collected)에서 이어서 센다.
   const lines = stop.items.map((it) => ({
     line_id: it.line_id, kind: it.line_kind || 'RECEIVED', name: it.name, spec: it.spec || '', unit: it.unit, unit_label: it.unit_label || '단위 미확인',
@@ -143,6 +146,37 @@ export function deriveStop(stop, events) {
   const notice = notices.length ? notices[notices.length - 1] : null;
   return { lines, contact, outcome, resultNeedsConfirmation, photos, loc, appt, fee, memos, stickers, notices, notice, arrive, noPhotoReason, labelsChecked,
     progress: progressOf(lines, mine.filter((e) => !NON_PROGRESS.includes(e.kind)).length) };
+}
+// 이번 목록에서 실어 결과까지 저장했는데 PC가 실물 배출표 확인을 기다릴 품목(line_id). PC의 collection.trace_pure와 같은 순서로
+// 되짚는다(tests/test_mobile_label_check.py가 대조). 마지막 결과의 labels_checked만 보면, 확인한 뒤 수량을 줄여 다시 저장한 곳처럼
+// PC가 보류하지 않는 곳까지 걸린다. 품목별 '확인'은 그 뒤 첫 결과에만, '없음·불일치'는 '확인'으로 바꿀 때까지, 모두 적은 날에만 쓴다.
+export function labelsUnchecked(stop, events) {
+  const line = (saved) => ({ saved, count: saved, loads: [] }), marksOf = new Map();
+  const lines = new Map(stop.items.map((it) => [it.line_id, line(it.prior_collected || 0)]));
+  for (const e of currentEvents(stop, events)) {
+    const b = e.body || {}, l = lines.get(b.line_id), at = Date.parse(e.ts);
+    const visit = `${e.gen || ''} ${Number.isFinite(at) ? new Date(at + 9 * 3600000).toISOString().slice(0, 10) : ''}`;  // 한국 날짜
+    if (!marksOf.has(visit)) marksOf.set(visit, new Map());
+    const marks = marksOf.get(visit);
+    if (e.kind === 'FIELD_ITEM_ADD' && !l) lines.set(b.line_id, line(0));
+    else if (e.kind === 'ITEM_RESULT' && l) l.count = Math.min(b.qty_confirmed, b.qty_collected);
+    else if (e.kind === 'STICKER_CHECK' && l) {
+      const good = b.result === 'OK';
+      marks.set(b.line_id, good);
+      for (const x of l.loads) if (x.visit === visit && x.unchecked === (good ? 'MARKED' : '')) x.unchecked = good ? '' : 'MARKED';
+    } else if (e.kind === 'ATTEMPT') {
+      for (const [id, x] of lines) {
+        const good = marks.get(id) !== false && (marks.get(id) === true || b.labels_checked === true), first = b.labels_from?.[id];
+        if (x.count > x.saved) x.loads.push({ start: x.saved, end: x.count, visit, unchecked: good && (!b.labels_from || x.saved >= first) ? '' : 'MISSED' });
+        x.loads = x.loads.filter((load) => load.start < x.count);
+        if (x.loads.length) x.loads.at(-1).end = Math.min(x.loads.at(-1).end, x.count);
+        if (good) for (const load of x.loads) if (load.visit === visit && load.start >= first) load.unchecked = '';
+        x.saved = x.count;
+        if (marks.get(id)) marks.delete(id);
+      }
+    }
+  }
+  return [...lines].filter(([, x]) => x.loads.some((load) => load.unchecked)).map(([id]) => id);
 }
 // 읽은 목록의 상태와 이 휴대폰에 저장된 방문 결과를 함께 본다.
 export const isStopDone = (s, d) => !d.resultNeedsConfirmation && (d.outcome ? d.outcome === 'DONE' && d.progress === 'DONE' : s.status === 'DONE');

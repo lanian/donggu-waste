@@ -2,7 +2,7 @@
 import * as F from '../field.js';
 import * as L from '../load.js';
 import * as S from '../store.js';
-import { LABEL, deriveStop, isStopDone, matchText, needsResult } from '../fees.js';
+import { LABEL, deriveStop, isStopDone, labelsUnchecked, matchText, needsResult } from '../fees.js';
 import * as NAV from '../nav.js';
 import { END_OF_DAY_H, ago, ask, btn, cancelAsked, clearRetakes, commit, dial, dongOf, findStop, flushPhotos, go, h, isSolo, outbox, pcStops, pcWorkDate, pendingPhotos, photoRetakes, render, savedToast, st, toast, todayKST, ui, workerName } from '../core.js';
 import { CHECKS, doInstall, installEvt, navBtn, runningAsApp } from '../widgets.js';
@@ -291,6 +291,7 @@ async function homeBanners() {
 // 하루 마감 점검(결과 보내기·단독 백업 화면 맨 위, 막지 않는 안내). 그날(PC: 목록 날짜, 단독: 오늘) 기준으로 센다.
 // - 결과 미기록: 홈 '지금 할 일'과 같은 needsResult
 // - 하차 기록 0회: 하차 계획(unload_after)이 있거나 실은 곳이 1곳 이상인데 그날 UNLOAD 기록이 없음
+// - 배출표 확인 안 함: 실어 결과까지 저장했는데 PC가 실물 확인을 기다릴 곳. 스티커를 없음·불일치로 적은 곳은 빠뜨린 것이 아니므로 따로 알린다
 // - 저장 대기 사진: 아직 암호화 저장되지 않은 사진
 const kstDay = (ts) => { const t = Date.parse(ts || ''); return Number.isFinite(t) ? new Date(t + 9 * 3600000).toISOString().slice(0, 10) : null; };
 function closeCheck() {
@@ -298,11 +299,14 @@ function closeCheck() {
   const stops = (solo ? st.requests.filter((r) => r.planned_date === day) : pcStops().filter((s) => !(s.field && s.planned_date !== day)))
     .filter((s) => !s.removed && s.status !== 'CANCELLED').map((s) => ({ s, d: deriveStop(s, st.events) }));
   const unrecorded = stops.filter(({ s, d }) => needsResult(s, d)).map(({ s }) => s);
+  const labels = stops.filter(({ s, d }) => !s.pii_purged && !needsResult(s, d))
+    .map(({ s, d }) => ({ s, held: labelsUnchecked(s, st.events), bad: (id) => (d.stickers[id]?.result ?? 'OK') !== 'OK' })).filter((x) => x.held.length);
+  const labelsMissed = labels.filter((x) => !x.held.every(x.bad)).map((x) => x.s), labelsBad = labels.filter((x) => x.held.every(x.bad)).map((x) => x.s);
   const prior = (s, l) => Math.max(0, Number(s.items.find((i) => i.line_id === l.line_id)?.prior_collected) || 0);
   const planned = stops.some(({ s }) => !!s.unload_after);
   const loaded = stops.some(({ s, d }) => d.lines.some((l) => l.qty_collected > prior(s, l)));
   const unloads = st.events.filter((e) => e.kind === 'UNLOAD' && kstDay(e.ts) === day).length;
-  return { unrecorded, unloads, unloadMissing: (planned || loaded) && !unloads, photos: pendingPhotos.length, retakes: photoRetakes() };
+  return { unrecorded, labelsMissed, labelsBad, unloads, unloadMissing: (planned || loaded) && !unloads, photos: pendingPhotos.length, retakes: photoRetakes() };
 }
 function closeCheckBox() {
   const c = closeCheck(), items = [], brief = [];
@@ -311,6 +315,12 @@ function closeCheckBox() {
     items.push(h('li', { class: 'close-unrecorded' }, h('strong', {}, `결과 미기록 ${c.unrecorded.length}곳`),
       h('span', { class: 'close-jumps', role: 'group', 'aria-label': '결과 미기록 바로 가기' },
         ...c.unrecorded.map((s) => btn(`${s.seq}번`, () => go(`#/stop/${s.request_id}`), 'close-jump', { 'aria-label': `${s.seq}번 결과 기록하러 가기` })))));
+  }
+  for (const [title, list] of [['배출표 확인 안 함', c.labelsMissed], ['배출표 없음·불일치', c.labelsBad]]) if (list.length) {
+    brief.push(`${title} ${list.length}곳`);
+    items.push(h('li', { class: 'close-labels' }, h('strong', {}, `${title} ${list.length}곳`),
+      h('span', { class: 'close-jumps', role: 'group', 'aria-label': `${title} 바로 가기` },
+        ...list.map((s) => btn(`${s.seq}번`, () => go(`#/stop/${s.request_id}`), 'close-jump', { 'aria-label': `${s.seq}번 배출표 확인하러 가기` })))));
   }
   if (c.unloadMissing) {
     brief.push(`하차 기록 ${c.unloads}회`);

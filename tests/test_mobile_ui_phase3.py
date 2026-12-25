@@ -593,7 +593,9 @@ def close_check(browser, url):
            "END_OF_DAY_H 이후에는 펼쳐 둠 (.callout)")
         text = box.inner_text()
         ok("결과 미기록 2곳" in text and "하차 기록 0회" in text and "저장 대기 사진 1장" in text, f"결과 미기록 2곳 · 하차 기록 0회 · 저장 대기 사진 1장 ({text})")
-        jumps = box.locator(".close-jumps").get_by_role("button")
+        ok("배출표 확인 안 함 1곳" in text and box.locator(".close-labels").get_by_role("button", name="1번 배출표 확인하러 가기", exact=True).count() == 1,
+           "실어 저장했는데 배출표 확인이 없는 곳: 배출표 확인 안 함 1곳 [1번]")
+        jumps = box.locator(".close-unrecorded .close-jumps").get_by_role("button")
         ok([b.inner_text().strip() for b in jumps.all()] == ["2번", "3번"] and jumps.nth(0).get_attribute("aria-label") == "2번 결과 기록하러 가기",
            "번호별 바로 가기 [2번][3번]")
         ok(page.get_by_role("button", name="결과 파일 만들어 보내기 (2건)", exact=True).is_enabled(), "막지 않는 안내: 결과 파일은 그대로 만들 수 있음")
@@ -616,7 +618,8 @@ def close_check(browser, url):
         page.evaluate("async () => { (await import('./core.js')).pendingPhotos.length = 0; }")
 
         # 모두 이상 없음: 한 줄
-        done = evs + [event(n, "ATTEMPT", outcome="DONE") for n in (2, 3)] + [{"request_id": "", "kind": "UNLOAD", "body": {"site": "가상 반입지"}}]
+        checked = event(1, "ATTEMPT", outcome="DONE", labels_checked=True, labels_from={"line-1": 0})
+        done = [evs[0], checked] + [event(n, "ATTEMPT", outcome="DONE") for n in (2, 3)] + [{"request_id": "", "kind": "UNLOAD", "body": {"site": "가상 반입지"}}]
         seed(page, {"daylist": daylist(today, [s1, stop(2, today), stop(3, today)]), "events": done})
         route(page, "#/export")
         box = page.locator(".close-check")
