@@ -30,6 +30,8 @@ class LabelAutoAPITests(fixture.UsageHTTPCase):
         self.assertTrue(saved["release_code"])
         self.assertEqual(self.con.execute("SELECT count(*) FROM result_event WHERE request_id=?", (r["id"],)).fetchone()[0], 3)
         self.assertEqual(close.day_summary(self.con, day, "")["labels_pending"], 0)
+        progress = self.get("requests/" + r["id"], self.admin_cookie)[1]["progress"]
+        self.assertEqual((progress["labels_pending"], progress["labels_unchecked"]), (2, 0), "실물은 확인했고 재고만 없음")
         for start, end, received, pending in (("0300", "0301", C.today_kst(), 2), ("0306", "0306", day, 1), ("0311", "0311", day, 0)):
             self.assertEqual(self.post("numbered-labels/receive", {"start": start, "end": end, "dong_id": dong["id"],
                 "received_on": received}, self.admin_cookie)[0], 200)
@@ -56,6 +58,13 @@ class LabelAutoAPITests(fixture.UsageHTTPCase):
                         event("ATTEMPT", {"outcome": "DONE"})])
         data = self.post("import/result", package, self.admin_cookie)[1]
         self.assertEqual((data["labels_assigned"], data["labels_pending"]), (0, 2))
+
+        def progress():
+            detail = self.get("requests/" + r["id"], self.admin_cookie)[1]["progress"]
+            listed, = [x["progress"] for x in self.get("requests?size=50", self.admin_cookie)[1]["rows"] if x["id"] == r["id"]]
+            self.assertEqual(detail, listed)
+            return detail.get("labels_pending"), detail.get("labels_unchecked")
+        self.assertEqual(progress(), (2, 2), "재고는 있고 실물 확인만 기다림")
         C.ACTOR.set("팀장")
         with self.assertRaisesRegex(C.UserError, "배출표"):
             close.approve_close(self.con, today)
@@ -76,6 +85,7 @@ class LabelAutoAPITests(fixture.UsageHTTPCase):
         self.assertEqual(self.con.execute("SELECT count(*) FROM numbered_label_event WHERE action='USE'").fetchone()[0], 2)
         self.assertEqual(self.con.execute("SELECT count(*) FROM audit_log WHERE action='CHECK_LABELS'").fetchone()[0], 1)
         self.assertEqual(close.day_summary(self.con, today)["labels_pending"], 0)
+        self.assertEqual(progress(), (None, None))
 
     def test_phone_result_saved_again_with_the_check_releases_the_hold(self):
         today = C.today_kst()

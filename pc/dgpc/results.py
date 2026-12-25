@@ -402,6 +402,16 @@ def _apply_revisit(con, rid: str, b: dict, *, office=False):
     audit(con, "request", rid, "REVISIT_APPT", {**detail, **({"released": True} if released else {})})
 
 
+def _line_name(con, rid, line_id) -> str:
+    """품목 줄 ID의 이름·규격. 수정으로 빠진 줄도 찾고, 없으면 같은 접수의 현장 추가 품목에서 찾는다(반영 전 포함). 모르면 빈 글."""
+    if not line_id:
+        return ""
+    item = one(con, "SELECT name, spec FROM request_item WHERE line_id=? AND request_id=?", (line_id, rid)) or one(con, """
+        SELECT json_extract(body_json,'$.name') AS name, json_extract(body_json,'$.spec') AS spec FROM result_event
+        WHERE request_id=? AND kind='FIELD_ITEM_ADD' AND json_extract(body_json,'$.line_id')=? ORDER BY rowid DESC LIMIT 1""", (rid, line_id))
+    return f"{item['name'] or ''} {item['spec'] or ''}".strip() if item else ""
+
+
 def list_conflicts(con, include_resolved=False):
     sql = """SELECT e.event_id, e.kind, e.body_json, e.conflict_reason, e.apply_status, e.resolved_reason, e.device_ts, e.assign_ver,
         r.receipt_no, r.name, r.status AS request_status, e.request_id, e.import_id, e.warning FROM result_event e LEFT JOIN request r ON r.id=e.request_id
@@ -410,6 +420,7 @@ def list_conflicts(con, include_resolved=False):
         sql += " AND e.apply_status='CONFLICT'"
     out = rows(con, sql + " ORDER BY e.device_ts")
     for c in out:  # 정정 요청: 지금 PC 원본 값을 나란히 보여 준다
+        c["line_name"] = _line_name(con, c["request_id"], json.loads(c["body_json"] or "{}").get("line_id"))
         if c["kind"] == "CORRECTION" and c["request_id"]:
             r = one(con, "SELECT name, phone, address, spot_note, planned_date FROM request WHERE id=?", (c["request_id"],))
             c["current"] = r or {}

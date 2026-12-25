@@ -359,9 +359,10 @@ def _holds(con, ids):
 
 
 def pending_by_request(con, ids):
-    counts = Counter()
+    """접수별 미확정 장수(labels_pending)와 그 가운데 실물 확인을 기다리는 장수(labels_unchecked). 나머지는 수거일 재고 확인이다."""
+    counts = defaultdict(Counter)
     for row in _holds(con, ids):
-        counts[row["request_id"]] += row["pending"]
+        counts[row["request_id"]].update(labels_pending=row["pending"], labels_unchecked=row["unchecked"])
     return counts
 
 

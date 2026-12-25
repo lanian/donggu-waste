@@ -456,7 +456,7 @@ def _enrich(con, requests, *, list_view=False):
         assignment = pre["assigned_to"].get(rid)
         r["progress"] = _request_progress(r, assignment, appointments[rid]["confirmed"])
         if pending.get(rid):
-            r["progress"]["labels_pending"] = pending[rid]
+            r["progress"].update(pending[rid])
         if list_view:
             r["assigned_to"] = assignment
             r["warnings"] = address_warnings(con, r["address"], jurisdiction=jurisdiction)

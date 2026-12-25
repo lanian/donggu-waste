@@ -341,6 +341,25 @@ class TeamRecoveryTest(UsageHTTPCase):
         self.assertEqual(saved, 1, "회차 요약에는 건수만 남긴다")
         self.assertEqual(S.get_request(self.con, r["id"])["status"], "CANCELLED")
 
+    def test_conflict_box_names_the_item_of_each_record(self):
+        crew, phone = self.team("가상 충돌 팀")
+        r, line = self.request()
+        _, stops, _ = self.send(DAY, self.plan(DAY, crew, r), phone)
+        S.cancel_request(self.con, r["id"], code="RESIDENT")
+        added = str(uuid.uuid4())
+        events = [self.event(DAY, phone, stops[0], "FIELD_ITEM_ADD", {"line_id": added, "name": "가상 안마기", "spec": "큰 것", "qty": 1}),
+                  self.event(DAY, phone, stops[0], "ITEM_RESULT", {"line_id": line, "qty_confirmed": 3, "qty_collected": 3}),
+                  self.event(DAY, phone, stops[0], "ITEM_RESULT", {"line_id": added, "qty_confirmed": 1, "qty_collected": 1}),
+                  self.event(DAY, phone, stops[0], "ITEM_RESULT", {"line_id": "없는 줄", "qty_confirmed": 1, "qty_collected": 1}),
+                  self.event(DAY, phone, stops[0])]
+        self.assertEqual(self.upload(DAY, phone, *events)[1]["conflict"], 5)
+        code, conflicts = self.get("conflicts", self.admin_cookie)
+        self.assertEqual(code, 200)
+        names = {c["event_id"]: c["line_name"] for c in conflicts}
+        item = r["items"][0]
+        self.assertEqual([names[e["event_id"]] for e in events],
+                         ["가상 안마기 큰 것", f"{item['name']} {item['spec']}", "가상 안마기 큰 것", "", ""])
+
     def test_closed_round_lists_what_it_carried_for_the_lead(self):
         crew, _ = self.team("가상 이월 팀")
         r, _ = self.request()
