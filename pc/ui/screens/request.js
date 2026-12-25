@@ -39,6 +39,7 @@ async function screenRequest(id, focusField = '') {
   const { saves: requestSaveTasks, reviews: fieldReviewTasks, uncertain: fieldReviewUncertain, failed: requestSaveFailures } = requestSessionTasks(reviewSession);
   let baseVer = r.req_ver;  // 이 화면이 연 접수 버전: 수정·취소·감면에 함께 보내고, 다르면 서버가 409
   const showDone = !isNew && justSaved === id; if (showDone) justSaved = null;
+  const editable = r.status !== 'CANCELLED' && canWork();
   const items = r.items.map((i) => ({ ...i }));
   const locked = new Set(r.locked_lines || []);
   const inp = (k, attrs = {}) => h('input', { value: r[k] ?? '', ...attrs });
@@ -50,6 +51,8 @@ async function screenRequest(id, focusField = '') {
     lat: inp('lat', { readonly: true, style: 'width:110px' }), lon: inp('lon', { readonly: true, style: 'width:120px' }),
     channel: h('select', {}, ...boot.channels.map((c) => h('option', { value: c, selected: c === (r.channel || '전화') }, c))),
     dong: h('select', { 'aria-label': '행정동' }, ...dongOpts(r.dong || '')) };
+  // 고칠 수 없으면(팀장·수거팀, 취소된 접수) 양식을 잠근다. 글자 칸은 골라서 복사할 수 있게 읽기 전용으로 둔다.
+  if (!editable) for (const el of Object.values(F)) { if (el.matches('select, [type="checkbox"]')) el.disabled = true; else el.readOnly = true; }
   const dongMsg = h('span', { class: 'muted small', 'aria-live': 'polite' });
   const dongWarning = h('p', { class: 'notice warn small', id: 'request-dong-warning', role: 'status', hidden: true },
     '행정동을 정하지 못했습니다. 주소를 확인하고 동을 골라 주세요.');
@@ -93,7 +96,7 @@ async function screenRequest(id, focusField = '') {
     calBox.replaceChildren(...c.days.map((d) => {
       const lim = d.dong_limit ?? d.limit, n = d.dong_limit != null ? d.dong_booked : d.booked;
       return h('button', { type: 'button', class: 'calday' + (d.over.length ? ' full' : '') + (d.date === F.planned_date.value ? ' on' : ''), title: d.over.join(', ') || '여유 있음',
-        onclick: () => { F.planned_date.value = d.date; loadCal(); saveDraft(); } }, h('b', {}, `${d.date.slice(5).replace('-', '.')}(${d.weekday})`), h('span', {}, lim ? `${n}/${lim}` : `${n}건`));
+        disabled: !editable, onclick: () => { F.planned_date.value = d.date; loadCal(); saveDraft(); } }, h('b', {}, `${d.date.slice(5).replace('-', '.')}(${d.weekday})`), h('span', {}, lim ? `${n}/${lim}` : `${n}건`));
     }));
     calWarn.replaceChildren(...(c.warnings || []).map((w) => h('div', { class: 'notice warn small' }, w)));
   });
@@ -118,8 +121,8 @@ async function screenRequest(id, focusField = '') {
     itemsBox.replaceChildren(...items.map((it, i) => h('div', { class: 'it' },
       h('span', { class: 'nm' }, `${it.name} ${it.spec || ''}`, it.price_status === 'PENDING' || (it._row && it._row.status === 'REVIEW') || (!it.fee_rate_id) ? chip('금액 확인 대기', 'warn') : null),
       h('span', { class: 'muted' }, it.unit_price != null ? `${won(it.unit_price)} / ${it.unit_label}` : it.unit_label),
-      locked.has(it.line_id) ? chip('현장 기록 있음 — 변경 불가') : h('input', { type: 'number', min: 1, value: it.qty, style: 'width:70px', onchange: (e) => { it.qty = Math.max(1, +e.target.value || 1); drawItems(); } }),
-      locked.has(it.line_id) ? h('span', {}, it.qty) : btn('삭제', () => { items.splice(i, 1); drawItems(); }, 'small'))));
+      locked.has(it.line_id) ? chip('현장 기록 있음 — 변경 불가') : !editable ? null : h('input', { type: 'number', min: 1, value: it.qty, style: 'width:70px', onchange: (e) => { it.qty = Math.max(1, +e.target.value || 1); drawItems(); } }),
+      locked.has(it.line_id) || !editable ? h('span', {}, editable ? it.qty : `수량 ${it.qty}`) : btn('삭제', () => { items.splice(i, 1); drawItems(); }, 'small'))));
     const conf = items.filter((x) => x.fee_rate_id && (x._row ? x._row.status === 'CONFIRMED' : x.price_status === 'CONFIRMED'));
     const sum = conf.reduce((a, x) => a + (x._row ? x._row.price : x.unit_price) * x.qty, 0);
     const pend = items.length - conf.length;
@@ -322,6 +325,7 @@ async function screenRequest(id, focusField = '') {
       let marker = F.lat.value ? M.pin(ml, map, { lng: +F.lon.value, lat: +F.lat.value, label: '●', cls: 'me' }) : null;
       setPin = (lat, lon, fly) => { if (marker) marker.remove(); marker = lat == null ? null : M.pin(ml, map, { lng: lon, lat, label: '●', cls: 'me' }); if (marker && fly) map.jumpTo({ center: [lon, lat], zoom: 17 }); };
       map.on('click', (e) => {
+        if (!editable) return;
         coordSeq++; coordTask = null;
         const lat = Math.round(e.lngLat.lat * 1e6) / 1e6, lon = Math.round(e.lngLat.lng * 1e6) / 1e6;
         F.lat.value = lat; F.lon.value = lon; geoSource = 'MANUAL'; geoMsg.textContent = '지도에서 지정한 위치';
@@ -430,7 +434,6 @@ async function screenRequest(id, focusField = '') {
     if (res.refund_needed) toast(`납부 기록 ${won(res.paid)} 환불이 필요합니다. 환불 목록에서 신청 → 결재 → 지급 기록을 남기세요.`, true, r);
     toast(res.field_notice_needed ? '취소했습니다. 발급한 목록이 있으니 수거팀에 전화로 알리고 목록 전송에서 새 QR을 전달하세요.' : '취소했습니다'); render();
   }, msg);
-  const editable = r.status !== 'CANCELLED' && canWork();
   syncDongWarning();
   // 작성 중인 새 접수는 메모리에 담아 둔다
   saveDraft = () => { if (isNew) intakeDraft = { r: { ...data(), must_today: F.must_today.checked ? 1 : 0, urgent: F.urgent.checked ? 1 : 0 }, items: items.map((i) => ({ ...i })), dongManual: selection.isManual(), dongResult, pinAddress }; syncFieldReview(); };
@@ -648,7 +651,7 @@ async function screenRequest(id, focusField = '') {
     h('div', { class: 'pagehead' }, isNew
       ? h('div', { class: 'intake-heading-copy' }, h('h1', {}, '전화 접수 등록'), h('p', { class: 'muted small' }, '신청자와 배출 정보를 입력하고 품목·일정을 확인하세요.'))
       : h('h1', {}, `접수 ${r.receipt_no}`),
-      h('div', { class: 'row' }, !isNew && r.levy_no ? h('span', { class: 'chip' }, `부과번호 ${r.levy_no}`) : null,
+      h('div', { class: 'row' }, editable ? null : chip('조회 전용', 'neutral'), !isNew && r.levy_no ? h('span', { class: 'chip' }, `부과번호 ${r.levy_no}`) : null,
         !isNew ? btn('안내 문구 복사', wrap(() => copyNotice(id)), 'small', { title: '주민에게 보낼 안내 글(접수번호·배출일·금액·납부 방법·문의처, 이름·주소 없음)' }) : null,
         !isNew && canWork() ? btn('접수증 인쇄', wrap(async () => {
           // 문의처가 아직 기본 문구면 접수증에 그대로 찍힌다: 먼저 알린다
@@ -688,15 +691,15 @@ async function screenRequest(id, focusField = '') {
         h('div', { class: 'card formtable' + (isNew ? ' intake-schedule' : '') }, h('h2', {}, isNew ? h('span', { class: 'intake-section-number', 'aria-hidden': 'true' }, '03') : null, '일정·우선순위'),
           lab('수거 예정일', F.planned_date),
           showCal ? h('div', { class: 'calwrap' }, h('div', { class: 'row' }, h('span', { class: 'small muted' }, '다음 업무일 예약/한도'), h('span', { class: 'grow' }),
-            btn('가장 빠른 가능일', () => { if (!earliest) return toast('120일 안에 여유 있는 날이 없습니다.', true); F.planned_date.value = earliest; loadCal(); saveDraft(); }, 'small')), calBox, calWarn) : null,
+            !editable ? null : btn('가장 빠른 가능일', () => { if (!earliest) return toast('120일 안에 여유 있는 날이 없습니다.', true); F.planned_date.value = earliest; loadCal(); saveDraft(); }, 'small')), calBox, calWarn) : null,
           h('div', { class: 'grid2' }, lab('방문 약속 시작', F.appt_start), lab('방문 약속 끝', F.appt_end)),
           lab('추가 현장시간(분)', F.extra_work_min),
           h('p', { id: 'extra-work-help', class: 'muted small' }, '이사 물량 분류나 반출처럼 품목별 기본 작업시간에 더할 시간을 분 단위로 입력하세요.'),
           h('div', { class: 'row checks' }, h('label', { class: 'row' }, F.must_today, '오늘 반드시 포함'), h('label', { class: 'row' }, F.urgent, '긴급'), lab('품목 우선순위', F.priority)),
-          h('p', { class: 'muted' }, '오전에 먼저 가야 하면 방문 약속 시간을 넣으세요. 우선순위는 "포함 여부"에만 영향을 줍니다.')),
-        h('div', { class: 'card' + (isNew ? ' intake-location' : '') }, h('h2', {}, isNew ? h('span', { class: 'intake-section-number', 'aria-hidden': 'true' }, '04') : null, '배출 위치'), h('p', { class: 'muted' }, jusoOn() ? '이 PC의 도로명주소 위치 자료나 [주소 찾기]의 행안부 결과로 찾거나 지도를 눌러 지정합니다. 행안부 검색에는 주소 찾기 칸의 검색어만 PC 서버가 보냅니다(이름·연락처는 보내지 않음).' : '이 PC에 넣어 둔 도로명주소 위치 자료로 찾거나 지도를 눌러 지정합니다. 주소는 외부로 보내지 않습니다.'),
-          h('div', { class: 'row' }, btn('주소로 위치 찾기', findAddr, 'small'),
-            editable && canWork() ? btn('VWorld 위치 참고', () => vworldDialog({ address: F.address.value, name: F.name.value }), 'small') : null, geoMsg),
+          editable ? h('p', { class: 'muted' }, '오전에 먼저 가야 하면 방문 약속 시간을 넣으세요. 우선순위는 "포함 여부"에만 영향을 줍니다.') : null),
+        h('div', { class: 'card' + (isNew ? ' intake-location' : '') }, h('h2', {}, isNew ? h('span', { class: 'intake-section-number', 'aria-hidden': 'true' }, '04') : null, '배출 위치'), !editable ? null : h('p', { class: 'muted' }, jusoOn() ? '이 PC의 도로명주소 위치 자료나 [주소 찾기]의 행안부 결과로 찾거나 지도를 눌러 지정합니다. 행안부 검색에는 주소 찾기 칸의 검색어만 PC 서버가 보냅니다(이름·연락처는 보내지 않음).' : '이 PC에 넣어 둔 도로명주소 위치 자료로 찾거나 지도를 눌러 지정합니다. 주소는 외부로 보내지 않습니다.'),
+          h('div', { class: 'row' }, editable ? btn('주소로 위치 찾기', findAddr, 'small') : null,
+            editable ? btn('VWorld 위치 참고', () => vworldDialog({ address: F.address.value, name: F.name.value }), 'small') : null, geoMsg),
           pinBox, mapBox, h('div', { class: 'row' }, '위도', F.lat, '경도', F.lon)))),
     staleNote,
     actionbar,

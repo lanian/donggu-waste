@@ -151,7 +151,7 @@ label.f.inline { flex-direction: row; align-items: center; gap: 8px; margin: 0; 
 input, select, textarea { font: 400 1rem/1.4 var(--f); padding: 4px 8px; border: 1px solid var(--border); border-radius: var(--r-s); background: var(--surface); color: var(--ink); min-height: 32px; }
 label.f > :is(input, select, textarea) { font-weight: 400; color: var(--ink); }
 input:focus, select:focus, textarea:focus { outline: 3px solid var(--focus); outline-offset: 1px; border-color: var(--focus); }
-input[readonly] { background: var(--readonly); }
+:is(input, textarea)[readonly] { background: var(--readonly); }
 input[type=checkbox] { min-height: 0; width: 17px; height: 17px; accent-color: var(--navy-2); margin: 0; }
 textarea { min-height: 56px; }
 ::placeholder { color: var(--placeholder); opacity: 1; }

@@ -466,6 +466,36 @@ def patched(page, url, key, change, hash_):
     page.evaluate("(hash) => { location.hash = hash; }", hash_)
 
 
+# ------------------------------------------------------------------ 16. 고칠 수 없는 사람에게는 접수 양식을 잠가 보여 준다
+def read_only_request(page, url, rid, who):
+    fresh(page, url, "#/request/" + rid)
+    main = page.locator("main")
+    expect(main.get_by_label("요청 메모", exact=True)).to_be_visible()
+    state = page.evaluate("""() => {
+      const form = document.querySelector('.reqform .grid2'), open = (e) => !e.disabled && !e.readOnly;
+      return { open: [...form.querySelectorAll('input, select, textarea')].filter(open).length,
+               buttons: [...form.querySelectorAll('button')].filter((b) => !b.disabled && b.checkVisibility()).map((b) => b.textContent) };
+    }""")
+    ok(state["open"] == 0, f"{who}: 접수 양식의 칸이 모두 잠겨 있다(열린 칸 {state['open']}개)")
+    ok(not any(t in ("삭제", "주소로 위치 찾기", "가장 빠른 가능일") for t in state["buttons"]), f"{who}: 품목 [삭제]·위치·예정일을 바꾸는 단추가 없다 {state['buttons']}")
+    ok(main.get_by_text("조회 전용", exact=True).count() == 1, f"{who}: '조회 전용'을 보인다")
+    shot(page, "request-readonly-" + who)
+    expect(page.locator(".mapbox canvas")).to_be_visible()
+    page.wait_for_timeout(500)  # 지도 누름 처리기가 붙을 시간
+    spot = page.locator(".mapbox + .row input")
+    before = spot.first.input_value()
+    page.locator(".mapbox canvas").click(position={"x": 60, "y": 60})
+    page.wait_for_timeout(200)
+    ok(before == "35.1" and spot.first.input_value() == before, f"{who}: 지도를 눌러도 위치가 바뀌지 않는다")
+
+
+def no_new_request(page, url):
+    page.goto("about:blank")
+    page.goto(url + "#/request/new")
+    expect(page.locator(".shell main h1").first).to_have_text("오늘 현황")
+    ok(True, "수거팀이 접수 등록 주소를 열면 오늘 현황이 나온다")
+
+
 # ------------------------------------------------------------------ 19. 일일 마감: 날짜를 지운 때·쉬는 날 안내
 def close_dates(page, url):
     fresh(page, url, "#/close")
@@ -565,6 +595,11 @@ def main():
             intake_ctx, intake = role_page(browser, url, admin, "INTAKE")
             section("9·10 접수", intake_checks, intake, url)
             section("13 응답 없는 대화 상자", stuck_modal, admin, url)
+            section("16 팀장 접수 조회 전용", read_only_request, lead, url, made[0]["id"], "팀장")
+            section("16 수거팀 접수 조회 전용", read_only_request, field, url, made[0]["id"], "수거팀")
+            section("16 취소된 접수 조회 전용", read_only_request, page, url, made[1]["id"], "취소된 접수")
+            section("16 수거팀 접수 등록 주소", no_new_request, field, url)
+            api(admin, url, "crews", {"name": "가상 다른팀"})
             section("19 마감 날짜 안내", close_dates, page, url)
             section("21 수정 이력", version_history, page, url, made[0]["id"])
             section("22 팀장 확인 뒤 백업", lead_approve_backup, lead, url, admin, today)

@@ -171,6 +171,7 @@ async function startPc() {
         // 다른 PC 접수(peer)는 메뉴에 없이 접수 목록·동별 관리에서 들어간다. 볼 수 있는 역할은 화면(peer_sync.js)과 서버가 다시 확인한다.
         if (role === 'DONG' && !['dongs', 'me', 'calculator', 'peer'].includes(cur)) cur = defaultRoute;
         if (!['request', 'me', 'help', 'peer'].includes(cur) && !nav.some(([k]) => k === cur)) cur = defaultRoute;
+        if (cur === 'request' && arg === 'new' && !core.can('work')) cur = defaultRoute;  // 접수를 등록할 수 없는 역할
         startupPhase('screen');
         const module = await loadScreen(cur);
         if (my !== renderSeq || !core.boot) return;
