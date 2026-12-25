@@ -756,6 +756,32 @@ class TeamRecoveryTest(UsageHTTPCase):
             self.assertEqual(self.state(r), ("PARTIAL", 1, 2))
             self.assertIsNone(C.one(self.con, "SELECT batch_id FROM active_assignment WHERE request_id=?", (r["id"],)))
 
+    def test_old_list_cannot_finish_a_request_whose_quantity_grew(self):
+        """목록을 보낸 뒤 같은 품목의 수량을 늘린 접수: 옛 수량만 확인한 '완료'는 충돌함으로, 늘어난 수량까지 확인했으면 반영한다."""
+        self.receive_collection_stock()
+        crew, phone = self.team("가상 수량 변경 팀")
+        (grown, a), (counted, b), (reduced, c) = (self.request(qty=n) for n in (1, 1, 3))
+        _, stops, _ = self.send(DAY, self.plan(DAY, crew, grown, counted, reduced), phone)
+        for r, line, qty in ((grown, a, 2), (counted, b, 2), (reduced, c, 1)):
+            now = S.get_request(self.con, r["id"])
+            S.update_request(self.con, r["id"], {**{k: now[k] for k in ("name", "phone", "address", "dong", "planned_date", "req_ver")},
+                                                 "items": [{"fee_rate_id": self.fee, "qty": qty, "line_id": line}]}, "가상 수량 변경")
+        old = self.visit(DAY, phone, stops[0], a, 1, "DONE", confirmed=1)
+        _, result = self.upload(DAY, phone, *old, *self.visit(DAY, phone, stops[1], b, 2, "DONE", confirmed=2), *self.visit(DAY, phone, stops[2], c, 3, "DONE"))
+        self.assertEqual((result["applied"], result["conflict"]), (5, 1))
+        self.assertEqual((self.state(counted), self.state(reduced)), (("DONE", 2, 0), ("DONE", 3, 0)), "줄인 접수는 현장에서 확인한 수량 그대로")
+        self.assertEqual((self.state(grown)[0], self.reasons(grown)), ("IN_PROGRESS", ["휴대폰은 완료로 적었으나 지금 접수에 남은 품목이 있음(1개)"]))
+        with self.assertRaisesRegex(C.UserError, "남은 품목이 1개"):
+            S.resolve_conflict(self.con, old[1]["event_id"], "APPLY", "가상 확인")
+        # PC 수거 처리에 확인 수량 2, 실제 수거 1을 입력하면 남은 1개가 다음 수거로 남는다
+        now = S.get_request(self.con, grown["id"])
+        save_pc_collection(self.con, grown["id"], {"req_ver": now["req_ver"], "basis": now["collection"]["basis"], "labels_checked": True, "collected_on": DAY,
+                           "items": [{"line_id": a, "confirmed_qty": 2, "qty": 1}], "reason": "가상 1개 남음", "client_req_id": str(uuid.uuid4())})
+        with self.assertRaises(C.UserError):
+            S.resolve_conflict(self.con, old[1]["event_id"], "APPLY", "가상 확인")
+        S.resolve_conflict(self.con, old[1]["event_id"], "REJECT", "가상 수량 확인")
+        self.assertEqual(self.state(grown), ("PARTIAL", 1, 1))
+
     def test_visit_result_waits_while_its_items_are_in_conflict(self):
         """끝내지 않은 방문의 품목 결과가 충돌함에 있는데 방문 결과만 반영되지 않게 한다."""
         self.receive_collection_stock()

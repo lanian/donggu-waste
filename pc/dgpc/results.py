@@ -401,12 +401,16 @@ def _from_earlier_day(con, ev: dict, dev_id: str, file_date) -> bool:
 
 
 def _left_after_done(con, rid: str, dev_id: str, base_req_ver) -> int:
-    """휴대폰은 '완료'로 적었지만 지금 접수에 남은 수량. 휴대폰이 받은 버전(base_req_ver) 뒤에 넣은 품목이 있거나 이 휴대폰의 품목 기록이 반영되지 않았을 때만 센다."""
-    doubt = one(con, """SELECT 1 AS x WHERE EXISTS (SELECT 1 FROM result_event WHERE request_id=?1 AND device_id=?3
-            AND kind IN ('ITEM_RESULT','FIELD_ITEM_ADD') AND apply_status<>'APPLIED')
-        OR EXISTS (SELECT 1 FROM request_version v JOIN request_item i ON i.request_id=v.request_id AND i.removed=0 WHERE v.request_id=?1 AND v.req_ver=?2
-            AND i.line_id NOT IN (SELECT json_extract(o.value,'$.line_id') FROM json_each(v.snapshot_json,'$.items') o))""", (rid, base_req_ver, dev_id))
-    return derive(con, {"id": rid})["remaining_total"] if doubt else 0
+    """휴대폰은 '완료'로 적었지만 지금 접수에 남은 수량. 휴대폰이 받은 버전(base_req_ver) 뒤에 품목을 넣거나 수량을 늘렸을 때,
+    또는 이 휴대폰의 품목 기록이 반영되지 않았을 때만 센다. 늘어난 수량을 모르고 적게 확인한 만큼도 남은 것으로 본다."""
+    lines = derive(con, {"id": rid})["lines"]
+    old = one(con, "SELECT snapshot_json FROM request_version WHERE request_id=? AND req_ver=?", (rid, base_req_ver))
+    known = {i["line_id"]: i["qty"] for i in json.loads(old["snapshot_json"]).get("items") or []} if old else None
+    grown = [l for l in lines if l["kind"] == "RECEIVED" and l["qty_received"] > known.get(l["line_id"], 0)] if old else []
+    if not grown and not one(con, """SELECT 1 AS x FROM result_event WHERE request_id=? AND device_id=? AND kind IN ('ITEM_RESULT','FIELD_ITEM_ADD')
+            AND apply_status<>'APPLIED'""", (rid, dev_id)):
+        return 0
+    return sum(l["remaining"] for l in lines) + sum(max(0, l["qty_received"] - l["qty_confirmed"]) for l in grown)
 
 
 def _visit_conflict(con, ev: dict, dev_id: str) -> str | None:
@@ -609,7 +613,7 @@ def resolve_conflict(con, event_id: str, action: str, reason: str, closed: set |
                 raise UserError(f'{missing}라 반영할 수 없습니다. 실제 수거분은 PC 수거 처리에서 확인한 뒤 이 기록은 거부하세요.')
             if e["kind"] == "ATTEMPT" and body.get("outcome") == "DONE" and (left := _left_after_done(con, e["request_id"], e["device_id"], e["base_req_ver"])):
                 raise UserError(f"지금 접수에 남은 품목이 {left}개 있어 '수거 완료'로 반영할 수 없습니다. 같은 방문의 품목 결과를 먼저 반영하거나, "
-                                "실제 수거분을 PC 수거 처리에 입력한 뒤 이 기록은 거부하세요.")
+                                "PC 수거 처리에 현장 확인 수량과 실제 수거분을 입력한 뒤 이 기록은 거부하세요.")
         if action == "APPLY" and e["kind"] == "UNLOAD":
             if not (_num(body.get("volume_m3")) or _num(body.get("weight_kg"))):
                 raise UserError("부피·중량이 없는 하차 기록은 반영할 수 없습니다. 이 기록은 거부하세요.")
