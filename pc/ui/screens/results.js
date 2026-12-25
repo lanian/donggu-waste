@@ -185,7 +185,7 @@ async function screenResults() {
         const why = h('input', { placeholder: '판단 사유', class: 'w-m', 'aria-label': '판단 사유', value: confReasons.get(c.event_id) || '',
           oninput: (e) => confReasons.set(c.event_id, e.target.value) });
         rowsEl.push(h('tr', { class: 'ev', 'data-import': c.import_id }, h('td', { class: 'muted small' }, c.import_id ? teamOf(c.import_id) || '' : ''),
-          h('td', {}, EVENT_KIND[c.kind] || c.kind), h('td', {}, c.kind === 'CORRECTION' ? correctionBody(c) : eventBody(c.kind, c.body_json)), h('td', { class: 'nowrap' }, kst(c.device_ts)),
+          h('td', {}, EVENT_KIND[c.kind] || c.kind), h('td', {}, c.kind === 'CORRECTION' ? correctionBody(c) : eventBody(c.kind, c.body_json, c.line_name)), h('td', { class: 'nowrap' }, kst(c.device_ts)),
           h('td', {}, c.conflict_reason, c.warning ? h('div', {}, chip(c.warning, 'warn')) : null,
             c.kind === 'UNLOAD' ? h('div', { class: 'muted small' }, c.unload_crew ? `반영하면 ${c.unload_crew}의 하차로 기록` : '팀을 알 수 없음 — [일일 마감]의 하차 기록에 직접 입력한 뒤 거부') : null),
           h('td', {}, h('span', { class: 'row' }, why, btn('반영', wrap(async () => { const r = await post('conflicts/' + c.event_id, { action: 'APPLY', reason: why.value }); toast('반영했습니다'); closedToast(r.closed_dates); loadConf(); refreshBadges(true); }), 'small'),
@@ -215,18 +215,18 @@ async function screenResults() {
 const EVENT_KIND = { CONTACT: '연락 결과', FIELD_ITEM_ADD: '현장 품목 추가', ITEM_RESULT: '품목 결과', ATTEMPT: '수거 결과', LOCATION_FIX: '위치 보정', FIELD_MEMO: '현장 메모',
   PHOTO_META: '사진', REVISIT_APPT: '재방문 약속', DIAL_INTENT: '전화 걸기', UNLOAD: '하차', ARRIVE: '도착', STICKER_CHECK: '스티커 확인', FEE_NOTICE: '추가 금액 고지', SMS_INTENT: '문자 앱 열기', NAV_INTENT: '길안내 앱 열기',
   FIELD_INTAKE: '현장 접수', CORRECTION: '정정 요청', CANCEL_REQUEST: '취소 요청' };
-const BODY_KEY = { result: '결과', outcome: '결과', line_id: '품목 행', qty_confirmed: '현장 수량', qty_collected: '실은 수량', reason: '사유', name: '품목', spec: '규격', qty: '수량', unit_label: '단위',
+const BODY_KEY = { result: '결과', outcome: '결과', line_id: '품목 행', labels_checked: '실물 배출표 확인', qty_confirmed: '현장 수량', qty_collected: '실은 수량', reason: '사유', name: '품목', spec: '규격', qty: '수량', unit_label: '단위',
   date: '날짜', start: '시작', end: '끝', phase: '단계', text: '메모', worker: '작업자', response: '응답', extra: '추가 금액', total: '현장 금액', received: '접수 금액', template: '문구', app: '앱',
   number: '번호', decision: '판단', acc: '정확도(m)', lat: '위도', lon: '경도', volume_m3: '부피(m³)', weight_kg: '중량(kg)', place: '장소', work_date: '작업일', at_time: '시각', note: '메모', no_photo_reason: '사진 없는 사유', taken_at: '촬영 시각', source: '출처', line_kind: '구분',
   temp_no: '휴대폰 임시번호', fields: '고칠 칸', code: '사유 코드', items: '품목 수', planned_date: '예정일', phone: '연락처', address: '주소', spot_note: '상세 위치' };
 const BODY_VAL = { ...STATUS, ...CONTACT, ...REASON, ...STICKER, ...NOTICE, ...SMS_T, ...NO_PHOTO, BEFORE: '수거 전', AFTER: '수거 후', RECEIVED: '처음 접수', FIELD: '현장 추가', LEAVE: '미수거', COLLECT: '그래도 수거' };
-function eventBody(kind, raw) {
+function eventBody(kind, raw, lineName) {
   let b; try { b = JSON.parse(raw || '{}'); } catch { return h('span', { class: 'muted' }, '(읽을 수 없는 내용)'); }
-  const skip = new Set(['photo_id', 'sha256', 'bytes', 'lines', 'pii_purged']);
+  const skip = new Set(['photo_id', 'sha256', 'bytes', 'lines', 'pii_purged', 'labels_from']);
   const ent = Object.entries(b || {}).filter(([k, v]) => !skip.has(k) && v !== '' && v != null);
   if (!ent.length) return h('span', { class: 'muted' }, '-');
   return h('dl', { class: 'kv mini' }, ...ent.slice(0, 8).flatMap(([k, v]) => [h('dt', {}, BODY_KEY[k] || k),
-    h('dd', {}, k === 'line_id' ? String(v).slice(0, 8) : typeof v === 'object' ? JSON.stringify(v).slice(0, 60) : (BODY_VAL[v] || String(v)).slice(0, 80))]));
+    h('dd', {}, k === 'line_id' ? lineName || String(v).slice(0, 8) : typeof v === 'boolean' ? (v ? '예' : '아니오') : typeof v === 'object' ? JSON.stringify(v).slice(0, 60) : (BODY_VAL[v] || String(v)).slice(0, 80))]));
 }
 
 

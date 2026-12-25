@@ -614,7 +614,7 @@ def run():
         l3 = S.get_request(c_, g3r)["items"][0]["line_id"]
         cfiles = []
         for n in (1, 2):
-            evs3 = [phone.ev(st3, "ITEM_RESULT", {"line_id": l3, "line_kind": "RECEIVED", "qty_confirmed": 1, "qty_collected": 1, "reason": ""}), phone.ev(st3, "ATTEMPT", {"outcome": "DONE"})]
+            evs3 = [phone.ev(st3, "ITEM_RESULT", {"line_id": l3, "line_kind": "RECEIVED", "qty_confirmed": 1, "qty_collected": 1, "reason": "", "labels_checked": True, "labels_from": {l3: 0}}), phone.ev(st3, "ATTEMPT", {"outcome": "DONE"})]
             fx = WORK / f"DG_R_old_{n}.dgr"
             fx.write_bytes(phone.seal({"schema": "dg.result/1", "work_date": today, "events": evs3}, P.TYPE_RESULT))
             cfiles.append((fx, evs3[0]["event_id"]))
@@ -627,6 +627,9 @@ def run():
         expect(page.locator("nav.side a[data-k=results] .nav-badge")).to_have_text("5")
         ok(page.locator("#conflicts tr.ev").first.inner_text().find("배정") >= 0 or "빠진" in page.locator("#conflicts").inner_text(),
            "충돌함: 접수별로 4건 묶어 표시, 메뉴 배지는 미회수 팀 1곳을 더해 5")
+        item3 = page.locator("#conflicts tr.ev", has_text="품목 결과").first.inner_text()
+        ok(S.get_request(c_, g3r)["items"][0]["name"] in item3 and l3[:8] not in item3 and "실물 배출표 확인" in item3 and "labels_" not in item3,
+           "충돌함: 어느 품목의 결과인지 이름으로, 실물 배출표 확인 여부는 우리말로 보임")
         page.screenshot(path=SHOTS / "pc_05d_conflicts.png", full_page=True)
         page.locator("#conflicts").scroll_into_view_if_needed()
         v13shot(page, "conflicts")
