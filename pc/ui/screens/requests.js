@@ -183,7 +183,7 @@ async function screenRequests() {
     const r = await reasonDlg(`접수 취소 · ${sel.size}건`, boot.cancel_codes, { ok: '취소 기록', danger: true, label: '취소 사유',
       lead: [h('p', {}, '기록은 지워지지 않습니다. 이미 휴대폰에 보낸 건은 수거팀에 전화로 알리세요.')], submit: (v) => post('requests/bulk', { action: 'cancel', ids: ids(), ...v }) });
     if (!r) return;
-    if (r.refund_needed.length) toast(`납부 기록이 있는 ${r.refund_needed.length}건은 '환불 필요'입니다: ${r.refund_needed.join(', ')}`, true);
+    if (r.refund_needed.length) toast(`납부 기록이 있는 ${r.refund_needed.length}건은 '환불 필요'입니다. 환불 목록에서 신청 → 결재 → 지급 기록을 남기세요: ${r.refund_needed.join(', ')}`, true);
     if (r.field_notice_needed) toast(`목록을 발급한 ${r.field_notice_needed}건은 수거팀에 전화로 알리고 목록 전송에서 새 QR을 전달하세요.`, true);
     done(`${r.cancelled}건 취소했습니다` + (r.skipped ? ` (이미 취소 ${r.skipped}건 제외)` : ''));
   });

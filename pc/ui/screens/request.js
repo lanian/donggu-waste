@@ -427,7 +427,7 @@ async function screenRequest(id, focusField = '') {
         r.closed ? h('div', { class: 'notice warn' }, `마감한 날(${r.closed.work_date})의 접수입니다. '마감 후 수정'으로 기록됩니다.`) : null],
       submit: async (v) => { try { return await post(`requests/${id}/cancel`, { code: v.code, reason: v.text, req_ver: baseVer }); } catch (e) { if (isStale(e)) { showStale(); return 'STALE'; } throw e; } } });
     if (!res || res === 'STALE') return;
-    if (res.refund_needed) toast(`납부 기록 ${won(res.paid)} 환불이 필요합니다. 지급 후 수납 기록에 반영하세요.`, true, r);
+    if (res.refund_needed) toast(`납부 기록 ${won(res.paid)} 환불이 필요합니다. 환불 목록에서 신청 → 결재 → 지급 기록을 남기세요.`, true, r);
     toast(res.field_notice_needed ? '취소했습니다. 발급한 목록이 있으니 수거팀에 전화로 알리고 목록 전송에서 새 QR을 전달하세요.' : '취소했습니다'); render();
   }, msg);
   const editable = r.status !== 'CANCELLED' && canWork();

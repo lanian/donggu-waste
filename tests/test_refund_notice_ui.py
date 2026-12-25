@@ -5,6 +5,8 @@
 실행: python tests/test_refund_notice_ui.py  (Playwright Chromium, CHROME=브라우저 경로)
 """
 import json
+import os
+from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
 from support.browser import launch_browser
@@ -14,6 +16,13 @@ from support.servers import pc_server
 
 PASSWORD = "refund-notice-ui-test-only-123"
 CHANGED = "refund-notice-ui-changed-123"
+
+
+def shot(page, name):
+    if os.environ.get("DG_TEST_DIR"):
+        folder = Path(os.environ["DG_TEST_DIR"]) / "shots"
+        folder.mkdir(parents=True, exist_ok=True)
+        page.screenshot(path=folder / f"{name}.png")
 
 
 def refund_row(page, receipt_no):
@@ -63,7 +72,12 @@ def main():
             expect(notice).to_contain_text("남은 납부 확인 금액")
             expect(notice).to_contain_text(f"{price:,}원")
             expect(row.get_by_role("button", name="결재", exact=True)).to_have_count(0)
-            expect(row.get_by_role("button", name="반려", exact=True)).to_be_visible()
+            # 반려 창에도 어느 건인지(접수번호·사유·금액·신청자)가 보인다.
+            row.get_by_role("button", name="반려", exact=True).click()
+            dialog = page.get_by_role("dialog", name=f"환불 반려 · {receipt}")
+            expect(dialog).to_contain_text(f"납부 뒤 취소 {2 * price:,}원 · 신청 refund_admin")
+            shot(page, "refund-reject")
+            dialog.get_by_role("button", name="취소", exact=True).click()
             # 화면을 거치지 않은 결재 요청도 같은 기준으로 거절한다.
             refused = lead.request.post(url + f"api/refunds/{case['id']}/approve",
                                         data={"note": ""}, headers={"X-DG-CSRF": "1"})
@@ -75,7 +89,8 @@ def main():
             row = refund_row(page, receipt)
             expect(row.get_by_role("alert")).to_contain_text("남은 납부 확인 금액")
             row.get_by_role("button", name="취소", exact=True).click()
-            dialog = page.get_by_role("dialog", name="환불 건 취소")
+            dialog = page.get_by_role("dialog", name=f"환불 건 취소 · {receipt}")
+            expect(dialog).to_contain_text(f"납부 뒤 취소 {2 * price:,}원 · 신청 refund_admin")
             expect(dialog.get_by_text("다시 생깁니다")).to_have_count(0)  # 신청한 건의 취소에는 '신청 전' 안내가 없다
             dialog.get_by_label("취소 사유").fill("가상 수납 기록 정정")
             dialog.get_by_role("button", name="취소 기록", exact=True).click()
@@ -90,7 +105,9 @@ def main():
 
             # 자동으로 생긴 '신청 전' 건의 취소 창: 다시 생긴다는 것과 없애는 방법을 미리 알린다. 취소하면 그날은 목록에서 빠진다.
             row.get_by_role("button", name="취소", exact=True).click()
-            dialog = page.get_by_role("dialog", name="환불 건 취소")
+            dialog = page.get_by_role("dialog", name=f"환불 건 취소 · {receipt}")
+            expect(dialog).to_contain_text(f"납부 뒤 취소 {price:,}원 · 자동 생성")
+            shot(page, "refund-void-draft")
             note = dialog.get_by_role("note")
             expect(note).to_contain_text("밤 점검 때 다시 생깁니다")
             expect(note).to_contain_text("수납 기록")
@@ -98,6 +115,19 @@ def main():
             dialog.get_by_role("button", name="취소 기록", exact=True).click()
             expect(refund_row(page, receipt)).to_have_count(0)
             assert api(admin, url, "refunds?status=OPEN")["rows"] == []
+
+            # 납부한 접수를 취소한 직후의 안내는 환불 화면의 절차(신청 → 결재 → 지급 기록)와 같다.
+            paid = api(admin, url, "requests", {"name": "가상 신청인", "phone": "01000003345", "address": "가상구 검증로 21",
+                       "dong": "환불가상동", "planned_date": "2098-01-01", "items": [{"fee_rate_id": fee["id"], "qty": 1}]})
+            api(admin, url, f"requests/{paid['id']}/payments", {"amount": price, "method": "현장 카드"})
+            page.goto(url + "#/request/" + paid["id"])
+            page.get_by_role("button", name="접수 취소", exact=True).click()
+            dialog = page.get_by_role("dialog", name="접수 취소")
+            dialog.get_by_label("취소 사유").select_option("RESIDENT")
+            dialog.get_by_role("button", name="취소 기록", exact=True).click()
+            alert = page.locator(".toast.bad").filter(has_text=paid["receipt_no"])
+            expect(alert).to_contain_text("환불 목록에서 신청 → 결재 → 지급 기록을 남기세요")
+            shot(page, "cancel-refund-toast")
             print("실HTTP UI 통과: 환불 목록 안내·[결재] 숨김·결재 거절, 취소 뒤 지금 금액으로 다시 신청할 건, '신청 전' 취소 안내")
         finally:
             lead.close()

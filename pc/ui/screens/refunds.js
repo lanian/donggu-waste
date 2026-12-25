@@ -10,6 +10,8 @@ async function screenRefunds() {
   const tabs = h('div', { class: 'quick' }, ...[['OPEN', '진행 중'], ['DRAFT', '신청 전'], ['REQUESTED', '결재 대기'], ['APPROVED', '지급 전'], ['PAID', '지급 완료'], ['', '전체']].map(([k, t]) =>
     h('button', { type: 'button', class: 'qchip' + (s.status === k ? ' on' : ''), 'aria-pressed': s.status === k ? 'true' : 'false', onclick: () => { s.status = k; render(true); } }, t,
       h('b', {}, k === 'OPEN' ? (d.counts.DRAFT + d.counts.REQUESTED + d.counts.APPROVED) : k ? d.counts[k] : Object.values(d.counts).reduce((a, b) => a + b, 0)))));
+  // 처리 창마다 어느 건인지 같은 글로 보여 준다(접수번호는 제목에)
+  const about = (c) => `${REFUND_CAUSE[c.cause] || c.cause} ${won(c.amount)} · ${c.requested_by ? `신청 ${c.requested_by} ${kst(c.requested_at)}` : '자동 생성'}`;
   const act = (c) => {
     const out = [];
     if (work && c.status === 'DRAFT') out.push(btn('신청', wrap(async () => {
@@ -21,11 +23,11 @@ async function screenRefunds() {
     if (lead && c.status === 'REQUESTED') {
       if (!c.review_required) out.push(btn('결재', wrap(async () => {
         const note = h('input', { class: 'fill', id: 'rf-note' });
-        if (!(await modal({ title: `환불 결재 · ${c.receipt_no}`, ok: '승인', body: [h('p', {}, `${REFUND_CAUSE[c.cause]} ${won(c.amount)} · 신청 ${c.requested_by} ${kst(c.requested_at)}${c.note ? ' · ' + c.note : ''}`), h('label', { class: 'f' }, '메모', note)],
+        if (!(await modal({ title: `환불 결재 · ${c.receipt_no}`, ok: '승인', body: [h('p', {}, about(c) + (c.note ? ' · ' + c.note : '')), h('label', { class: 'f' }, '메모', note)],
           onOk: () => post(`refunds/${c.id}/approve`, { note: note.value }) }))) return;
         toast('결재했습니다'); render();
       }, msg), 'small primary'));
-      out.push(btn('반려', wrap(async () => { const why = await promptDlg('환불 반려', '반려 사유', { ok: '반려', danger: true }); if (!why) return; await post(`refunds/${c.id}/reject`, { note: why }); render(); }, msg), 'small danger'));
+      out.push(btn('반려', wrap(async () => { const why = await promptDlg(`환불 반려 · ${c.receipt_no}`, '반려 사유', { ok: '반려', danger: true, lead: [h('p', {}, about(c))] }); if (!why) return; await post(`refunds/${c.id}/reject`, { note: why }); render(); }, msg), 'small danger'));
     }
     if (work && c.status === 'APPROVED' && !c.review_required) out.push(btn('지급 기록', wrap(async () => {
       const day = h('input', { type: 'date', value: boot.today }), meth = h('select', {}, ...(boot.settings.refund_methods || []).map((m) => h('option', { value: m }, m)));
@@ -41,7 +43,7 @@ async function screenRefunds() {
       const note = c.status === 'DRAFT' && c.auto ? [h('p', { role: 'note', class: 'muted' },
         '자동으로 생긴 건입니다. 취소해도 돌려줄 돈이 남아 있으면 밤 점검 때 다시 생깁니다(그 접수의 수납 기록이 바뀌면 그때). ',
         '돌려줄 돈이 없는 접수라면 취소하지 말고 수납 기록을 바로잡으세요. 이 건은 저절로 닫힙니다.')] : [];
-      const why = await promptDlg('환불 건 취소', '취소 사유', { ok: '취소 기록', danger: true, lead: note });
+      const why = await promptDlg(`환불 건 취소 · ${c.receipt_no}`, '취소 사유', { ok: '취소 기록', danger: true, lead: [h('p', {}, about(c)), ...note] });
       if (!why) return;
       await post(`refunds/${c.id}/void`, { reason: why }); render();
     }, msg), 'small'));
