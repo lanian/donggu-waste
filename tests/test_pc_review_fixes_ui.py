@@ -466,6 +466,18 @@ def patched(page, url, key, change, hash_):
     page.evaluate("(hash) => { location.hash = hash; }", hash_)
 
 
+# ------------------------------------------------------------------ 23. 통계의 부과 금액에서 빠진 금액 확인 대기 건수
+def stats_pending(page, url):
+    for n in (0, 2):
+        fresh(page, url, "#/me")
+        page.evaluate("(n) => { __patch['GET stats'] = (d) => { d.totals.amount_pending = n; return d; }; location.hash = '#/stats'; }", n)
+        levied = page.locator("main .kpi", has_text="부과 금액")
+        expect(levied).to_contain_text("계산")
+        text = levied.inner_text()
+        ok("금액 확인 대기 2건(합계에서 빠짐)" in text if n else "금액 확인 대기" not in text, f"통계의 부과 금액: 금액 확인 대기 {n}건")
+    shot(page, "stats-pending")
+
+
 # ------------------------------------------------------------------ 16. 고칠 수 없는 사람에게는 접수 양식을 잠가 보여 준다
 def read_only_request(page, url, rid, who):
     fresh(page, url, "#/request/" + rid)
@@ -602,6 +614,7 @@ def main():
             api(admin, url, "crews", {"name": "가상 다른팀"})
             section("19 마감 날짜 안내", close_dates, page, url)
             section("21 수정 이력", version_history, page, url, made[0]["id"])
+            section("23 통계 금액 대기", stats_pending, page, url)
             section("22 팀장 확인 뒤 백업", lead_approve_backup, lead, url, admin, today)
             section("15 오래 둔 화면", logged_out_notice, lead, url, None)
             section("14·15 접수 계정 중지", logged_out_notice, intake, url, lambda: user_deactivate(page, url, "reviewintake"))

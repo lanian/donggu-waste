@@ -1215,6 +1215,7 @@ def run():
         csv_txt = Path(dlc.value.path()).read_text(encoding="utf-8-sig")
         ok(csv_txt.startswith("접수번호") and "가상하나" not in csv_txt and "0100000500" not in csv_txt and "상태 코드" in csv_txt and "부과 금액(원)" in csv_txt,
            "통계 화면: 날짜별 막대·툴팁, 접수별 CSV(이름·연락처 없음, 상태 한글+코드, 부과 금액) 내려받기")
+        ok("null" not in page.locator("main").inner_text(), "통계 화면에 빈 값이 글자(null)로 나오지 않음")
         page.screenshot(path=SHOTS / "pc_13_stats.png", full_page=True)
         page.goto(URL + "#/send")
         page.get_by_label("수거일").fill(today)  # 자정을 넘겨 실행되어도 그날 배정을 본다

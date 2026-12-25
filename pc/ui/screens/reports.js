@@ -54,7 +54,7 @@ async function screenReports() {
         kpi('집계 접수', `${number(t.requests)}건`, `기간 중 접수 ${number(t.received)}건`),
         kpi('수거 완료', `${number(st.DONE)}건`, `취소 ${number(st.CANCELLED)}건`, 'ok'),
         kpi('재방문·보류', `${number((st.PARTIAL || 0) + (st.NOT_COLLECTED || 0) + (st.ON_HOLD || 0))}건`, `일부 ${number(st.PARTIAL)} · 미수거 ${number(st.NOT_COLLECTED)} · 보류 ${number(st.ON_HOLD)}`),
-        kpi('부과 금액', won(t.levied || 0), `계산 ${won(t.calculated || 0)} · 감면 ${won(t.reduction || 0)}`),
+        kpi('부과 금액', won(t.levied || 0), `계산 ${won(t.calculated || 0)} · 감면 ${won(t.reduction || 0)}${t.amount_pending ? ` · 금액 확인 대기 ${number(t.amount_pending)}건(합계에서 빠짐)` : ''}`),
         kpi('하차 기록', `${number(unload.count)}건`, `체적 기록 ${number(unload.volume_records)}건 · 중량 기록 ${number(unload.weight_records)}건`)),
       card('일자별 업무', ['날짜', '접수', '선택 기준 건수', '완료', '일부', '미수거', '취소', '부과 금액', '접수별 누적 납부 기록'], (d.days || []).map((x) => [x.date, x.received, x.planned, x.done, x.partial, x.not_collected, x.cancelled, won(x.levied || 0), won(x.paid || 0)]), [1, 2, 3, 4, 5, 6, 7, 8]),
       h('div', { class: 'grid2' },

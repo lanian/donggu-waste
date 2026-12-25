@@ -59,8 +59,8 @@ async function screenStats() {
   const itemBody = h('div');
   const drawItems = () => {
     const part = d.items.slice((s.itemPage - 1) * IP, s.itemPage * IP);
-    itemBody.replaceChildren(grid(['순위', '품목', '규격', '확인 수량', '수거 수량'], part.map((x, i) => [(s.itemPage - 1) * IP + i + 1, x.name, x.spec, `${x.requested}${x.unit_label}`, `${x.collected}${x.unit_label}`]), { num: [0, 3, 4], empty: '없음', sort: { key: 'stats-items', cols: ['num', 'text', 'text', 'num', 'num'], note: '이 쪽(20종) 안에서만 정렬합니다' } }),
-      ipages > 1 ? h('div', { class: 'pager' }, btn('‹ 이전', () => { s.itemPage -= 1; drawItems(); }, 'small', { disabled: s.itemPage <= 1 }), h('span', { class: 'pg' }, `${s.itemPage} / ${ipages}쪽 · ${d.items.length}종`), btn('다음 ›', () => { s.itemPage += 1; drawItems(); }, 'small', { disabled: s.itemPage >= ipages })) : null);
+    itemBody.replaceChildren(...[grid(['순위', '품목', '규격', '확인 수량', '수거 수량'], part.map((x, i) => [(s.itemPage - 1) * IP + i + 1, x.name, x.spec, `${x.requested}${x.unit_label}`, `${x.collected}${x.unit_label}`]), { num: [0, 3, 4], empty: '없음', sort: { key: 'stats-items', cols: ['num', 'text', 'text', 'num', 'num'], note: '이 쪽(20종) 안에서만 정렬합니다' } }),
+      ipages > 1 ? h('div', { class: 'pager' }, btn('‹ 이전', () => { s.itemPage -= 1; drawItems(); }, 'small', { disabled: s.itemPage <= 1 }), h('span', { class: 'pg' }, `${s.itemPage} / ${ipages}쪽 · ${d.items.length}종`), btn('다음 ›', () => { s.itemPage += 1; drawItems(); }, 'small', { disabled: s.itemPage >= ipages })) : null].filter(Boolean));
   };
   drawItems();
   const printMonthly = wrap(async () => { const r = await post('stats/print', { start: s.start, end: s.end, basis: s.basis }); window.open('/print/doc/' + r.token, 'dg-print'); });
@@ -70,7 +70,7 @@ async function screenStats() {
       kpi('접수', `${T.received}건`, `${d.basis_label} 기준 ${T.requests}건 · 취소 제외 ${active}건`),
       kpi('수거 완료', `${bs.DONE || 0}건`, `완료율 ${doneRate}%`, 'ok'),
       kpi('재방문·보류', `${(bs.PARTIAL || 0) + (bs.NOT_COLLECTED || 0) + (bs.ON_HOLD || 0)}건`, bs.CANCELLED ? `취소 ${bs.CANCELLED}건 별도` : ' ', (bs.PARTIAL || bs.NOT_COLLECTED) ? 'warn' : ''),
-      kpi('부과 금액', won(T.levied), `계산 ${won(T.calculated)} · 감면 ${won(T.reduction)} (${T.reduction_count}건) · 납부 ${won(T.paid)}`),
+      kpi('부과 금액', won(T.levied), `계산 ${won(T.calculated)} · 감면 ${won(T.reduction)} (${T.reduction_count}건) · 납부 ${won(T.paid)}${T.amount_pending ? ` · 금액 확인 대기 ${T.amount_pending}건(합계에서 빠짐)` : ''}`),
       kpi('확인 필요', `${T.amount_pending + T.unpaid}건`, `금액 대기 ${T.amount_pending} · 미납·부족 ${T.unpaid}`, (T.amount_pending + T.unpaid) ? 'warn' : '')),
     h('div', { class: 'card' }, h('div', { class: 'panel-h' }, h('h2', {}, `날짜별 수거 (${d.basis_label} 기준)`), h('span', { class: 'row' },
         h('span', { class: 'muted small' }, `하차 ${T.unload_m3}m³ · ${T.unload_kg.toLocaleString()}kg · 현장 추가 품목 ${T.field_added_lines}건${T.lead_days_avg != null ? ` · 접수→수거 평균 ${T.lead_days_avg}일` : ''}`), btn('날짜별 CSV', csv('days', '날짜별'), 'small'))),

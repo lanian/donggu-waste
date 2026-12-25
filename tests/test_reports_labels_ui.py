@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 from functools import partial
 import http.server
+import os
 from pathlib import Path
 import threading
 
@@ -62,7 +63,7 @@ FIXTURE = r"""async ({screen, role}) => {
       const n=Number((u.searchParams.get('date') || '01').slice(-2));
       out={kind:endpoint.endsWith('daily')?'daily':'monthly',work_date:u.searchParams.get('date'),month:u.searchParams.get('month'),
         basis:u.searchParams.get('basis'),basis_label:'수거 예정일',generated_at:'2026-11-07 10:00',source_note:'저장된 업무 기록을 집계합니다.',
-        totals:{requests:n,received:n,by_status:{DONE:1},calculated:3000,reduction:0,levied:3000,paid:3000,amount_pending:0,unpaid:0,unload_m3:0,unload_kg:0},
+        totals:{requests:n,received:n,by_status:{DONE:1},calculated:3000,reduction:0,levied:3000,paid:3000,amount_pending:n===9?2:0,unpaid:0,unload_m3:0,unload_kg:0},
         days:[{date:u.searchParams.get('date') || '2026-11-01',received:n,planned:n,done:1,partial:0,not_collected:0,cancelled:0,calculated:3000,levied:3000,paid:3000}],
         dongs:[{dong:'가상1동',planned:n,done:1,revisit:0,cancelled:0,levied:3000}],
         items:[{name:'가상 의자',spec:'일반',requested:2,collected:1,unit_label:'개'}],crews:[],categories:[],channels:[],reductions:[],
@@ -117,6 +118,7 @@ def reports_regressions(browser, url):
         expect(page.get_by_text("가상 의자", exact=True)).to_be_visible()
         expect(page.get_by_role("columnheader", name="선택 기준 건수", exact=True)).to_be_visible()
         ok("화면에 나오면 안 되는 이름" not in page.locator("#app").inner_text(), "보고서 미리보기는 집계 필드만 표시한다")
+        ok("금액 확인 대기" not in page.locator("[data-report-summary]").inner_text(), "금액 확인 대기가 없으면 따로 적지 않는다")
         page.get_by_label("집계 기준", exact=True).select_option("received")
         expect(page.get_by_role("button", name="인쇄 화면 열기", exact=True)).to_be_disabled()
         page.get_by_role("button", name="조회", exact=True).click()
@@ -135,6 +137,9 @@ def reports_regressions(browser, url):
         page.evaluate("() => window.__gates.shift()()")
         expect(page.locator("[data-report-summary]")).to_contain_text("9건")
         ok(True, "이전 조회의 늦은 응답은 최신 보고서를 덮지 않는다")
+        ok("금액 확인 대기 2건(합계에서 빠짐)" in page.locator("[data-report-summary]").inner_text(), "부과 금액에서 빠진 금액 확인 대기 건수를 함께 보인다")
+        if os.environ.get("DG_TEST_DIR"):
+            page.screenshot(path=Path(os.environ["DG_TEST_DIR"]) / "reports-pending.png")
         page.get_by_label("보고서 종류", exact=True).select_option("monthly")
         page.get_by_label("보고 월", exact=True).fill("2026-10")
         page.get_by_role("button", name="조회", exact=True).click()
