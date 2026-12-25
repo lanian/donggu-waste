@@ -39,6 +39,8 @@ NO_ANSWER = "양쪽 PC의 실행 상태·연결 카드·기관망 주소를 확�
 UNREACHABLE_MINUTES = 10
 
 STATES = ("CLOSED", "STALE", "OPEN", "NONE")
+# 동이 마감하고 그 최종 숫자를 받은 뒤 꺼진 PC. 본청 마감은 그 숫자로 확정하고, 돌아와서 숫자가 다르면 다시 마감할 날이 된다
+CLOSED_AWAY = "마감됨 · 지금은 연결되지 않음 (최종 숫자 받음)"
 REASON = {"CLOSED": "마감됨", "NONE": "업무·마감 없음", "OPEN": "마감 전 · 원본 PC에서 마감을 기록하세요.",
           "STALE": "마감 후 수정됨 · 원본 PC에서 다시 마감하세요.",
           "MISSING": "선택한 날짜에 받은 자료 없음 · 동기화 후 수신 상태를 새로고침하세요.",
@@ -124,6 +126,7 @@ def _partners(con) -> list[dict]:
             grant = p["scope"].strip()
             out.append({"node_id": p["node_id"], "grant": grant, "synced": bool(p["last_ok"]), "state": p["state"],
                         "expired": bool(p["expired"]), "last_ok": p["last_ok"],
+                        "no_answer": p["state"] == "WAITING" and p["message"] == NO_ANSWER,
                         "unreachable": p["state"] == "WAITING" and p["message"] == NO_ANSWER and bool(p["quiet"]),
                         "label": str(p.get("label") or "").strip()[:50] or _scope_name(grant)})
     return out
@@ -262,9 +265,9 @@ def _source_seq(con) -> int:
 
 
 def _edited_since(con, day, source_seq, dong):
-    """숫자가 같은 수정도 지정 동에서 실제로 마감 후 수정한 경우 다시 확인한다."""
+    """숫자가 같은 수정도 지정 동에서 실제로 마감 후 수정한 경우 다시 확인한다. 하차는 공유하는 집계에 없으므로 세지 않는다."""
     return bool(one(con, """SELECT 1 AS edited FROM audit_log a
-        WHERE a.id>? AND a.after_close=? AND (? IS NULL OR EXISTS (
+        WHERE a.id>? AND a.after_close=? AND a.entity<>'unload' AND (? IS NULL OR EXISTS (
             SELECT 1 FROM request r WHERE r.dong=? AND r.id=CASE WHEN a.entity='request' THEN a.entity_id
                 ELSE json_extract(a.detail,'$.request') END)) LIMIT 1""", (source_seq, day, dong, dong)))
 
@@ -401,7 +404,7 @@ def outbound(con, scope: str, *, want=None) -> dict:
                 figures = {name: {**f, "pay": dict(f["pay"])} for name, f in current.items()}
                 for name, n in _scoped(_carried_by_dong(con, json.loads(close["carried_json"] or "[]")), local_dong).items():
                     figures.setdefault(name, _blank())["carried"] = n
-                edited = one(con, """SELECT 1 AS x FROM audit_log WHERE after_close=?1 AND id>COALESCE((SELECT MAX(id) FROM audit_log
+                edited = one(con, """SELECT 1 AS x FROM audit_log WHERE after_close=?1 AND entity<>'unload' AND id>COALESCE((SELECT MAX(id) FROM audit_log
                     WHERE entity='day' AND entity_id=?1 AND action='CLOSE'),0) LIMIT 1""", (day,))
                 entry.update(figures=figures, state="STALE" if edited else "CLOSED")
             entry["figures"].update(handed)
@@ -683,6 +686,12 @@ def _judge(partner, src, day, work_date: str) -> str:
     return "MISSING"
 
 
+def _final_received(src, day) -> bool:
+    """그 상대의 가장 새 목록까지 온전히 받았고, 그 목록에서 이 날이 마감되어 있는지(마감 뒤 고친 STALE은 아니다)."""
+    return bool(src and day and (src["complete_mark"] or "").startswith(f"v{VERSION}|")
+                and day["source_seq"] >= src["source_seq"] and day["state"] == "CLOSED")
+
+
 def _reference(scope, day, transfers):
     """본청이 확인한 동 집계의 지문. 기간 안의 빈 날짜와 명시적으로 수신한 빈 날짜는 같은 값이다."""
     return {"scope": scope, "digest": day["digest"] if day and (day["state"] != "NONE" or transfers) else None}
@@ -790,7 +799,8 @@ def overview(con, work_date: str, *, duplicates: int = 0) -> dict | None:
         group = ("전체 동" if scope == "*" else scope) if scope else "수신 범위 미확인"
         duplicate = bool(src and origins[src["lineage"]] > 1)
         conflict = conflict or duplicate
-        status = "CONFLICT" if duplicate else _judge(p, src, day, work_date)
+        away = hq and not duplicate and p["no_answer"] and _final_received(src, day)
+        status = "CONFLICT" if duplicate else "CLOSED" if away else _judge(p, src, day, work_date)
         by_name = json.loads(day["figures_json"]) if day else {}
         details = _day_details(day)
         figures = _sum(by_name) if day else None
@@ -815,7 +825,7 @@ def overview(con, work_date: str, *, duplicates: int = 0) -> dict | None:
         checked = day["received_at"] if day else src["checked_at"] if covered else None
         if scope:
             current_refs[node] = _reference(scope, day, details["transfers"])
-        source_reason = REASON[status]
+        source_reason = CLOSED_AWAY if away else REASON[status]
         # 서명의 확인 대상과 이 집계가 같은 동·연결·날짜인 경우에만 마감을 보류한다.
         # 이미 복원 누락으로 확인한 이전 회차는 최신 집계의 유효성을 바꾸지 않는다.
         receipt = checked_receipts.get(node)
@@ -828,10 +838,12 @@ def overview(con, work_date: str, *, duplicates: int = 0) -> dict | None:
                 status = "AWAITING_FIGURES"
                 source_reason = (f"집계 수신 중 · 본청 집계 {latest}회차, 확인증 {signed}회차. "
                                  "본청 PC에서 해당 동과 동기화한 뒤 수신 상태를 새로고침하세요.")
+            if away and status != "CLOSED":  # 서명을 보니 받은 숫자가 최종이 아니다. 꺼져 있어 더 받을 수 없으므로 연결 문제로 다룬다
+                away, status, source_reason = False, "WAITING", REASON["WAITING"]
         if status == "NONE" and details["transfers"]:
             status, source_reason = "TRANSFERRED", "담당 동으로 이관한 접수"
         out.append({"node": node, "label": p["label"], "scope": scope, "home": src["home"] if src else None, "group": group,
-                    "last_ok": p["last_ok"],
+                    "last_ok": p["last_ok"], "away": away,
                     "status": status, "reason": source_reason,
                     "blocking": hq and status in BLOCKING and (status != "OPEN" or not src or src["home"] != "*" or scope != "*"),
                     "duplicate": duplicate, "seq": day["seq"] if day else None, "closed_at": day["closed_at"] if day else None,

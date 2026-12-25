@@ -78,6 +78,21 @@ class CloseReceiptFreshness(unittest.TestCase):
         core.ACTOR.set("팀장")
         self.assertEqual(close.approve_close(self.hq, DAY)["status"], "APPROVED")
 
+    def test_office_that_went_off_after_a_newer_signed_round_can_only_be_passed_with_a_reason(self):
+        """확인증은 2회차까지 왔는데 숫자는 1회차까지만 받고 동 PC가 꺼지면 최종 숫자가 아니다. 사유로는 넘어갈 수 있어야 한다."""
+        self.start_day()
+        self.hq_pulls()
+        close.close_day(self.dong, DAY)
+        self.dong_pulls()
+        self.hq.execute("UPDATE peer_partner SET state='WAITING',message=?,last_ok=? WHERE node_id=?", (
+            peer_close.NO_ANSWER, (dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=11)).strftime("%Y-%m-%dT%H:%M:%SZ"), self.dong_node))
+        source, = close.day_summary(self.hq, DAY)["peer"]["sources"]
+        self.assertEqual((source["status"], source["away"]), ("WAITING", False))
+        with self.assertRaisesRegex(core.UserError, "사유를 적고"):
+            close.close_day(self.hq, DAY)
+        done = close.close_day(self.hq, DAY, unchecked_reason="가상 동 PC 고장", unchecked_nodes=[self.dong_node])
+        self.assertEqual(done["unchecked"]["reason"], "가상 동 PC 고장")
+
     def test_empty_manifest_cannot_finalize_a_newly_signed_round_or_affect_other_days(self):
         self.hq_pulls()
         close.close_day(self.dong, DAY)

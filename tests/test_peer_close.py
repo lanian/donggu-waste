@@ -45,18 +45,79 @@ class PeerCloseTests(unittest.TestCase):
 
     def test_disconnect_keeps_numbers_but_blocks_until_reconnected(self):
         self.request(self.dong)
-        close.close_day(self.dong, DAY)
         self.b[1].listen()
         self.a[1].sync_one(self.node)
-        self.assertEqual(self.view()["combined"]["carried"], 1)
+        self.assertEqual(self.view()["combined"]["open"], 1)
         self.b[1].close()
         with self.assertRaises(core.UserError):
             self.a[1].sync_one(self.node)
-        self.assertEqual(self.view()["sources"][0]["figures"]["carried"], 1)
+        self.assertEqual(self.view()["sources"][0]["figures"]["open"], 1)
         with self.assertRaisesRegex(core.UserError, "연결"):
             close.close_day(self.hq, DAY)
+        close.close_day(self.dong, DAY)
         self.receive()
         self.assertEqual(close.close_day(self.hq, DAY)["seq"], 1)
+
+    def test_office_that_closed_before_it_went_off_does_not_hold_the_headquarters(self):
+        """동이 마감했고 본청이 그 최종 숫자를 받았으면, 그 뒤 동 PC를 꺼도 본청 마감과 팀장 확인에 사유가 필요 없다."""
+        self.request(self.dong)
+        close.close_day(self.dong, DAY)
+        self.b[1].listen()
+        self.a[1].sync_one(self.node)
+        self.b[1].close()
+        with self.assertRaises(core.UserError):
+            self.a[1].sync_one(self.node)
+        view = self.view()
+        source, = view["sources"]
+        self.assertEqual((source["status"], source["away"], source["blocking"], source["figures"]["carried"]), ("CLOSED", True, False, 1))
+        self.assertIn("연결되지 않음", source["reason"])
+        self.assertEqual((view["blockers"], view["unchecked"], view["pending"], view["combined"]["carried"]), ([], [], [], 1))
+        self.assertNotIn("unchecked", close.close_day(self.hq, DAY))
+        actor = core.ACTOR.set("가상팀장")
+        self.addCleanup(core.ACTOR.reset, actor)
+        self.assertEqual(close.approve_close(self.hq, DAY)["status"], "APPROVED")
+        sent = next(d for d in peer_close.outbound(self.hq, A, want=[])["days"] if d["work_date"] == DAY)
+        self.assertTrue(sent["confirmed"], "확인하고 마감한 회차이므로 동에 확정으로 알린다")
+        # 같은 숫자로 돌아오면 할 일이 없고, 꺼진 사이 달라졌으면 다시 마감할 날이다.
+        self.receive()
+        self.assertEqual((self.view()["sources"][0]["away"], close.reclose_days(self.hq, OLD, DAY)), (False, []))
+        self.request(self.dong)
+        self.receive()
+        self.assertEqual(close.reclose_days(self.hq, OLD, DAY), [DAY])
+        with self.assertRaisesRegex(core.UserError, "다시 마감"):
+            close.close_day(self.hq, DAY)
+
+    def test_offline_office_without_its_final_figures_still_needs_a_reason(self):
+        """마감 전, 마감 뒤 수정, 다 받지 못한 자료, 연결은 되는데 반영하지 못한 상대는 꺼진 PC의 마감으로 치지 않는다."""
+        def held(text="사유를 적고"):
+            self.assertEqual([(s["status"], s["away"]) for s in self.view()["sources"]], [("WAITING", False)])
+            with self.assertRaisesRegex(core.UserError, text):
+                close.close_day(self.hq, DAY)
+        self.request(self.dong)
+        self.receive()
+        self.lose()
+        held()  # 마감 전
+        close.close_day(self.dong, DAY)
+        self.request(self.dong)
+        self.receive()
+        self.lose()
+        held()  # 마감 뒤 수정
+        close.close_day(self.dong, DAY)
+        self.receive()
+        self.lose()
+        self.assertTrue(self.view()["sources"][0]["away"])
+        with core.tx(self.hq):  # 상대의 더 새 목록을 알고 있는데 이 날짜는 예전 것
+            self.hq.execute("UPDATE peer_close_source SET source_seq=source_seq+1")
+        held()
+        self.receive()
+        self.receive(complete=False)  # 새 목록을 받다가 끊김
+        self.lose()
+        held()
+        self.receive()
+        for message in ("", "연결은 됐지만 자료를 반영하지 못함"):
+            self.lose()
+            self.hq.execute("UPDATE peer_partner SET message=?", (message,))
+            held("확정 보류")
 
     def lose(self, minutes=11, node=None):
         """상대 PC가 꺼진 뒤 minutes분 동안 접속이 되지 않은 상태."""
@@ -119,22 +180,24 @@ class PeerCloseTests(unittest.TestCase):
 
     def test_review_of_an_unchecked_round_waits_for_a_new_round_once_the_office_returns(self):
         self.request(self.dong)
-        close.close_day(self.dong, DAY)
         self.receive()
         self.lose()
         self.close_unchecked()
         actor = core.ACTOR.set("가상팀장")
         self.addCleanup(core.ACTOR.reset, actor)
-        self.receive()  # 이미 받은 것과 같은 마감 자료가 다시 왔다.
+        self.receive()  # 이미 받은 것과 같은 자료가 다시 왔다.
         self.assertEqual((self.view()["returned"], self.view()["changed"]), (["가상 PC B"], []))
         with self.assertRaisesRegex(core.UserError, "다시 연결"):
             close.approve_close(self.hq, DAY)
         self.lose(0)
         with self.assertRaisesRegex(core.UserError, "다시 연결"):
             close.approve_close(self.hq, DAY)
+        close.close_day(self.dong, DAY)
         self.receive()
         close.close_day(self.hq, DAY)
-        # 정상으로 마감한 회차는 확인 전에 상대가 꺼져도 담당자의 사유 없이 넘어가지 않는다.
+        # 정상으로 마감한 회차라도 확인 전에 동이 마감을 고친 채 꺼지면 담당자의 사유 없이 넘어가지 않는다.
+        self.request(self.dong)
+        self.receive()
         self.lose()
         core.ACTOR.set("가상다른팀장")
         with self.assertRaisesRegex(core.UserError, "담당자가 사유를 적고"):

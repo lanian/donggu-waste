@@ -3,6 +3,7 @@ import datetime as dt
 import json
 import os
 from pathlib import Path
+import re
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -137,7 +138,14 @@ class PeerCloseUI(unittest.TestCase):
                     self.assertEqual(next(i for i in hq.api("pending")["items"] if i["key"] == "reclose_days")["count"], 1)
 
     def test_leader_is_told_why_the_review_waits_after_the_office_goes_home(self):
-        """동이 마감하고 본청 담당자가 정상 기록한 뒤 동 PC가 꺼지면, 팀장에게 막힌 까닭과 누가 무엇을 할지 보인다."""
+        """동이 마감하지 않은 채(그날 업무 없음) 본청 담당자가 정상 기록한 뒤 동 PC가 꺼지면, 팀장에게 막힌 까닭과 누가 무엇을 할지 보인다."""
+        self.leader_after_the_office_went_home(closed=False)
+
+    def test_leader_reviews_after_the_office_that_closed_goes_home(self):
+        """동이 마감하고 최종 숫자를 보낸 뒤 꺼졌으면 팀장은 사유 없이 확인한다. 화면은 그 PC가 지금 꺼져 있다고 알린다."""
+        self.leader_after_the_office_went_home(closed=True)
+
+    def leader_after_the_office_went_home(self, closed):
         with tempfile.TemporaryDirectory(prefix="dg-review-wait-") as temp, sync_playwright() as pw:
             hq = Office(Path(temp) / "hq", "가상 본청", "*")
             dong = Office(Path(temp) / "dong", "가상 A동 PC", "가상A동")
@@ -146,7 +154,8 @@ class PeerCloseUI(unittest.TestCase):
                     day = hq.api("bootstrap")["today"]
                     dong.approve(hq, "가상A동")
                     hq.approve(dong, "가상A동")
-                    dong.api("close", {"date": day})
+                    if closed:
+                        dong.api("close", {"date": day})
                     self.assertEqual(hq.pull(dong), "OK")
                     hq.api("close", {"date": day})
                 self.assertEqual(hq.pull(dong), "WAITING")
@@ -162,6 +171,16 @@ class PeerCloseUI(unittest.TestCase):
                 hq.api("login", {"username": "peer_lead", "password": password})   # 여기부터 hq의 세션은 팀장
                 hq.api("password", {"old": password, "password": password + "-new"})
                 page = open_close(browser, hq)
+                if closed:
+                    row = page.get_by_role("region", name="동별 공유 마감").get_by_role("row", name=re.compile("^가상 A동 PC"))
+                    expect(row).to_contain_text("마감됨 · 지금은 연결되지 않음 (최종 숫자 받음)")
+                    expect(row).to_contain_text("마지막 연결")
+                    expect(page.locator("[data-close-unchecked]")).to_have_count(0)
+                    page.get_by_role("button", name="팀장 확인").click()
+                    page.get_by_role("dialog").get_by_role("button", name="확인 기록").click()
+                    expect(page.get_by_role("button", name="팀장 확인")).to_have_count(0)
+                    self.assertEqual(hq.api(f"close?date={day}")["closed"]["status"], "APPROVED")
+                    return
                 expect(page.get_by_role("button", name="팀장 확인")).to_be_disabled()
                 hint = page.locator("[data-close-hint]")
                 expect(hint).to_contain_text("지금은 팀장 확인을 할 수 없습니다")

@@ -81,7 +81,7 @@ function sharedClosePanel(peer, refresh, reviewing, reasonField) {
   const rows = peer.sources.map((s) => h('tr', {},
     h('th', { scope: 'row' }, s.label, h('div', { class: 'muted small' }, s.group)),
     h('td', {}, chip(s.reason, ['CLOSED', 'NONE', 'TRANSFERRED'].includes(s.status) ? 'ok' : 'warn'),
-      s.status === 'WAITING' ? h('div', { class: 'small' }, lastSeen(s.last_ok)) : null,
+      s.status === 'WAITING' || s.away ? h('div', { class: 'small' }, lastSeen(s.last_ok)) : null,
       s.seq ? h('div', { class: 'small' }, `${s.seq}회차 · ${s.confirmed ? '확정 완료' : '담당자 기록'} · ${kst(s.closed_at)}`) : null),
     h('td', {}, s.received_date || '미수신', h('div', { class: 'muted small' },
       s.checked_at ? `최근 확인 ${kst(s.checked_at)}` : s.last_sync_at ? `다른 날짜 최근 확인 ${kst(s.last_sync_at)}` : '확인 전')),
