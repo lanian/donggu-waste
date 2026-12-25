@@ -228,6 +228,8 @@ async function screenClose() {
       ['추가 금액 고지 거부', d.fee_refused || [], (x) => `${x.receipt_no} ${x.name} · 추가 ${won(x.extra || 0)} 거부 (해당 품목 미수거)`],
       ['미수거 부재 증거 없음 (사진·사유 없음)', d.no_evidence || [], (x) => `${x.receipt_no} ${x.name}`],
     ];
+    const outside = d.outside_scope || [];
+    const outsideText = `담당 동이 아니거나 동을 정하지 못한 이 PC의 원본 ${outside.length}건은 이 마감에 들어가지 않습니다.`;
     const emptyChecks = checks.filter(([, rows]) => !rows.length);
     const activeChecks = checks.filter(([, rows]) => rows.length);
     body.replaceChildren(...[
@@ -255,6 +257,10 @@ async function screenClose() {
           : h('p', { class: 'empty' }, chip('배정 전', 'neutral'), ' 확정된 배정이 없습니다.'),
         teams.length ? h('p', { class: 'muted small' }, '현장 반영은 해당 날짜·팀·갱신본에서 확인된 최종 방문 결과를 셉니다. 목록을 다시 보내기 전에 받은 갱신본으로 끝낸 곳은 따로 표시합니다.') : null),
       carry.panel,
+      outside.length ? h('div', { class: 'card' }, h('h2', {}, `이 마감에 들어가지 않는 접수 ${outside.length}건`),
+        h('p', { class: 'notice warn small' }, outsideText, ' 이 접수를 공유받은 담당 동 PC나 [전체 동]을 공유받은 본청이 확인합니다. 동이 틀렸거나 비어 있으면 접수에서 고치세요.'),
+        h('ul', { class: 'linklist' }, ...outside.map((x) => h('li', {}, h('a', { href: `#/request/${x.id}${x.dong ? '' : '?focus=dong'}` },
+          `${x.receipt_no} · ${x.dong || '동 미지정'} · ${STATUS[x.status] || x.status}`))))) : null,
       activeChecks.length ? h('div', { class: 'grid2' }, ...activeChecks.map(([title, rows, fmt]) =>
         h('div', { class: 'card' }, h('h2', {}, `${title} ${rows.length}건`),
           h('ul', { class: 'linklist' }, ...rows.map((x) => h('li', {}, x.id ? h('a', { href: `#/request/${x.id}` }, fmt(x)) : fmt(x))))))) : null,
@@ -274,7 +280,7 @@ async function screenClose() {
           h('ul', {}, ...missing.map((c) => h('li', {}, teamMissing(c)))),
           h('p', { class: 'small' }, '수거팀에 결과를 요청하거나 마감을 계속 기록할 수 있습니다. 이월은 위 마감 이월 대상에 적용됩니다.')) : null;
         if (!(await confirmDlg(last ? '마감 다시 기록' : '마감 기록', `${s.date} 마감을 기록합니다.` + (d.carry.length ? ` 미처리 ${d.carry.length}건(${carry.breakdown})의 예정일이 다음 업무일로 옮겨집니다.` : '') + (approvalRequired ? ' 기록은 회차로 쌓이며 팀장 확인을 받아야 합니다.' : ' 기록하면 이번 회차의 단독 마감이 완료됩니다.'),
-          { ok: missing.length ? '그래도 마감 기록' : '마감 기록', more: warnBox ? [warnBox] : [] }))) return;
+          { ok: missing.length ? '그래도 마감 기록' : '마감 기록', more: [warnBox, outside.length ? h('p', { class: 'notice warn' }, outsideText) : null].filter(Boolean) }))) return;
         const r = await postOnce(`close:${s.date}`, 'close', { date: s.date, note: note.value, close_secs: closeT0[s.date] ? Math.round((Date.now() - closeT0[s.date]) / 1000) : null }); delete closeT0[s.date];
         const backupFailed = r.approval_required === false && r.backup && !r.backup.ok;
         toast(`${r.approval_required === false ? (backupFailed ? '단독 마감을 기록했습니다' : '단독 마감을 완료했습니다') : '마감을 기록했습니다'} (${r.seq}회차${r.carried.length ? ` · 이월 ${r.carried.length}건` : ''})`);

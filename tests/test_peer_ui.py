@@ -383,6 +383,8 @@ def admin_settings(browser, url, fake, shots):
         expect(page.get_by_label('상대 PC 표시 이름', exact=True)).to_have_value('가상1동 PC')
         share = page.get_by_label('공유 범위', exact=True)
         ok(share.input_value() == '', '공유 범위는 미리 고르지 않음(전체 동 포함)')
+        note = '상대가 본청이면 [전체 동]을 공유하세요. 한 동만 공유하면 담당 동을 벗어난 접수'
+        ok(note in share.locator('xpath=..').inner_text(), '본청에 한 동만 공유하면 보이지 않는 접수를 공유 범위 옆에서 알림')
         approve.click(); expect(root.get_by_text('이 상대와 공유할 범위를 직접 고르세요.', exact=True)).to_be_visible()
         ok(not fake.posts('peer/approve'), '카드 오류·자기 카드·범위 미선택은 승인 요청 없음')
         share.select_option('가상1동'); approve.click()
@@ -902,6 +904,7 @@ def number_pairing(browser):
                 expect(region.get_by_text('013 579', exact=True)).to_be_visible()
                 expect(region).to_contain_text(other.status['label'])
                 expect(region.get_by_label('상대에게 공유할 행정동', exact=True)).to_have_value('')
+                expect(region).to_contain_text('상대가 본청이면 [전체 동]을 공유하세요.')
                 expect(region.get_by_role('button', name='번호 확인 후 승인', exact=True)).to_be_disabled()
                 assert len(fake.posts('peer/pair')) == 1 and not fake.posts('peer/approve')
             ok(True, '본청 받기와 동 보내기 · 직접 입력한 사설 주소·포트 · 양쪽 여섯 자리 표시')

@@ -13,6 +13,9 @@ const stateText = {
   error: '연결을 마치지 못했습니다. 상대 PC의 받기 상태와 기관망 주소를 확인하세요.',
 };
 
+// 상대가 본청인지는 승인할 때 알 수 없어(연결카드·연결 요청에 담당 범위가 없음) 언제나 보인다. 범위는 대신 고르지 않는다.
+export const HQ_SHARE_NOTE = '상대가 본청이면 [전체 동]을 공유하세요. 한 동만 공유하면 담당 동을 벗어난 접수(이관·다른 동 주소·동 미지정)가 본청에 보이지 않습니다.';
+
 export function peerPairing({ alive, request, parseAddress, scopeOptions, onDone }) {
   let localKey = '', current = null, busy = false, needsRead = false, readError = '', actionError = '';
   let sequence = 0, timer = null, expiresAt = 0;
@@ -62,7 +65,7 @@ export function peerPairing({ alive, request, parseAddress, scopeOptions, onDone
   }, 'primary');
   const compare = h('div', {}, h('label', { class: 'row' }, matched, '전화로 확인한 두 번호가 같습니다.'),
     h('div', { class: 'ftable' }, h('div', { class: 'ft-row' },
-      h('label', { class: 'ft-l', for: scope.id }, '상대에게 공유할 행정동'), h('div', { class: 'ft-v' }, scope, rangeHelp))),
+      h('label', { class: 'ft-l', for: scope.id }, '상대에게 공유할 행정동'), h('div', { class: 'ft-v' }, scope, rangeHelp, h('p', { class: 'small' }, HQ_SHARE_NOTE)))),
     allRow, confirm);
   const cancel = btn('연결 요청 취소', () => { if (current?.id) void post({ action: 'cancel', id: current.id }); }, 'small');
   const info = h('span');

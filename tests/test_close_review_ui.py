@@ -2,10 +2,19 @@
 
 실행: python tests/test_close_review_ui.py (CHROME=Chromium 실행 파일). 임시 PC 서버·임시 암호화 DB·가상 접수만 쓴다.
 """
+import re
+import socket
+
 from playwright.sync_api import expect, sync_playwright
 from support.browser import launch_browser
 from test_team_result_recovery import DAY, TeamRecoveryTest
-from dgpc import server as SV, service as S
+from dgpc import area, peer_sync, server as SV, service as S
+
+
+def free_port():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
 
 
 def main():
@@ -59,6 +68,22 @@ def main():
                 expect(carried.get_by_role("row").filter(has_text=r["receipt_no"])).to_be_visible()
             expect(page.get_by_role("button", name="팀장 확인", exact=True)).to_be_visible()
             print("  팀장이 확인 전에 그 회차가 옮긴 접수를 볼 수 있음")
+
+            with SV.LOCK:
+                outside, _ = fixture.request()
+                fixture.con.execute("UPDATE request SET planned_date=? WHERE id=?", (DAY, outside["id"]))
+                here, there = [d["name"] for d in area.list_dongs(fixture.con) if d["active"] and d["name"] != outside.get("dong")][:2]
+                S.set_requests_dong(fixture.con, [outside["id"]], there, "가상 담당 동 이관")
+                peer_sync.configure(fixture.con, {"enabled": True, "label": "가상 동 PC", "scope": here, "host": "127.0.0.1", "port": free_port()})
+            page = signed_in(fixture.admin_cookie)
+            card = page.locator(".card").filter(has=page.get_by_role("heading", name=re.compile("^이 마감에 들어가지 않는 접수 ")))
+            expect(card).to_contain_text("담당 동이 아니거나 동을 정하지 못한 이 PC의 원본")
+            row = card.get_by_role("listitem").filter(has_text=outside["receipt_no"])
+            expect(row).to_contain_text(f"{there} · 접수")
+            page.get_by_role("button", name="마감 기록", exact=True).click()  # 새 담당 범위의 첫 마감
+            expect(page.get_by_role("dialog")).to_contain_text("담당 동이 아니거나 동을 정하지 못한 이 PC의 원본")
+            expect(page.get_by_role("dialog")).to_contain_text("이 마감에 들어가지 않습니다")
+            print("  동 PC: 담당 동을 벗어난 원본을 마감 점검과 확인 창에서 알림")
             browser.close()
     finally:
         fixture.tearDown()

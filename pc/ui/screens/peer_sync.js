@@ -4,7 +4,7 @@
 import { won } from '/web/fees.js';
 import { PAY, REFUND_ST, api, boot, btn, canOpen, cell, chip, fmtPhone, go, grid, h, kst, modal, pagehead, routeEpoch, sessionOwner, statusChip, toast, wrap } from '../core.js';
 import { actionInbox, inPeerDong, requestCard } from './peer_actions.js';
-import { peerPairing } from './peer_pairing.js';
+import { HQ_SHARE_NOTE, peerPairing } from './peer_pairing.js';
 
 const DEFAULT_PORT = 8876;
 const HQ = '*';                    // 본청(전체 동). 기본값으로 고르지 않고 사용자가 직접 고른다.
@@ -500,7 +500,8 @@ function peerSyncCard() {
         manualCardRow,
         h('div', { class: 'ft-row' }, h('label', { class: 'ft-l', for: peerLabel.id }, '상대 PC 표시 이름'), h('div', { class: 'ft-v' }, peerLabel)),
         h('div', { class: 'ft-row' }, h('label', { class: 'ft-l', for: share.id }, '공유 범위'), h('div', { class: 'ft-v' }, share,
-          h('span', { class: 'muted small', id: 'peer-share-hint' }, '상대 PC에 줄 범위입니다. 상대 PC의 담당 범위와 여기서 승인한 범위가 겹치는 동의 접수만 보냅니다. 양쪽 PC에서 각각 승인합니다.')))),
+          h('span', { class: 'muted small', id: 'peer-share-hint' }, '상대 PC에 줄 범위입니다. 상대 PC의 담당 범위와 여기서 승인한 범위가 겹치는 동의 접수만 보냅니다. 양쪽 PC에서 각각 승인합니다.'),
+          h('p', { class: 'small' }, HQ_SHARE_NOTE)))),
       previewBox, h('div', { class: 'row' }, btn('승인하고 연결', approve, 'primary')), addMsg));
   // 화면에 붙은 뒤에만 읽는다(더 늦은 render가 버린 화면은 요청하지 않음).
   setTimeout(() => { if (alive()) load(); }, 0);

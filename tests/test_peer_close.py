@@ -58,6 +58,28 @@ class PeerCloseTests(unittest.TestCase):
         self.receive()
         self.assertEqual(close.close_day(self.hq, DAY)["seq"], 1)
 
+    def test_originals_outside_the_office_scope_are_listed_and_reach_headquarters_only_with_full_share(self):
+        self.request(self.dong)
+        moved, unset = self.request(self.dong, B), self.request(self.dong, "")
+        day = close.day_summary(self.dong, DAY)
+        self.assertEqual((day["total"], {(x["id"], x["dong"] or "", x["status"]) for x in day["outside_scope"]}),
+                         (1, {(moved, B, "RECEIVED"), (unset, "", "RECEIVED")}))
+        self.assertTrue(all(x["receipt_no"] for x in day["outside_scope"]))
+        self.assertEqual(close.day_summary(self.dong, DAY, crew_id="")["outside_scope"], [])
+        # 한 동만 공유하면 본청은 벗어난 두 건을 모르고, 전체 동을 공유하면 세고 무엇을 해야 하는지도 알린다.
+        self.receive(peer_close.outbound(self.dong, A), scope=A)
+        self.assertEqual((self.view()["combined"]["total"], len(self.view()["blockers"])), (1, 1))
+        self.receive()
+        view = self.view()
+        self.assertEqual(view["combined"]["total"], 3)
+        reasons = " ".join(b["reason"] for b in view["blockers"])
+        self.assertIn(f"{B} 마감 전", reasons)
+        self.assertIn("담당 동을 지정하세요", reasons)
+        self.assertEqual(close.day_summary(self.hq, DAY)["outside_scope"], [])
+        self.assertEqual(close.close_day(self.dong, DAY)["outside_scope"], 2)
+        saved = json.loads(self.dong.execute("SELECT summary_json FROM day_close_log").fetchone()[0])
+        self.assertEqual(saved["outside_scope"], 2)
+
     def test_elapsed_day_alone_does_not_block_confirmed_reception(self):
         self.receive()
         two_days = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%SZ")

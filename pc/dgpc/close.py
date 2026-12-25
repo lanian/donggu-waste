@@ -220,6 +220,9 @@ def day_summary(con, work_date: str, crew_id: str | None = None) -> dict:
     if scoped:
         mine = crew_request_ids(con, crew_id)
         reqs = [r for r in reqs if r["id"] in mine]
+    # 다른 동으로 이관했거나 동을 정하지 못한 이 PC의 원본은 담당 동 마감이 세지 않는다(누가 마감할지는 peer_close). 조용히 빠지지 않게 알린다
+    outside = rows(con, "SELECT r.id, r.receipt_no, r.dong, r.status FROM request r WHERE r.planned_date=? AND COALESCE(r.dong,'')<>?"
+                   + _peer._not_retired(con) + " ORDER BY r.receipt_no", (work_date, dong)) if dong and not scoped else []
     holds = label_auto.day_holds(con, work_date, dong=dong, allowed=mine if scoped else None)
     by_status: dict[str, int] = {}
     pending_fee, revisit, cancelled_collected = [], [], []
@@ -322,7 +325,7 @@ def day_summary(con, work_date: str, crew_id: str | None = None) -> dict:
             "field_intakes": sum(1 for r in field_intakes(con) if not dong or r["dong"] == dong),
             "payments": unpaid, "cancelled_collected": cancelled_collected, "unloads": unloads, "sticker_issues": sticker_issues, "fee_refused": fee_refused, "no_evidence": no_evidence,
             "unload_total": {"volume_m3": round(sum(u["volume_m3"] or 0 for u in unloads), 2), "weight_kg": round(sum(u["weight_kg"] or 0 for u in unloads), 1)},
-            "carry": [] if scoped else carry_candidates(con, work_date, dong), "dongs": dongs,
+            "carry": [] if scoped else carry_candidates(con, work_date, dong), "outside_scope": outside, "dongs": dongs,
             "capacity": {"limit": cap["daily_count"], "booked": sum(1 for r in reqs if r["status"] != "CANCELLED")},
             "working": area.working_reason(con, work_date),
             "post_close_edits": [] if scoped else _post_close_edits(con, work_date, dong),
@@ -426,7 +429,7 @@ def _record_day(con, work_date, note, close_secs):
     carry = s["carry"]
     for k in ("closed", "closes", "post_close_edits", "dongs", "receipt_archive"):
         s.pop(k, None)
-    for k in ("sticker_issues", "fee_refused", "no_evidence", "cancelled_collected"):  # 요약에는 건수만
+    for k in ("sticker_issues", "fee_refused", "no_evidence", "cancelled_collected", "outside_scope"):  # 요약에는 건수만
         s[k] = len(s.get(k) or [])
     with tx(con):
         for c in carry:
