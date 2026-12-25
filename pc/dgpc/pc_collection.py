@@ -44,8 +44,8 @@ def missing(con, rid, lines):
 
 
 def _visit_waiting(con, rid):
-    """수량이 반영된 휴대폰의 방문 결과가 이미 충돌함에 있는지: 더 올 결과가 없으니 담당자가 그 수량까지 함께 입력해야 한다."""
-    return bool(C.one(con, """SELECT 1 AS x FROM result_event v WHERE v.request_id=? AND v.kind='ATTEMPT' AND v.apply_status='CONFLICT'
+    """수량이 반영된 휴대폰의 방문 결과가 이미 와서 충돌함으로 갔는지(거부한 뒤에도 같다): 더 올 결과가 없으니 담당자가 그 수량까지 함께 입력해야 한다."""
+    return bool(C.one(con, """SELECT 1 AS x FROM result_event v WHERE v.request_id=? AND v.kind='ATTEMPT' AND v.apply_status IN ('CONFLICT','REJECTED')
         AND EXISTS (SELECT 1 FROM result_event c WHERE c.request_id=v.request_id AND c.device_id=v.device_id AND c.gen IS v.gen
             AND c.kind='ITEM_RESULT' AND c.apply_status='APPLIED' AND c.device_seq<v.device_seq
             AND NOT EXISTS (SELECT 1 FROM result_event d WHERE d.request_id=v.request_id AND d.device_id=v.device_id AND d.gen IS v.gen

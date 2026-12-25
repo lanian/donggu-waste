@@ -441,7 +441,7 @@ def _counts_in(e: dict, other: dict, known: list[dict] = ()) -> bool:
 
 def _count_clash(con, e: dict, *, waiting: bool = False, known: list[dict] = ()) -> dict | None:
     """휴대폰의 수거 수량은 목록에 실려 온 앞 수거분에서 이어 센 누계다. 이 기록 e 를 반영하면 서로 모르고 센 수거분이 장부에서 빠지는 경우를 찾는다.
-    돌려주는 값: kind(종류), n(빠지는 수거분), now(지금 장부 수량), by(서로 모르는 상대 기록), full(지금 장부가 접수 수량을 다 채웠는지).
+    돌려주는 값: kind(종류), n(빠지는 수거분), now(지금 장부 수량), by(서로 모르는 상대 기록), full(장부가 접수 수량을 다 채웠을 때, 이 기록이 그보다 LESS 줄이는지 MORE 늘리는지).
     EARLIER: 지금 장부의 수거분을 모르고 센 누계라 그것을 지운다. LATER: 나중 기록이 e 를 모르고 세어, 반영해도 더해지지 않는다.
     WAITING: 충돌함에서 기다리는 수거분을 모르고 셌다(waiting=True 일 때만 본다). known: 아직 저장하지 않은 같은 파일의 수량 기록.
     접수 수량을 모두 실었다는 누계는 잃을 것이 없어 받는다."""
@@ -465,7 +465,7 @@ def _count_clash(con, e: dict, *, waiting: bool = False, known: list[dict] = ())
         after, typed = _count_start(last["body"]), last["device_id"] == "PC-COLLECTION"
         unseen = typed or (after[0] < qty(e) if after else last["device_id"] != e["device_id"])
         if unseen and added(e) > 0 and qty(last) < whole and not _counts_in(last, e, known):
-            return {"kind": "LATER", "n": added(e), "now": qty(last), "by": last, "full": False}
+            return {"kind": "LATER", "n": added(e), "now": qty(last), "by": last, "full": None}
         return None
     if qty(e) == whole:
         return None
@@ -475,13 +475,13 @@ def _count_clash(con, e: dict, *, waiting: bool = False, known: list[dict] = ())
         seen = start[0] if start else 0 if base["device_id"] == "PC-COLLECTION" and not e["body"].get("pc_collection_ver") else qty(e)
         if qty(base) > seen:
             now = qty(ledger[at - 1])  # 앞 팀 수거분 뒤에 이 휴대폰이 이미 더 센 기록이 있으면 장부는 그 수량이다
-            return {"kind": "EARLIER", "n": qty(base), "now": now, "by": base, "full": now >= whole}
+            return {"kind": "EARLIER", "n": qty(base), "now": now, "by": base, "full": None if now < whole else "MORE" if qty(e) > now else "LESS"}
     if waiting:
         entered = one(con, "SELECT MAX(i.rowid) AS n FROM result_event e JOIN result_import i ON i.id=e.import_id WHERE e.request_id=? AND e.device_id='PC-COLLECTION'", (rid,))["n"] or 0
         waits = {(x["device_id"], x["gen"], (_count_start(x["body"]) or (None, None))[:2]): x for x in found
                  if x["apply_status"] == "CONFLICT" and x["event_id"] != e["event_id"] and x["imp"] > entered and not _counts_in(e, x, known)}
         if (n := sum(max(0, added(x)) for x in waits.values())):
-            return {"kind": "WAITING", "n": n, "now": 0, "by": list(waits.values())[-1], "full": False}
+            return {"kind": "WAITING", "n": n, "now": 0, "by": list(waits.values())[-1], "full": None}
     return None
 
 
@@ -503,6 +503,8 @@ def _count_conflict(con, ev: dict, dev_id: str, events: list) -> str | None:
         return f"이 휴대폰이 나중에 센 수량에 들어 있지 않은 수거분 {clash['n']}개 — PC 수거 처리에 이 수거분을 입력한 뒤 거부하세요"
     if clash["kind"] == "WAITING":
         return f"앞서 수거한 {clash['n']}개가 충돌함에서 기다림 — 휴대폰 수량에는 들어 있지 않으니 그 기록을 먼저 처리하고, PC 수거 처리에 이번 수거분을 입력한 뒤 거부하세요"
+    if clash["full"] == "MORE":
+        return f"이미 모두 수거한 것으로 반영됨({clash['now']}개) — 이 기록은 그보다 많으니, 더 실은 것이 맞으면 반영하세요"
     if clash["full"]:
         return f"이미 모두 수거한 것으로 반영됨 — 이 기록을 반영하면 {clash['now']}개에서 줄어드니, 지금 수량이 맞으면 거부하세요"
     return f"목록을 보낸 뒤 앞서 수거한 {clash['n']}개가 반영됨 — 휴대폰 수량에는 들어 있지 않으니 PC 수거 처리에 이번 수거분을 입력한 뒤 거부하세요"
@@ -537,6 +539,8 @@ def _check_count(con, e: dict, body: dict, replace: bool):
     if not typed and not one(con, """SELECT 1 AS x FROM result_event WHERE request_id=? AND device_id=? AND gen IS ? AND kind='ATTEMPT' AND device_seq>?""",
                              (e["request_id"], by["device_id"], by["gen"], by["device_seq"])):
         todo = f"다른 휴대폰이 방문 도중 보낸 수량 {clash['now'] if clash['kind'] == 'LATER' else clash['n']}개가 있습니다. 그 방문을 마친 결과를 받은 뒤 처리하세요."
+    elif clash["full"] == "MORE":
+        todo = "더 실은 것이 맞으면 반영하고, 아니면 이 기록을 거부하세요."
     elif clash["full"]:
         todo = "이미 모두 수거한 것으로 되어 있으니, 지금 수량이 맞으면 이 기록을 거부하세요."
     elif typed:

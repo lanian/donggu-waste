@@ -90,7 +90,7 @@ class ConflictCountUITests(TeamResults, UsageHTTPCase):
         self.upload(NEXT, second_phone, self.item(NEXT, second_phone, listed[0], "00000000-0000-4000-8000-00000000dead", 1), self.event(NEXT, second_phone, listed[0]))
         page.reload(wait_until="domcontentloaded")
         page.locator(".collection-workspace").get_by_role("button", name="수거 처리", exact=True).click(timeout=12000)
-        expect(form).to_contain_text("이 수량까지 함께 입력한 뒤 충돌함의 기록은 거부하세요")
+        expect(form).to_contain_text("이 수량까지 함께 입력하고, 충돌함에 남은 기록은 거부하세요")
         expect(form).not_to_contain_text("방문을 마친 결과를 받은 뒤")
         self.assertEqual(self.errors, [])
 

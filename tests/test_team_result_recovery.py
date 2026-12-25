@@ -894,6 +894,16 @@ class TeamRecoveryTest(TeamResults, UsageHTTPCase):
             with self.assertRaisesRegex(C.StaleError, text) as asked:
                 S.resolve_conflict(self.con, e["event_id"], "APPLY", "가상 확인")
             self.assertEqual(asked.exception.info["replace"], numbers)
+        self.assertIn("줄어드니", self.reasons(fixed)[0])
+        S.resolve_conflicts_bulk(self.con, "REJECT", "가상 지금 수량이 맞음", request_id=fixed["id"])
+        more = self.visit(NEXT, second_phone, listed[0], a, 4, "DONE", confirmed=4, at="03:00")  # 접수보다 하나 더 실었다고 고침
+        self.assertEqual(self.upload(NEXT, second_phone, *more, stamp=NEXT + "T04:00:00Z")[1]["conflict"], 2)
+        self.assertIn("더 실은 것이 맞으면 반영", self.reasons(fixed)[0], "늘어난 수량을 거부하라고 하지 않는다")
+        with self.assertRaisesRegex(C.StaleError, "3개가 4개로 바뀝니다. 더 실은 것이 맞으면"):
+            S.resolve_conflict(self.con, more[0]["event_id"], "APPLY", "가상 확인")
+        for e in more:  # 수량에 이어 방문 결과까지 반영하면 장부에 들어간다
+            S.resolve_conflict(self.con, e["event_id"], "APPLY", "가상 확인", replace=True)
+        self.assertEqual(self.state(fixed), ("DONE", 4, 0))
 
     def test_two_missing_items_are_entered_together(self):
         """완료된 접수에 두 품목이 빠졌으면 함께 넣게 한다: 하나만 넣으면 나머지를 넣을 길이 없어진다."""
@@ -928,6 +938,8 @@ class TeamRecoveryTest(TeamResults, UsageHTTPCase):
         other = self.item(NEXT, second_phone, listed[0], "00000000-0000-4000-8000-00000000dead", 1)  # 접수에 없는 품목이라 충돌
         self.upload(NEXT, second_phone, other, self.event(NEXT, second_phone, listed[0]), stamp=NEXT + "T01:00:00Z")
         self.assertEqual((view()["unfinished"], view()["visit_waiting"]), (2, True))
+        S.resolve_conflicts_bulk(self.con, "REJECT", "가상 먼저 거부", request_id=r["id"])
+        self.assertEqual((view()["unfinished"], view().get("visit_waiting")), (2, True), "먼저 거부해도 더 올 결과가 없는 것은 같다")
 
     def test_applying_an_earlier_record_after_todays_count(self):
         """오늘 팀 수량을 먼저 반영한 접수의 어제 기록: 반영해도 더해지지 않는 수량은 막고 할 일을 알리며, 오늘 배정은 풀지 않는다."""
