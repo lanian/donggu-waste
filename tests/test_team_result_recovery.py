@@ -567,7 +567,7 @@ class TeamRecoveryTest(UsageHTTPCase):
         # 거부: 새 팀의 완료 그대로 / 반영: 담당자가 고른 옛 팀 기록이 현재 결과
         self.assertEqual(S.resolve_conflicts_bulk(self.con, "REJECT", "가상 새 팀이 수거함", request_id=missed["id"])["resolved"], 3)
         self.assertEqual(self.state(missed), ("DONE", 3, 0))
-        self.assertEqual(S.resolve_conflicts_bulk(self.con, "APPLY", "가상 현장 확인", request_id=partial["id"]), {"resolved": 2, "failed": []})
+        self.assertEqual(S.resolve_conflicts_bulk(self.con, "APPLY", "가상 현장 확인", request_id=partial["id"]), {"resolved": 2, "failed": [], "closed_dates": []})
         self.assertEqual(self.state(partial), ("PARTIAL", 1, 2))
         # 담당자가 옛 팀 기록으로 정한 뒤에는 새 팀의 늦은 기록이 그 결정을 덮어쓰지 않는다. 자기 팀이 낸 결과는 계속 고칠 수 있다
         fixed = self.upload(DAY, new_phone, *self.visit(DAY, new_phone, moved[1], b, 3, "DONE", at="02:10"),
@@ -803,7 +803,7 @@ class TeamRecoveryTest(UsageHTTPCase):
         self.assertEqual(self.state(r)[0::2], ("ASSIGNED", 3))
         with self.assertRaisesRegex(C.UserError, "품목 결과"):
             S.resolve_conflict(self.con, final["event_id"], "APPLY", "가상 확인")
-        self.assertEqual(S.resolve_conflicts_bulk(self.con, "APPLY", "가상 확인", request_id=r["id"]), {"resolved": 2, "failed": []})
+        self.assertEqual(S.resolve_conflicts_bulk(self.con, "APPLY", "가상 확인", request_id=r["id"]), {"resolved": 2, "failed": [], "closed_dates": []})
         self.assertEqual(self.state(r), ("DONE", 3, 0))
 
     def test_hold_after_everything_was_collected_goes_to_review(self):
