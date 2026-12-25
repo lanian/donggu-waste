@@ -16,8 +16,9 @@ import dgproto as P
 from dgpc import store as _store, area, label_auto, peer_numbers
 from dgpc.core import ACTOR, UserError, _after_close, _date_ok, _int_clamp, _num, _sane_ts, audit, norm_phone, now, one, require_current_crew, rows, today_kst, tx
 from dgpc.derive import FINAL, derive, restore_unassigned_status
-from dgpc.devices import _open_from_device, _require_active_device
+from dgpc.devices import _open_from_device, _require_active_device, crew_at_import
 from dgpc.fees import fee_rows, fee_state
+from dgpc.collection import event_order, event_time
 from dgpc.intake import CANCEL_CODES, _cancel, _insert_item, _insert_request, _reason, _resolve_dong, _snapshot, build_items, validate
 
 def _refresh_status(con, rid, new_attempt: bool = True, new_location: bool = False):
@@ -88,6 +89,7 @@ def import_result(con, data: bytes, channel: str = "MAIL", prepared: dict | None
     imp = str(uuid.uuid4())
     counts = {"applied": 0, "skipped_duplicate": 0, "conflict": 0, "photos_expected": 0}
     touched, attempted, located = set(), set(), set()  # 이번 파일에서 결과(ATTEMPT)·위치(LOCATION_FIX)가 실제 반영된 접수
+    late = {}  # 이미 끝난 접수의 판정(접수마다 한 번): 같은 방문의 기록이 반영과 충돌로 갈리지 않게
     with tx(con):
         _require_active_device(con, dev_id)
         con.execute("INSERT INTO result_import (id, channel, device_id, package_sha256, imported_at, summary_json, release_code) VALUES (?,?,?,?,?,NULL,?)",
@@ -201,6 +203,11 @@ def import_result(con, data: bytes, channel: str = "MAIL", prepared: dict | None
                     newer = b0 and one(con, "SELECT MAX(assign_ver) AS v FROM assignment_batch WHERE crew_id=? AND work_date=?", (crew["id"], b0["work_date"]))
                     if newer and (newer["v"] or 0) > ev["assign_ver"]:
                         reason = f"새 목록(갱신본 {newer['v']})에서 빠진 접수의 옛 목록 결과"
+                if not reason and not act and done_before:
+                    rid = ev["request_id"]
+                    if rid not in late:
+                        late[rid] = _late_result(con, rid, req["status"], payload["events"], dev_id, crew["id"] if crew else None)
+                    reason = late[rid]
             if not reason and ev['kind'] in ('ITEM_RESULT', 'FIELD_ITEM_ADD', 'ATTEMPT', 'LOCATION_FIX', 'REVISIT_APPT'):
                 reason = _pc_collection_conflict(con, ev, ev['body'])
             if not reason and ev["kind"] == "ITEM_RESULT":
@@ -289,6 +296,52 @@ def _missing_line(con, rid: str, line_id) -> str | None:
     if line_id and one(con, "SELECT 1 AS x FROM request_item WHERE line_id=? AND request_id=? AND removed=1", (line_id, rid)):
         return "접수 수정으로 빠진 품목의 수거 결과"
     return "접수에 없는 품목 줄의 수거 결과"
+
+
+RESULT_KINDS = ("ITEM_RESULT", "FIELD_ITEM_ADD", "ATTEMPT", "LOCATION_FIX", "REVISIT_APPT")  # 팀·갱신본을 대조하는 기록
+
+
+def _result_crew(con, e) -> dict | None:
+    """반영된 결과를 낸 팀: 가져온 때 그 휴대폰이 연결돼 있던 팀 → 그 갱신본을 그 휴대폰으로 보낸 팀 → 마지막으로 배정한 팀."""
+    crew = crew_at_import(con, e["device_id"], e["import_id"])
+    if crew:
+        return crew
+    sent = rows(con, """SELECT DISTINCT c.id, c.name FROM transfer_bundle t JOIN assignment_batch b ON b.id=t.batch_id
+        JOIN assignment_stop s ON s.batch_id=b.id JOIN crew c ON c.id=b.crew_id
+        WHERE t.device_id=? AND t.assign_ver=? AND s.request_id=?""", (e["device_id"], e["assign_ver"], e["request_id"]))
+    if sent:
+        return sent[0] if len(sent) == 1 else None
+    return one(con, """SELECT c.id, c.name FROM assignment_stop s JOIN assignment_batch b ON b.id=s.batch_id JOIN crew c ON c.id=b.crew_id
+        WHERE s.request_id=? ORDER BY b.created_at DESC, b.rowid DESC LIMIT 1""", (e["request_id"],))
+
+
+def _late_result(con, rid: str, status: str, events: list, dev_id: str, crew_id: str | None) -> str | None:
+    """최종 결과가 이미 반영돼 배정이 풀린 접수에 온 이 파일의 기록으로 그 결과를 바꾸면 안 되는 이유(없으면 None).
+    같은 휴대폰·세대의 기록은 순번으로 앞뒤가 가려지므로 그대로 받는다. 다른 휴대폰의 기록은 같은 팀이 더 나중에 적은 것만 받는다.
+    기기 시각은 틀릴 수 있어 막는 데만 쓴다. PC 직접 수거·미등록폰 결과 뒤에 온 기록은 _pc_collection_conflict 가 가린다."""
+    applied = rows(con, """SELECT e.*, i.imported_at FROM result_event e JOIN result_import i ON i.id=e.import_id
+        WHERE e.request_id=? AND e.apply_status='APPLIED' ORDER BY i.imported_at, i.rowid, e.device_seq, e.rowid""", (rid,))
+    last = next((e for e in reversed(list(event_order(applied))) if e["kind"] == "ATTEMPT"), None)
+    if not last or last["device_id"] == "PC-COLLECTION":
+        return None
+    incoming = [{"device_id": dev_id, "device_seq": e["seq"], "gen": P.norm_gen(e.get("gen")), "kind": e["kind"], "device_ts": e.get("device_ts"),
+                 "body_json": json.dumps(e.get("body"))} for e in events
+                if isinstance(e, dict) and e.get("request_id") == rid and e.get("kind") in RESULT_KINDS and isinstance(e.get("seq"), int)
+                and not one(con, "SELECT 1 AS x FROM result_event WHERE event_id=?", (e.get("event_id"),))]
+    others = [e for e in incoming if (dev_id, e["gen"]) != (last["device_id"], last["gen"])]
+    if others and last["device_id"] != dev_id:
+        owner = _result_crew(con, last)
+        if not owner or owner["id"] != crew_id:
+            return f"다른 팀({owner['name']})의 최종 결과가 이미 반영된 접수" if owner else "다른 휴대폰의 최종 결과가 이미 반영된 접수"
+    done_at = event_time(last) or "9999"
+    if any((_sane_ts(e["device_ts"]) or "") <= done_at for e in others):
+        return "다른 휴대폰(또는 복원 전)의 기록 — 이미 반영된 최종 결과보다 나중에 적은 것인지 휴대폰 시각으로 확인되지 않음"
+    if status == "DONE":  # 수량까지 고친 정정이면 남은 수량이 생기거나 수거량이 0이 된다
+        items = rows(con, "SELECT * FROM request_item WHERE request_id=? AND removed=0", (rid,))
+        after = derive(con, {"id": rid}, {"items": {rid: items}, "events": {rid: applied + incoming}, "links": {}})
+        if after["outcome"] in ("NOT_COLLECTED", "ON_HOLD") and not after["remaining_total"] and any(x["qty_collected"] for x in after["lines"]):
+            return "이미 모두 수거한 접수 — 남은 품목이 없는데 보류·미수거로 적은 기록"
+    return None
 
 
 def _field_item_key(body):

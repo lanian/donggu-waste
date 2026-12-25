@@ -290,6 +290,16 @@ def list_qr_tests(con) -> list[dict]:
     return out
 
 
+def crew_at_import(con, device_id: str, import_id: str) -> dict | None:
+    """결과·사진 파일을 가져온 때 이 휴대폰이 연결돼 있던 팀(변경 이력의 팀 저장 기록). 연결이 없었거나 이력으로 가릴 수 없으면 None."""
+    found = rows(con, """WITH imported AS (SELECT MIN(id) AS id FROM audit_log WHERE (entity='import' AND entity_id=?1)
+            OR (entity='photo_import' AND entity_id=(SELECT substr(package_sha256,1,16) FROM photo_import WHERE id=?1))),
+        links AS (SELECT MAX(id) AS id FROM audit_log WHERE entity='crew' AND action='SAVE' AND id<(SELECT id FROM imported) GROUP BY entity_id)
+        SELECT c.id, c.name FROM audit_log s JOIN crew c ON c.id=s.entity_id
+        WHERE s.id IN (SELECT id FROM links) AND json_extract(s.detail,'$.device_id')=?2""", (import_id, device_id))
+    return found[0] if len(found) == 1 else None
+
+
 def crew_request_ids(con, crew_id: str) -> set[str]:
     """이 팀에 배정된 적이 있는 접수 (현재 배정 또는 지난 배정)."""
     return {r["request_id"] for r in rows(con, """SELECT DISTINCT s.request_id FROM assignment_stop s JOIN assignment_batch b ON b.id=s.batch_id
