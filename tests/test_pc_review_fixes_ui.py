@@ -103,6 +103,14 @@ def wait_js(page, expr, timeout=10000):
     raise AssertionError("기다린 조건이 시간 안에 참이 되지 않음: " + expr)
 
 
+def shot(page, name):
+    """DG_TEST_DIR 을 정했을 때만 shots/ 에 화면을 남긴다(사람이 눈으로 확인하는 용도)."""
+    if os.environ.get("DG_TEST_DIR"):
+        folder = Path(os.environ["DG_TEST_DIR"]) / "shots"
+        folder.mkdir(parents=True, exist_ok=True)
+        page.screenshot(path=folder / f"{name}.png", full_page=True)
+
+
 def wait_gate(page):
     wait_js(page, "() => __gates.length === 1")
 
@@ -409,6 +417,48 @@ def intake_checks(page, url):
     ok(True, "접수 담당자는 하차 기록을 입력할 수 있다")
 
 
+# ------------------------------------------------------------------ 14. 사용자 [중지]는 확인한 뒤 적용
+def user_deactivate(page, url, username):
+    fresh(page, url, "#/users")
+    row = page.locator("tr").filter(has=page.get_by_role("cell", name=username, exact=True))
+    page.evaluate("() => { __calls.length = 0; }")
+    row.get_by_role("button", name="중지", exact=True).click()
+    dlg = page.get_by_role("dialog")
+    expect(dlg).to_contain_text(username)
+    expect(dlg).to_contain_text("로그인한 화면도 바로 끊깁니다")
+    shot(page, "user-deactivate")
+    dlg.get_by_role("button", name="취소", exact=True).click()
+    expect(dlg).to_have_count(0)
+    sent = "() => __calls.filter((c) => c.key.endsWith('/active')).length"
+    ok(page.evaluate(sent) == 0, "사용자 [중지]를 누르고 [취소]하면 계정이 그대로다")
+    row.get_by_role("button", name="중지", exact=True).click()
+    dlg.get_by_role("button", name="중지", exact=True).click()
+    expect(row.get_by_role("button", name="다시 사용", exact=True)).to_be_visible()
+    ok(page.evaluate(sent) == 1, "확인하면 중지된다")
+
+
+# ------------------------------------------------------------------ 15. 로그인이 끊긴 이유: 오래 둔 때와 그 밖(중지·비밀번호 재설정)을 구분
+def logged_out_notice(page, url, stopped):
+    dlg = page.get_by_role("dialog", name="다시 로그인")
+    if not stopped:
+        page.clock.install()
+    fresh(page, url, "#/requests")
+    expect(page.locator("tbody[aria-busy]")).to_have_count(0)
+    if stopped:
+        stopped()
+    else:
+        page.clock.fast_forward("31:00")
+        page.context.clear_cookies()
+    page.get_by_role("button", name="검색", exact=True).click()
+    expect(dlg).to_contain_text("관리자에게 문의하세요")
+    text = dlg.inner_text()
+    shot(page, "relogin-stopped" if stopped else "relogin-idle")
+    if stopped:
+        ok("로그인이 끊겼습니다" in text and "오래 조작하지" not in text, "일하던 중에 끊기면 오래 조작하지 않았다고 하지 않는다")
+    else:
+        ok("오래 조작하지 않아" in text, "30분 넘게 둔 화면은 오래 조작하지 않아 끊겼다고 알린다")
+
+
 def role_page(browser, url, admin_ctx, role, crew=None):
     username = "review" + role.lower()
     api(admin_ctx, url, "users", {"username": username, "display_name": "가상 " + role, "role": role, "password": PW, "crew_id": crew})
@@ -466,6 +516,8 @@ def main():
             intake_ctx, intake = role_page(browser, url, admin, "INTAKE")
             section("9·10 접수", intake_checks, intake, url)
             section("13 응답 없는 대화 상자", stuck_modal, admin, url)
+            section("15 오래 둔 화면", logged_out_notice, lead, url, None)
+            section("14·15 접수 계정 중지", logged_out_notice, intake, url, lambda: user_deactivate(page, url, "reviewintake"))
             ok(not ERRORS, "화면 스크립트 오류 없음: " + "; ".join(ERRORS))
         except BaseException:
             for name, p in [("admin", page), *[(n, v) for n, v in (("field", locals().get("field")), ("lead", locals().get("lead")), ("intake", locals().get("intake"))) if v]]:

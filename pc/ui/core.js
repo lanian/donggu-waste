@@ -446,13 +446,14 @@ function reasonDlg(title, codes, opts = {}) {
 }
 
 // 다시 로그인 (세션 만료 뒤): 같은 계정으로만, 화면은 그대로
+// 401은 까닭을 알려 주지 않는다. 마지막 응답 뒤 만료 시간이 지났을 때만 오래 두어 끊긴 것으로 말하고, 그 밖(중지·비밀번호 재설정 등)은 끊겼다고만 한다.
 let reauth = null;
 function relogin() {
   if (reauth) return reauth;
-  const me = boot.me;
+  const me = boot.me, idle = Date.now() - sessAt >= sessIdleMs();
   const pw = h('input', { type: 'password', autocomplete: 'current-password', 'aria-label': '비밀번호' });
   reauth = modal({ title: '다시 로그인', ok: '로그인하고 계속', cancel: '로그인 화면으로', sticky: true,
-    body: [h('p', {}, '오래 조작하지 않아 로그아웃되었습니다. 작성 중인 내용은 그대로 있습니다. 다시 로그인하면 하던 작업을 이어서 보냅니다.'),
+    body: [h('p', {}, `${idle ? '오래 조작하지 않아 로그아웃되었습니다.' : '로그인이 끊겼습니다.'} 작성 중인 내용은 그대로 있습니다. 다시 로그인하면 하던 작업을 이어서 보냅니다. 다시 로그인되지 않으면 관리자에게 문의하세요.`),
       h('label', { class: 'f' }, '아이디', h('input', { value: me.username, readonly: true })), h('label', { class: 'f' }, '비밀번호', pw)],
     onOk: async () => {
       const r = await fetch('/api/login', { method: 'POST', credentials: 'same-origin', headers: { 'X-DG-CSRF': '1', 'Content-Type': 'application/json' }, body: JSON.stringify({ username: me.username, password: pw.value }) });
@@ -467,12 +468,14 @@ function relogin() {
   return reauth;
 }
 // 세션 만료 2분 전 알림 + [연장]
-let sessTimer = null;
+let sessTimer = null, sessAt = 0;
+const sessIdleMs = () => (boot.session_idle_s || 1800) * 1000;
 function touchSession() {
   if (!boot) return;
+  sessAt = Date.now();
   clearTimeout(sessTimer);
   document.querySelectorAll('.sess-warn').forEach((x) => x.remove());
-  const idle = (boot.session_idle_s || 1800) * 1000;
+  const idle = sessIdleMs();
   sessTimer = setTimeout(() => {
     if (!boot) return;
     const bar = h('div', { class: 'sess-warn', role: 'alert' }, h('span', {}, '2분 뒤 자동으로 로그아웃됩니다. 작성 중인 내용은 화면에 남습니다.'),

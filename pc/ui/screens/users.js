@@ -1,6 +1,6 @@
 // PC 화면: 내 계정·사용자·변경 이력·진단
 import { BUILTIN_FEES } from '/web/fees-data.js';
-import { ACTION, ENTITY, api, boot, btn, cell, chip, download, go, grid, h, kst, mb, pagehead, post, prefsControls, render, setBoot, sortable, toast, wrap } from '../core.js';
+import { ACTION, ENTITY, api, boot, btn, cell, chip, confirmDlg, download, go, grid, h, kst, mb, pagehead, post, prefsControls, render, setBoot, sortable, toast, wrap } from '../core.js';
 import { purgeLogTable } from '../widgets.js';
 
 function screenMe() {
@@ -59,7 +59,10 @@ async function screenUsers() {
       h('td', {}, u.role === 'FIELD' ? crewSel(u) : u.role === 'DONG' ? dongSel(u) : h('span', { class: 'muted' }, '전체 동')),
       h('td', {}, u.active ? (u.must_change ? chip('임시 비밀번호', 'warn') : chip('사용', 'ok')) : chip('중지', 'bad')),
       cell(u.last_login_at ? kst(u.last_login_at) : '—', u.last_login_at || ''),
-      h('td', {}, btn(u.active ? '중지' : '다시 사용', wrap(async () => { await post(`users/${u.id}/active`, { active: !u.active }); render(); }, msg), 'small'), ' ',
+      h('td', {}, btn(u.active ? '중지' : '다시 사용', wrap(async () => {
+          if (u.active && !(await confirmDlg('사용자 중지', `${u.username}(${u.display_name}) 계정을 중지합니다. 지금 로그인한 화면도 바로 끊깁니다. 기록은 남고 [다시 사용]으로 되돌릴 수 있습니다.`, { ok: '중지', danger: true }))) return;
+          await post(`users/${u.id}/active`, { active: !u.active }); render();
+        }, msg), 'small'), ' ',
         (() => {
           // 임시 비밀번호는 화면에 그대로 보이지 않게 가린 입력칸으로 받는다
           const pw = h('input', { type: 'password', placeholder: '새 임시 비밀번호 (10자 이상)', autocomplete: 'new-password', 'aria-label': `${u.username} 새 임시 비밀번호`, hidden: true, class: 'w-m' });
