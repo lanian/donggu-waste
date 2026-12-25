@@ -61,7 +61,10 @@ def main():
                 if pin != PIN:
                     warning = phone.get_by_role("dialog", name="쉬운 PIN입니다")
                     expect(warning.get_by_role("button", name="이 PIN 그대로 사용")).to_be_visible()
-                    warning.get_by_role("button", name="취소", exact=True).click()
+                    again = warning.get_by_role("button", name="다른 PIN으로 정하기")
+                    expect(again).to_have_class(re.compile(r"\bprimary\b"))  # 권하는 쪽이 주 단추
+                    again.click()
+                    expect(phone.get_by_label("새 PIN", exact=True)).to_be_focused()
                     expect(phone.get_by_role("button", name="PIN 설정")).to_be_enabled()
             expect(phone.get_by_text("기관 업무폰이면", exact=False)).to_contain_text("기기 등록")
             entry = phone.get_by_role("button", name="종이 배차표에서 목록 받기", exact=True)
