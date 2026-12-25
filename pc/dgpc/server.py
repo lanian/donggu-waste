@@ -266,6 +266,20 @@ ROUTES: list[Route] = []
 
 
 
+def day_arg(qs: dict) -> str:
+    """주소의 date 값. 화면에서 날짜 칸을 지우면 빈 값이라 qs에 아예 없다(parse_qsl). 없거나 틀린 날짜는 400으로 안내한다."""
+    day = qs.get("date", "")
+    if not S._date_ok(day):
+        raise S.UserError("날짜를 골라 주세요.")
+    return day
+
+
+def named_requests(summary: dict) -> int:
+    """마감 점검 응답에서 신청인 이름이 나간 접수 수. 한 접수가 여러 목록(미납·재방문·이월 등)에 나와도 한 번만 센다."""
+    lists = [v for v in summary.values() if isinstance(v, list)] + [c.get("carried_items") or [] for c in summary["closes"]]
+    return len({row["id"] for rows in lists for row in rows if "name" in row})
+
+
 def endpoint(method: str, pattern: str, roles, lock: str | None = None, must_change_ok: bool = False, access=None):
     """API 경로 등록. 정의한 순서대로 맞춰 본다(먼저 쓴 것이 이김). lock 을 안 주면 GET=read, POST=write.
     access=(동작, fn): 응답 보내기 전에 접속기록(건수·메모만, 내용 없음)."""
@@ -994,7 +1008,7 @@ class Handler(BaseHTTPRequestHandler):
         out = {"days": A.calendar(self.c, start, min(31, int(qs.get("days") or 14)), dong, ex),
                "earliest": A.earliest_available(self.c, start, dong, ex)}
         if qs.get("date"):
-            out["warnings"] = A.capacity_warnings(self.c, qs["date"], dong, ex)
+            out["warnings"] = A.capacity_warnings(self.c, day_arg(qs), dong, ex)
         return out
 
     @endpoint("GET", "dong-detect", VIEW)
@@ -1406,7 +1420,7 @@ class Handler(BaseHTTPRequestHandler):
         """그날 배정 목록(수거팀은 자기 팀만)."""
         route_map = qs.get('route_map') == '1'
         for_send = not route_map and qs.get('for_send') == '1'
-        day = qs["date"]
+        day = day_arg(qs)
         out = S.list_batches(self.c, day, route_map=route_map, for_send=for_send,
                              current_road=DW.road_history_basis(self.c) if route_map else None)
         if self.crew_scope() is not None:
@@ -1428,11 +1442,10 @@ class Handler(BaseHTTPRequestHandler):
         """현장 접수 확인 목록."""
         return S.field_intakes(self.c)
 
-    @endpoint("GET", "close", ALL, access=("LIST", lambda h, out, qs: (
-        "", sum(len(out.get(k) or []) for k in ("no_result", "revisit", "cancelled_collected")) + sum(len(c.get("carried_items") or []) for c in out.get("closes") or []), f"마감 점검 {qs['date']}")))
+    @endpoint("GET", "close", ALL, access=("LIST", lambda h, out, qs: ("", n, f"마감 점검 {qs['date']}") if (n := named_requests(out)) else None))
     def ep_close(self, qs):
         """마감 점검 요약(수거팀은 자기 팀 범위)."""
-        return S.day_summary(self.c, qs["date"], self.crew_scope())
+        return S.day_summary(self.c, day_arg(qs), self.crew_scope())
 
     @endpoint("GET", "registration-qr", ADMIN)
     def ep_registration_qr(self, qs):
@@ -1443,7 +1456,7 @@ class Handler(BaseHTTPRequestHandler):
     @endpoint("GET", "unloads", ALL)
     def ep_unloads(self, qs):
         """그날 하차 기록(수거팀은 자기 팀만)."""
-        return [u for u in S.list_unloads(self.c, qs["date"]) if self.crew_scope() is None or u["crew_id"] == self.crew_scope()]
+        return [u for u in S.list_unloads(self.c, day_arg(qs)) if self.crew_scope() is None or u["crew_id"] == self.crew_scope()]
 
     @endpoint("GET", "volumes", VIEW)
     def ep_volumes(self, qs):
