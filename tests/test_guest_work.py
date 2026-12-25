@@ -448,6 +448,13 @@ class GuestWorkTests(fixtures.UsageHTTPCase):
         self.assertEqual(close.crews_without_result(self.con, self.day), [])
         self.assertEqual(pending_count(), 0)
 
+    def test_empty_bundle_and_location_bodies_get_a_plain_answer(self):
+        for path, words in (("bundles", "배차"), (f"requests/{self.req['id']}/location", "위치")):
+            for body in ({}, []):
+                status, reply, _ = self.post(path, body, self.worker_cookie)
+                self.assertEqual((path, status), (path, 400))
+                self.assertIn(words, reply["error"])
+
 
 if __name__ == "__main__":
     unittest.main()

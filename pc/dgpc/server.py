@@ -1850,7 +1850,11 @@ class Handler(BaseHTTPRequestHandler):
     def ep_request_location(self, qs, rid):
         """위치 직접 지정."""
         d = self.json_body()
-        S.set_location(self.c, rid, d["lat"], d["lon"])
+        try:
+            lat, lon = float(d["lat"]), float(d["lon"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise S.UserError("지도에서 배출 위치를 선택해 주세요.") from exc
+        S.set_location(self.c, rid, lat, lon)
         return {"ok": True}
 
     @endpoint("POST", "assign", WORK)
@@ -1897,7 +1901,11 @@ class Handler(BaseHTTPRequestHandler):
     @endpoint("POST", "bundles", WORK)
     def ep_bundle(self, qs):
         """휴대폰 목록 묶음 만들기."""
-        b = S.make_bundle(self.c, self.json_body()["batch_id"])
+        body = self.json_body()
+        batch_id = body.get("batch_id") if isinstance(body, dict) else None
+        if not isinstance(batch_id, str) or not batch_id:
+            raise S.UserError("휴대폰으로 보낼 배차 목록을 선택해 주세요.")
+        b = S.make_bundle(self.c, batch_id)
         return {k: b[k] for k in ("bundle_id", "bytes", "count", "work_date", "assign_ver")} | {"frames": len(b["frames"])}
 
     @endpoint("POST", "bundles/{id}/receipt", WORK)
