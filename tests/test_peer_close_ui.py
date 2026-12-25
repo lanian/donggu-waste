@@ -136,6 +136,40 @@ class PeerCloseUI(unittest.TestCase):
                     expect(page.get_by_role("button", name="팀장 확인")).to_be_disabled()
                     self.assertEqual(next(i for i in hq.api("pending")["items"] if i["key"] == "reclose_days")["count"], 1)
 
+    def test_leader_is_told_why_the_review_waits_after_the_office_goes_home(self):
+        """동이 마감하고 본청 담당자가 정상 기록한 뒤 동 PC가 꺼지면, 팀장에게 막힌 까닭과 누가 무엇을 할지 보인다."""
+        with tempfile.TemporaryDirectory(prefix="dg-review-wait-") as temp, sync_playwright() as pw:
+            hq = Office(Path(temp) / "hq", "가상 본청", "*")
+            dong = Office(Path(temp) / "dong", "가상 A동 PC", "가상A동")
+            with hq.running():
+                with dong.running():
+                    day = hq.api("bootstrap")["today"]
+                    dong.approve(hq, "가상A동")
+                    hq.approve(dong, "가상A동")
+                    dong.api("close", {"date": day})
+                    self.assertEqual(hq.pull(dong), "OK")
+                    hq.api("close", {"date": day})
+                self.assertEqual(hq.pull(dong), "WAITING")
+            with patch.dict(os.environ, DG_STATE=str(hq.root / "state"), DG_DB_KEY="synthetic-peer-office-key",
+                            PYTHON_KEYRING_BACKEND="keyring.backends.null.Keyring"):
+                con = store.connect()
+                con.execute("UPDATE peer_partner SET last_ok=strftime('%Y-%m-%dT%H:%M:%SZ','now','-20 minutes')")
+                con.close()
+            with hq.running(), launch_browser(pw) as browser:
+                self.assertEqual(hq.pull(dong), "WAITING")
+                password = "peer-leader-test-123"
+                hq.api("users", {"username": "peer_lead", "password": password, "display_name": "가상 팀장", "role": "LEAD"})
+                hq.api("login", {"username": "peer_lead", "password": password})   # 여기부터 hq의 세션은 팀장
+                hq.api("password", {"old": password, "password": password + "-new"})
+                page = open_close(browser, hq)
+                expect(page.get_by_role("button", name="팀장 확인")).to_be_disabled()
+                hint = page.locator("[data-close-hint]")
+                expect(hint).to_contain_text("지금은 팀장 확인을 할 수 없습니다")
+                expect(hint).to_contain_text("담당자가 사유를 적고 마감을 다시 기록")
+                notice = page.locator("[data-close-unchecked]")
+                expect(notice).to_contain_text("켤 수 없으면 담당자가 사유를 적고 마감을 기록합니다")
+                expect(page.get_by_label("동 자료를 확인하지 못하고 마감하는 사유 (필수)")).to_have_count(0)
+
     def test_transferred_amount_and_destination_confirmation_in_chrome(self):
         with tempfile.TemporaryDirectory(prefix="dg-transfer-browser-") as temp, sync_playwright() as pw:
             hq = Office(Path(temp) / "hq", "가상 본청", "*")

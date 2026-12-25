@@ -101,7 +101,7 @@ function sharedClosePanel(peer, refresh, reviewing, reasonField) {
         peer.duplicates ? h('li', {}, `같은 접수가 여러 원본에 ${peer.duplicates}건 있습니다. 원본 PC에서 중복 접수를 정리하세요.`) : null), reasonHint) : null,
     peer.hq && peer.unchecked.length ? h('div', { class: 'notice warn', 'data-close-unchecked': true }, h('strong', {}, '연결되지 않아 확인하지 못한 PC'),
       uncheckedList(peer.unchecked),
-      h('p', {}, '먼저 그 PC를 켜고 동기화하세요. 켤 수 없으면 사유를 적고 마감합니다. 이 회차는 "동 자료 미확인"으로 남고, PC가 다시 연결되면 처리할 일의 "다시 마감할 날"에 나옵니다.'),
+      h('p', {}, '먼저 그 PC를 켜고 동기화하세요. 켤 수 없으면 담당자가 사유를 적고 마감을 기록합니다. 그 회차는 "동 자료 미확인"으로 남고, PC가 다시 연결되면 처리할 일의 "다시 마감할 날"에 나옵니다.'),
       reasonField) : null,
     peer.returned.length ? h('p', { class: 'notice warn' },
       `${reviewing ? '팀장 확인 보류 · ' : ''}동 자료 미확인으로 마감한 뒤 다시 연결된 PC가 있습니다 (${peer.returned.join(', ')}). 담당자가 마감을 다시 기록하세요.`) : null,
@@ -195,12 +195,14 @@ async function screenClose() {
       peerNow = peer;
       const held = (blocked) => [d.labels_pending && `배출표 ${d.labels_pending}장 미확정`, peer?.hq && (peer.blockers.some(blocked) || peer.duplicates) && '본청 마감 확정 보류'].filter(Boolean);
       const reasons = held((b) => !b.by.length);
-      const hint = body.querySelector('[data-close-hint]');
-      if (hint) hint.textContent = reasons.length ? `지금은 마감할 수 없습니다 · ${reasons.join(' · ')}. 위 안내를 먼저 처리하세요.` : CLOSE_HINT;
       const record = body.querySelector('[data-close-record]');
       const approve = body.querySelector('[data-close-approve]');
+      const unread = held((b) => !b.accepted).length > 0;  // 담당자가 사유를 적지 않은, 연결되지 않는 PC
       if (record) record.disabled = reasons.length > 0;
-      if (approve) approve.disabled = held((b) => !b.accepted).length > 0 || Boolean(peer?.changed.length || peer?.returned.length);
+      if (approve) approve.disabled = unread || Boolean(peer?.changed.length || peer?.returned.length);
+      const hint = body.querySelector('[data-close-hint]');
+      if (hint) hint.textContent = reasons.length ? `지금은 마감할 수 없습니다 · ${reasons.join(' · ')}. 위 안내를 먼저 처리하세요.`
+        : approve?.disabled ? `지금은 팀장 확인을 할 수 없습니다. ${unread ? '연결되지 않는 PC를 켜고 동기화하거나, 담당자가 사유를 적고 마감을 다시 기록해야 합니다.' : '위 안내를 먼저 처리하세요.'}` : CLOSE_HINT;
       peerSlot.replaceChildren();
       if (peer) {
         peerSlot.append(sharedClosePanel(peer, async () => {
