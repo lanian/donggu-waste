@@ -880,6 +880,55 @@ class TeamRecoveryTest(TeamResults, UsageHTTPCase):
         got = S.resolve_conflicts_bulk(self.con, "APPLY", "가상 확인", request_id=split["id"])
         self.assertEqual((len(got["failed"]), self.state(split)), (2, ("DONE", 2, 0)), got)
 
+    def test_replace_question_shows_the_ledger_numbers(self):
+        """확인창의 숫자는 지금 장부의 수량이다: 다음 팀이 3개로 끝냈다가 2개로 고치면 1개가 아니라 3개에서 2개로 바뀐다."""
+        first_phone, second_phone, lines, stops, listed, _ = self.two_teams(2)
+        (fixed, a), (same, b) = lines
+        self.upload(DAY, first_phone, *(x for stop, (_, line) in zip(stops, lines) for x in self.visit(DAY, first_phone, stop, line, 1, "PARTIAL")), stamp=NEXT + "T00:20:00Z")
+        for r, _ in lines:
+            S.resolve_conflicts_bulk(self.con, "APPLY", "가상 어제 실제 수거", request_id=r["id"])
+        self.upload(NEXT, second_phone, *self.visit(NEXT, second_phone, listed[0], a, 3, "DONE"))
+        less, equal = self.visit(NEXT, second_phone, listed[0], a, 2, "PARTIAL", at="02:00"), self.visit(NEXT, second_phone, listed[1], b, 1, "PARTIAL", at="02:10")
+        self.assertEqual(self.upload(NEXT, second_phone, *less, *equal, stamp=NEXT + "T03:00:00Z")[1]["conflict"], 4)
+        for e, numbers, text in ((less[0], {"from": 3, "to": 2}, "3개가 2개로"), (equal[0], {"from": 1, "to": 1}, "1개 그대로")):
+            with self.assertRaisesRegex(C.StaleError, text) as asked:
+                S.resolve_conflict(self.con, e["event_id"], "APPLY", "가상 확인")
+            self.assertEqual(asked.exception.info["replace"], numbers)
+
+    def test_two_missing_items_are_entered_together(self):
+        """완료된 접수에 두 품목이 빠졌으면 함께 넣게 한다: 하나만 넣으면 나머지를 넣을 길이 없어진다."""
+        self.receive_collection_stock()
+        first, first_phone = self.team("가상 앞 팀")
+        second, second_phone = self.team("가상 다음 팀")
+        r = S.create_request(self.con, {"name": "가상비공개주민", "phone": "01000009987", "address": "가상비공개주소", "dong": "충장동",
+                                        "items": [{"fee_rate_id": self.fee, "qty": 3}, {"fee_rate_id": self.fee, "qty": 3}]})
+        a, b = (line["line_id"] for line in S.get_request(self.con, r["id"])["collection"]["lines"])
+        _, stops, _ = self.send(DAY, self.plan(DAY, first, r), first_phone)
+        S.close_day(self.con, DAY)
+        _, listed, _ = self.send(NEXT, self.plan(NEXT, second, r), second_phone)
+        both = lambda day, phone, stop, got, outcome, sure: [self.item(day, phone, stop, a, got, sure), self.item(day, phone, stop, b, got, sure),
+                                                            self.event(day, phone, stop, body={"outcome": outcome, "labels_checked": True, "labels_from": {a: 0, b: 0}})]
+        self.upload(NEXT, second_phone, *both(NEXT, second_phone, listed[0], 2, "DONE", 2))
+        self.upload(DAY, first_phone, *both(DAY, first_phone, stops[0], 1, "PARTIAL", 3), stamp=NEXT + "T05:00:00Z")
+        now = S.get_request(self.con, r["id"])
+        self.assertEqual((now["status"], now["collection"]["missing"]), ("DONE", True))
+        body = lambda one, two: {"req_ver": now["req_ver"], "basis": now["collection"]["basis"], "labels_checked": True, "collected_on": DAY, "reason": "가상 앞 팀 수거분",
+                                 "client_req_id": str(uuid.uuid4()), "items": [{"line_id": a, "qty": one, "confirmed_qty": 2 + one}, {"line_id": b, "qty": two, "confirmed_qty": 2 + two}]}
+        with self.assertRaisesRegex(C.UserError, "함께 입력"):
+            save_pc_collection(self.con, r["id"], body(1, 0))
+        save_pc_collection(self.con, r["id"], body(1, 1))
+        self.assertEqual(self.state(r), ("DONE", 6, 0))
+
+    def test_entry_form_tells_when_the_visit_is_already_in_the_conflict_box(self):
+        """두 품목 가운데 하나만 충돌하면 방문 결과도 충돌함에 있다: 더 올 결과가 없으니 반영된 수량까지 함께 입력하게 한다."""
+        first_phone, second_phone, [(r, line)], stops, listed, _ = self.two_teams()
+        self.upload(NEXT, second_phone, self.item(NEXT, second_phone, listed[0], line, 2, 2), stamp=NEXT + "T00:45:00Z")
+        view = lambda: S.get_request(self.con, r["id"])["collection"]
+        self.assertEqual((view()["unfinished"], view().get("visit_waiting")), (2, None))
+        other = self.item(NEXT, second_phone, listed[0], "00000000-0000-4000-8000-00000000dead", 1)  # 접수에 없는 품목이라 충돌
+        self.upload(NEXT, second_phone, other, self.event(NEXT, second_phone, listed[0]), stamp=NEXT + "T01:00:00Z")
+        self.assertEqual((view()["unfinished"], view()["visit_waiting"]), (2, True))
+
     def test_applying_an_earlier_record_after_todays_count(self):
         """오늘 팀 수량을 먼저 반영한 접수의 어제 기록: 반영해도 더해지지 않는 수량은 막고 할 일을 알리며, 오늘 배정은 풀지 않는다."""
         self.receive_collection_stock()

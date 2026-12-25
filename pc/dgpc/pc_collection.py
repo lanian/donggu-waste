@@ -30,17 +30,26 @@ def basis(con, req, batch_id=None):
 
 
 def missing(con, rid, lines):
-    """완료로 닫힌 접수에서 정말 빠진 수거분이 충돌함에서 기다리는지: 앞 팀 파일이 늦게 와서 그 수량이 빠진 채 완료된 경우.
+    """완료로 닫힌 접수에서 정말 빠진 수거분이 충돌함에서 기다리는 품목(line_id): 앞 팀 파일이 늦게 와서 그 수량이 빠진 채 완료된 경우.
     PC에서 완료한 접수, 마지막 PC 입력보다 먼저 온 기록, 이미 접수 수량을 채운 품목은 같은 수거를 두 번 넣게 되므로 뺀다."""
     typed = C.one(con, """SELECT i.rowid AS imp, json_extract(e.body_json,'$.outcome') AS outcome FROM result_event e JOIN result_import i ON i.id=e.import_id
         WHERE e.request_id=? AND e.device_id=? AND e.kind='ATTEMPT' AND e.apply_status='APPLIED' ORDER BY e.rowid DESC LIMIT 1""", (rid, SOURCE))
     if typed and typed['outcome'] == 'DONE':
-        return False
+        return set()
     short = {line['line_id'] for line in lines if line['previous'] < (line['received'] or 0)}
     waiting = C.rows(con, """SELECT json_extract(e.body_json,'$.line_id') AS line_id FROM result_event e JOIN result_import i ON i.id=e.import_id
         WHERE e.request_id=? AND e.kind='ITEM_RESULT' AND e.apply_status='CONFLICT' AND i.rowid>?
         AND json_extract(e.body_json,'$.qty_collected')>COALESCE(json_extract(e.body_json,'$.counted_from.qty'),0)""", (rid, typed['imp'] if typed else 0))
-    return any(row['line_id'] in short for row in waiting)
+    return short & {row['line_id'] for row in waiting}
+
+
+def _visit_waiting(con, rid):
+    """수량이 반영된 휴대폰의 방문 결과가 이미 충돌함에 있는지: 더 올 결과가 없으니 담당자가 그 수량까지 함께 입력해야 한다."""
+    return bool(C.one(con, """SELECT 1 AS x FROM result_event v WHERE v.request_id=? AND v.kind='ATTEMPT' AND v.apply_status='CONFLICT'
+        AND EXISTS (SELECT 1 FROM result_event c WHERE c.request_id=v.request_id AND c.device_id=v.device_id AND c.gen IS v.gen
+            AND c.kind='ITEM_RESULT' AND c.apply_status='APPLIED' AND c.device_seq<v.device_seq
+            AND NOT EXISTS (SELECT 1 FROM result_event d WHERE d.request_id=v.request_id AND d.device_id=v.device_id AND d.gen IS v.gen
+                AND d.kind='ATTEMPT' AND d.device_seq>c.device_seq AND d.device_seq<v.device_seq))""", (rid,)))
 
 
 def preview(con, req):
@@ -56,9 +65,13 @@ def preview(con, req):
         lines.append({'line_id': line['line_id'], 'name': line['name'], 'spec': line['spec'], 'unit_label': line['unit_label'],
                       'received': line['qty_received'], 'unit_price': line['price'], 'confirmed': confirmed,
                       'previous': before, 'remaining': confirmed - before, 'kind': line['kind']})
+    lost = missing(con, rid, lines) if req['status'] == 'DONE' else set()
+    for line in lines:
+        if line['line_id'] in lost:
+            line['missing'] = True
     return {'basis': basis(con, req), 'lines': lines, 'previous_total': sum(line['previous'] for line in lines),
-            **({'unfinished': unfinished} if unfinished else {}),
-            **({'missing': True} if req['status'] == 'DONE' and missing(con, rid, lines) else {})}
+            **({'unfinished': unfinished, **({'visit_waiting': True} if _visit_waiting(con, rid) else {})} if unfinished else {}),
+            **({'missing': True} if lost else {})}
 
 
 def save(con, rid, data, *, guest_entry=None):
@@ -169,6 +182,10 @@ def _save(con, req, data, guest_entry):
     remaining = sum(item['qty_confirmed'] for item in results) - total
     if finished and (remaining or not added):
         raise C.UserError('완료된 접수에는 빠진 수거분만 더할 수 있습니다. 현장 확인 수량을 늘린 만큼 이번 수거 개수를 입력해 주세요.')
+    # 완료된 접수에는 한 번만 더 넣을 수 있어, 빠진 품목을 남겨 두면 그 수거분을 넣을 길이 없어진다
+    left = [line['name'] for item, line in zip(results, current['lines']) if finished and line.get('missing') and item['qty_collected'] <= line['previous']]
+    if left:
+        raise C.UserError(f"빠진 수거분이 있는 품목을 모두 함께 입력해 주세요: {', '.join(left)}. 실제로 수거하지 않은 품목이면 충돌함에서 그 기록을 먼저 거부하세요.")
     outcome = 'DONE' if total and remaining == 0 else 'PARTIAL' if total else 'NOT_COLLECTED'
     reason = data.get('reason', '')
     affected = closed_dates(con, req, day)

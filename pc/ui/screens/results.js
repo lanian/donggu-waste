@@ -159,8 +159,9 @@ async function screenResults() {
     catch (e) {
       const change = e.data?.replace;
       if (!change) throw e;
-      if (!await confirmDlg(`이미 수거한 ${change.from}개를 ${change.to}개로 바꿀까요?`, e.message, { ok: `${change.to}개로 바꾸기`, danger: true,
-        more: [h('p', { class: 'muted small' }, '수수료와 배출표도 바뀐 수량에 맞춰 다시 계산합니다.')] })) return;
+      const same = change.from === change.to;
+      if (!await confirmDlg(same ? `수거 수량을 ${change.to}개 그대로 둘까요?` : `이미 수거한 ${change.from}개를 ${change.to}개로 바꿀까요?`, e.message, { ok: same ? '그대로 두고 반영' : `${change.to}개로 바꾸기`, danger: true,
+        more: same ? [] : [h('p', { class: 'muted small' }, '수수료와 배출표도 바뀐 수량에 맞춰 다시 계산합니다.')] })) return;
       r = await post('conflicts/' + c.event_id, { ...body, replace: true });
     }
     toast('반영했습니다'); closedToast(r.closed_dates); loadConf(); refreshBadges(true);
