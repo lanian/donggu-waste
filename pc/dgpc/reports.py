@@ -15,6 +15,7 @@ from dgpc.core import (
 from dgpc.derive import FINAL, derive, payment_core, prefetch
 from dgpc.fees import FEE_ROWS
 from dgpc.intake import CHANNELS, _ids
+from dgpc.official_forms import collected_qty
 from dgpc.peer_close import unchecked_text
 
 EXPORT_COLS = ["접수번호", "부과번호", "접수일", "수거 예정일", "완료일", "행정동", "접수 경로", "상태", "상태 코드", "품목(현장 확인 수량)", "수거 수량 합계", "남은 수량 합계",
@@ -313,7 +314,14 @@ def monthly_report(con, month: str, basis: str = "planned") -> dict:
         raise UserError("보고할 월을 YYYY-MM 형식으로 골라 주세요.")
     year, month_number = map(int, month.split("-"))
     end = f"{month}-{calendar.monthrange(year, month_number)[1]:02d}"
-    return _operational_report(con, month + "-01", end, basis, "monthly", month)
+    report = _operational_report(con, month + "-01", end, basis, "monthly", month)
+    if basis == "completed":  # 나눠 수거한 접수는 완료일이 마지막 수거일로 옮겨 가 지난달 숫자가 줄 수 있다
+        actual, total = collected_qty(con, month + "-01", end), sum(x["collected"] for x in report["items"])
+        report["collection_note"] = (
+            f"실제 수거일로 센 {month} 수거량 {actual['qty']:,}개 · 완료일 기준 누적 수거 수량 {total:,}개. "
+            "여러 날에 나눠 수거한 접수는 완료일 기준에서 마지막 결과가 있는 달에 모두 들어갑니다. 월 실적 제출은 원본 서식 월보를 쓰세요."
+            + (f" 등록된 행정동이 없는 {actual['no_form']:,}개는 원본 서식 월보에 들어가지 않습니다." if actual["no_form"] else ""))
+    return report
 
 
 def _operational_report_csv(report: dict) -> bytes:
@@ -325,6 +333,8 @@ def _operational_report_csv(report: dict) -> bytes:
     w.writerow(["집계 기준", report["basis_label"]])
     w.writerow(["생성 시각(한국시간)", report["generated_at"]])
     w.writerow(["집계 안내", report["source_note"]])
+    if report.get("collection_note"):
+        w.writerow(["실제 수거량", report["collection_note"]])
     if report.get("unchecked_peers"):
         w.writerow(["마감 상태", report["unchecked_peers"]])
 

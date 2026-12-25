@@ -94,6 +94,13 @@ class ReportPresentationTests(unittest.TestCase):
         self.assertEqual(self.cells(table.get_by_role("row").filter(has_text="현금")), ["현금", "2", "1,000원", "1", "200원", "800원"])
         self.assertEqual(self.cells(table.get_by_role("row").filter(has_text="합계")), ["합계", "3", "1,500원", "1", "200원", "1,300원"])
 
+    def test_actual_quantity_and_unchecked_close_are_shown_on_screen_and_print(self):
+        notes = {"collection_note": "실제 수거일로 센 2026-11 수거량 17개 · 완료일 기준 누적 수거 수량 12개.",
+                 "unchecked_close": "동 자료 미확인: 가상 A동 PC · 가상 <고장>"}
+        for page in (self.screen({**report_fixture(), **notes}), self.document({**report_fixture(), **notes})):
+            for text in notes.values():
+                expect(page.get_by_text(text, exact=True)).to_be_visible()
+
     def test_screen_empty_revenue_has_zero_totals(self):
         page = self.screen(report_fixture(empty=True))
         table = self.screen_table(page, "세입 · 납부일 기준")

@@ -40,6 +40,37 @@ class OfficialFormsTests(unittest.TestCase):
         rows = [x for x in june["rows"] if x["kind"] == "COLLECTION"]
         self.assertEqual((rows[0]["date"], rows[0]["qty"], rows[0]["numbers"]), ("2026-06-10", 2, "0001-0002"))
 
+    def test_completed_basis_month_shows_the_same_actual_quantity_as_the_forms(self):
+        from dgpc import operation_print, reports
+        self.stock(day="2026-05-31")
+        self.stock("0010", "0015", day="2026-05-31", dong="동명동")
+        split, line = self.request()
+        self.collect(split, line, 2, "2026-06-10")
+        whole, other_line = self.request(dong="동명동")
+        self.collect(whole, other_line, 3, "2026-06-30")
+        self.con.execute("UPDATE request SET status='PARTIAL',completed_at='2026-06-10T01:00:00Z' WHERE id=?", (split["id"],))
+        self.con.execute("UPDATE request SET status='DONE',completed_at='2026-06-30T01:00:00Z' WHERE id=?", (whole["id"],))
+
+        def note(month):
+            forms = sum(self.monthly(month, dong)["totals"]["qty"] for dong in self.dongs)
+            report = reports.monthly_report(self.con, month, "completed")
+            self.assertIn(f"수거량 {forms}개 ", report["collection_note"])
+            self.assertIn(report["collection_note"], reports.monthly_report_csv(self.con, month, "completed").decode("utf-8-sig"))
+            self.assertIn(report["collection_note"], operation_print.report_body(report)[1])
+            return report["collection_note"]
+        self.assertIn("실제 수거일로 센 2026-06 수거량 5개 · 완료일 기준 누적 수거 수량 5개.", note("2026-06"))
+        # 7월에 마저 수거하면 완료일 기준 6월은 줄지만, 함께 보이는 실제 수거량은 원본 서식처럼 그대로다.
+        self.collect(split, line, 3, "2026-07-01")
+        self.con.execute("UPDATE request SET status='DONE',completed_at='2026-07-01T01:00:00Z' WHERE id=?", (split["id"],))
+        self.assertIn("실제 수거일로 센 2026-06 수거량 5개 · 완료일 기준 누적 수거 수량 3개.", note("2026-06"))
+        self.assertIn("실제 수거일로 센 2026-07 수거량 1개 · 완료일 기준 누적 수거 수량 3개.", note("2026-07"))
+        self.assertIn("월 실적 제출은 원본 서식 월보를 쓰세요.", note("2026-07"))
+        self.assertNotIn("행정동이 없는", note("2026-07"))
+        for basis in ("planned", "received"):
+            self.assertNotIn("collection_note", reports.monthly_report(self.con, "2026-06", basis))
+        self.con.execute("UPDATE request SET dong=NULL WHERE id=?", (whole["id"],))
+        self.assertIn("등록된 행정동이 없는 3개", reports.monthly_report(self.con, "2026-06", "completed")["collection_note"])
+
     def test_other_dong_is_never_included(self):
         self.stock("0001", "0005")
         self.stock("0010", "0015", dong="동명동")

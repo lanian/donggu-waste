@@ -188,6 +188,22 @@ def monthly_data(con, dong_id, month):
     return _data(con, dong_id, month + "-01", f"{month}-{calendar.monthrange(year, number)[1]:02d}", "monthly", month)
 
 
+def collected_qty(con, start, end) -> dict:
+    """기간의 실제 수거일 기준 수거 수량. 원본 서식과 같은 수거 구간(read_traces)을 모든 동에서 센다.
+    qty = 전체, no_form = 그 가운데 등록된 행정동이 없어 동별 원본 서식에 들어가지 않는 수량."""
+    # 수거일은 결과를 가져온 시각보다 늦을 수 없다(event_time). 기간 전에 가져온 결과뿐인 접수는 읽지 않는다.
+    since = C._kst_range(start, end)[0]
+    reqs = C.rows(con, """SELECT r.id,r.dong FROM request r WHERE EXISTS(SELECT 1 FROM result_event e JOIN result_import i ON i.id=e.import_id
+        WHERE e.request_id=r.id AND e.apply_status='APPLIED' AND e.kind='ATTEMPT' AND julianday(i.imported_at)>=julianday(?,'-1 hour'))""", (since,))
+    traces, dongs = read_traces(con, reqs), {r["name"] for r in C.rows(con, "SELECT name FROM dong")}
+    qty = no_form = 0
+    for req in reqs:
+        n = sum(s["qty"] for s in traces[req["id"]]["segments"] if s["date"] and start <= s["date"] <= end)
+        qty += n
+        no_form += 0 if req["dong"] in dongs else n
+    return {"qty": qty, "no_form": no_form}
+
+
 def daily_data(con, dong_id, day):
     if not isinstance(day, str) or not C._date_ok(day):
         raise C.UserError("일일 대장을 작성할 날짜를 골라 주세요.")

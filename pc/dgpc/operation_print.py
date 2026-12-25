@@ -23,6 +23,8 @@ def report_body(report):
     body = (f'<section class="report"><h1>{title}</h1><p>기간 {_text(report["start"])} ~ {_text(report["end"])}'
             f' · 기준 {_text(report["basis_label"])} · 생성 {_text(report["generated_at"])} (한국시간)</p>'
             f'<p>{_text(report["source_note"])}</p>')
+    if report.get("collection_note"):
+        body += f'<p><b>{_text(report["collection_note"])}</b></p>'
     if report.get("unchecked_close"):
         body += f'<p><b>{_text(report["unchecked_close"])}</b></p>'
     summary = [("선택 기준 접수", t["requests"]), ("기간 내 접수(접수일)", t["received"]),
