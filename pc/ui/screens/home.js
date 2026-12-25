@@ -86,12 +86,12 @@ function workflowCard(sum, batches, unassigned, pd, date) {
   const closeStatus = !closed ? (future ? '예정일 도래 후 마감' : '마감 전') : closed.status === 'APPROVED' ? '팀장 확인 완료'
     : closed.approval_required === false ? '단독 마감 완료' : awaitsReview ? '팀장 확인 대기' : '담당자 기록';
   const steps = [
-    { key: 'intake', title: '접수', status: sum.total ? `접수 ${sum.total}건` : '접수 없음', detail: '전화·현장 접수를 확인합니다.', href: office ? '#/request/new' : '#/requests', link: office ? '접수 등록' : '접수 보기' },
+    { key: 'intake', title: '접수', status: sum.total ? `접수 ${sum.total}건` : '접수 없음', detail: field ? '우리 팀에 배정된 접수를 봅니다.' : '전화·현장 접수를 확인합니다.', href: office ? '#/request/new' : '#/requests', link: office ? '접수 등록' : '접수 보기' },
     { key: 'dispatch', title: '배정', status: office && unassigned === null ? '미배정 확인 필요' : office && unassigned ? `미배정 ${unassigned}건` : active.length ? `${active.length}팀 배정` : '확정 배정 없음', detail: office ? '미배정 사유·방문 순서를 확인합니다.' : '접수 담당자가 배정합니다.', href: office ? dispatchHref : null, link: '배정·노선 보기' },
     { key: 'send', title: '목록 전달', status: [review && `재계산 대기 ${review}팀`, ...sendCounts, workIssued && `현장 업무 QR 발급 ${workIssued}팀`].filter(Boolean).join(' · ') || (active.length ? `수신 확인 ${active.length}팀` : '배정 후 전달'),
-      detail: '수거팀에 현장 업무 QR을 보여 주세요. 등록 기기로 전달한 경우에는 수신 코드를 확인합니다.',
+      detail: office ? '수거팀에 현장 업무 QR을 보여 주세요. 등록 기기로 전달한 경우에는 수신 코드를 확인합니다.' : '접수 담당자가 현장 업무 QR이나 등록 기기로 수거팀에 전달합니다.',
       href: office ? sendHref : null, link: '목록 전송 보기' },
-    { key: 'results', title: '결과 확인', status: resultStatus, detail: '수거팀의 현장 업무 결과 파일을 열어 내역을 확인하고 반영합니다.', href: resultsAllowed ? '#/results' : null, link: '결과 가져오기' },
+    { key: 'results', title: '결과 확인', status: resultStatus, detail: field ? '휴대폰에서 만든 결과·사진 파일을 넣고, 화면의 확인 코드를 휴대폰에 입력합니다.' : '수거팀의 현장 업무 결과 파일을 열어 내역을 확인하고 반영합니다.', href: resultsAllowed ? '#/results' : null, link: '결과 가져오기' },
     { key: 'close', title: '마감', status: closeStatus, detail: closed ? '기록된 마감과 변경 내역을 확인합니다.' : `금액 확인 ${(sum.pending_fee || []).length}건 · 수납 확인 ${(sum.payments || []).length}건`, href: closeHref, link: '일일 마감 보기' },
   ];
   let next;

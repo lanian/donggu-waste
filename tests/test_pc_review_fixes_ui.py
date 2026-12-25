@@ -520,6 +520,29 @@ def no_new_request(page, url):
     ok(True, "수거팀이 접수 등록 주소를 열면 오늘 현황이 나온다")
 
 
+# ------------------------------------------------------------------ 17. 수거팀에게는 수거팀이 할 수 있는 일만 안내
+def field_guides(page, url, own, other):
+    fresh(page, url, "#/requests")
+    heading = page.locator(".requests-heading").inner_text()
+    ok("찾기" in heading and "새 접수" not in heading, "수거팀 접수 목록: 쓸 수 없는 'N 새 접수' 단축키를 안내하지 않는다")
+    fresh(page, url, "#/help")
+    help_ = page.locator("main").inner_text()
+    ok("새 접수" not in help_ and "Ctrl" not in help_, "수거팀 도움말: 쓸 수 없는 단축키를 안내하지 않는다")
+    bad = [t for t in ("분실 처리", "충돌함", "수수료표 개정", "배정·노선", "마감 다시 기록", "지금 자동 백업", "무결성") if t in help_]
+    ok(not bad and "검증 실패" in help_ and "휴대폰 분실" in help_, f"수거팀 도움말: 예외 처리는 수거팀이 할 일만 보인다 {bad}")
+    shot(page, "field-help")
+    fresh(page, url, "#/home")
+    flow = page.locator(".workflow").inner_text()
+    ok("수거팀에 현장 업무 QR을 보여 주세요" not in flow and "내역을 확인하고 반영합니다" not in flow and "전화·현장 접수를 확인합니다" not in flow and "담당자" in flow,
+       "수거팀 오늘 현황: 업무 이어하기에 접수 담당자용 설명이 없다")
+    shot(page, "field-home")
+    fresh(page, url, "#/close")
+    card = page.locator(".card", has=page.get_by_role("heading", name="하차 기록"))
+    expect(card).to_be_visible()
+    teams = card.locator("select option").all_inner_texts()
+    ok(teams == [own], f"수거팀 하차 기록: 자기 팀만 고를 수 있다 {teams}")
+
+
 # ------------------------------------------------------------------ 18. QR 실측 표의 시각은 한국 시각
 def qr_test_time(page, url, admin_ctx, dev):
     api(admin_ctx, url, "qrtest", {"device_id": dev, "count": 20, "chunk": 800})
@@ -653,6 +676,7 @@ def main():
             section("16 취소된 접수 조회 전용", read_only_request, page, url, made[1]["id"], "취소된 접수")
             section("16 수거팀 접수 등록 주소", no_new_request, field, url)
             api(admin, url, "crews", {"name": "가상 다른팀"})
+            section("17 수거팀 안내", field_guides, field, url, "가상 검토팀", "가상 다른팀")
             section("18 QR 실측 시각", qr_test_time, page, url, admin, dev)
             section("19 마감 날짜 안내", close_dates, page, url)
             section("20 백업 키 경고", backup_key_warning, page, lead, url)

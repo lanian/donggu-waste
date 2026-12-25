@@ -211,7 +211,7 @@ async function screenRequests() {
   // 조회조건 상자(회색 이름 칸 + 값 칸) → 목록 머리줄(총 N건 · 단추) → 목록 표
   const cl = (t, forId) => h('label', { class: 'cond-l', for: forId }, t);
   view = h('div', {}, h('div', { class: 'pagehead requests-heading' },
-    h('div', {}, h('h1', {}, '접수'), h('p', { class: 'muted small' }, '단축키: ', h('kbd', {}, '/'), ' 찾기 · ', h('kbd', {}, 'N'), ' 새 접수')),
+    h('div', {}, h('h1', {}, '접수'), h('p', { class: 'muted small' }, '단축키: ', h('kbd', {}, '/'), ' 찾기', work ? [' · ', h('kbd', {}, 'N'), ' 새 접수'] : null)),
     work ? btn('+ 전화 접수 등록', () => go('#/request/new'), 'primary requests-create') : null),
     h('div', { class: 'card filters searchbox requests-filters', role: 'search', 'aria-label': '조회조건' },
       h('div', { class: 'cond' }, cl('검색어', 'rq-q'), h('div', { class: 'cond-v' }, q), cl('기간', 'rq-from'), h('div', { class: 'cond-v' }, dfield, dfrom, '~', dto), cl('처리 상태', 'rq-status'), h('div', { class: 'cond-v' }, status),

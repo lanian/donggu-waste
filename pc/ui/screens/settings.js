@@ -306,7 +306,8 @@ function noticeCard() {
 // 하차 기록: 반입지에서 내린 양(부피·중량)을 팀별로 기록
 function unloadCard(d) {
   const msg = h('span', { class: 'msg' });
-  const crew = h('select', {}, ...boot.crews.map((c) => h('option', { value: c.id }, c.name)));
+  const crews = boot.me.role === 'FIELD' ? boot.crews.filter((c) => c.id === boot.me.crew_id) : boot.crews;  // 서버도 수거팀은 자기 팀 하차만 받는다
+  const crew = h('select', {}, ...crews.map((c) => h('option', { value: c.id }, c.name)));
   const at = h('input', { type: 'time' }), place = h('input', { placeholder: '반입지' });
   const vol = h('input', { type: 'number', step: '0.1', placeholder: 'm³', style: 'width:90px' }), kg = h('input', { type: 'number', placeholder: 'kg', style: 'width:100px' });
   const note = h('input', { placeholder: '메모', style: 'flex:1' });
@@ -314,7 +315,7 @@ function unloadCard(d) {
     d.unloads.length ? sortable(h('table', {}, h('thead', {}, h('tr', {}, ...['팀', '시각', '반입지', '부피', '중량', '메모'].map((t) => h('th', {}, t)))),
       h('tbody', {}, ...d.unloads.map((u) => h('tr', {}, h('td', {}, u.crew_name), h('td', {}, u.at_time || ''), h('td', {}, u.place), h('td', {}, u.volume_m3 ?? ''), h('td', {}, u.weight_kg ?? ''), h('td', {}, u.note || ''))))), { key: 'unloads', cols: ['text', 'date', 'text', 'num', 'num', 'text'] }) : h('p', { class: 'muted' }, '기록 없음'),
     // 입력 줄은 POST unloads 권한(can('unloadWrite'): 관리자·접수·수거팀)만. 팀장은 표만 본다.
-    boot.crews.length && can('unloadWrite') ? h('div', { class: 'row' }, crew, at, place, vol, kg, note, btn('하차 기록', wrap(async () => {
+    crews.length && can('unloadWrite') ? h('div', { class: 'row' }, crew, at, place, vol, kg, note, btn('하차 기록', wrap(async () => {
       await postOnce(`unload:${d.work_date}`, 'unloads', { crew_id: crew.value, work_date: d.work_date, at_time: at.value, place: place.value, volume_m3: vol.value, weight_kg: kg.value, note: note.value });
       toast('하차를 기록했습니다'); render();
     }, msg), 'primary'), msg) : null);

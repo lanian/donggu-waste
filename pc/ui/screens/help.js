@@ -1,5 +1,5 @@
 // PC 화면: 도움말
-import { boot, grid, h, pagehead } from '../core.js';
+import { boot, canWork, grid, h, pagehead } from '../core.js';
 
 const dailyHelp = (approvalRequired) => ({
   INTAKE: [['오전·수시', [
@@ -49,14 +49,21 @@ const HELP_EXC = [
   ['자동 백업 실패', '설정 → 백업의 오류 확인 → [지금 자동 백업] 다시 실행'],
   ['지도가 안 뜸', '인터넷 확인. 지도 없이도 접수·노선(직선거리)·전송은 됨'],
 ];
+// 수거팀은 충돌함·설정·배정·마감을 다루지 않는다: 스스로 할 일과 사무실에 알릴 일만
+const HELP_EXC_FIELD = [
+  ['휴대폰 분실', '바로 사무실에 알리기. 사무실이 막은 휴대폰으로는 목록·결과를 주고받을 수 없음'],
+  ['휴대폰 고장·교체', '사무실에 알리기. 새 휴대폰을 등록한 뒤 목록을 다시 받음'],
+  ...HELP_EXC.filter(([k]) => ['결과 파일 "검증 실패"', '같은 파일 두 번'].includes(k)),
+  ['결과가 바로 반영되지 않음', '지난 배정이나 취소된 접수의 결과는 사무실이 확인한 뒤 반영하거나 거부함'],
+];
 function screenHelp() {
   const role = boot.me.role;
   const guide = boot.settings.close_approval_required === false ? dailyHelp(false) : HELP_DAY;
   const day = guide[role] || guide.INTAKE;
   return h('div', { class: 'help' }, pagehead(`도움말 · ${boot.me.role_label}`),
-    h('p', { class: 'muted' }, '하루 업무 순서와 자주 생기는 예외입니다. 자세한 내용은 운영 매뉴얼(docs/운영매뉴얼.md) 4·5장을 보세요. 단축키: ', h('kbd', {}, '/'), ' 찾기 · ', h('kbd', {}, 'N'), ' 새 접수 · ', h('kbd', {}, 'Ctrl'), '+', h('kbd', {}, 'Enter'), ' 저장'),
+    h('p', { class: 'muted' }, '하루 업무 순서와 자주 생기는 예외입니다. 자세한 내용은 운영 매뉴얼(docs/운영매뉴얼.md) 4·5장을 보세요. 단축키: ', h('kbd', {}, '/'), ' 찾기', canWork() ? [' · ', h('kbd', {}, 'N'), ' 새 접수 · ', h('kbd', {}, 'Ctrl'), '+', h('kbd', {}, 'Enter'), ' 저장'] : null),
     ...day.map(([title, steps]) => h('div', { class: 'card' }, h('h2', {}, title), h('ol', { class: 'help-steps' }, ...steps.map(([k, t, href]) => h('li', {}, h('a', { href }, h('b', {}, k)), ' — ', t))))),
-    h('div', { class: 'card' }, h('h2', {}, '예외 처리'), grid(['상황', '처리'], HELP_EXC.map(([a, b]) => [h('b', {}, a), b]), { cls: 'help-exc' })),
+    h('div', { class: 'card' }, h('h2', {}, '예외 처리'), grid(['상황', '처리'], (role === 'FIELD' ? HELP_EXC_FIELD : HELP_EXC).map(([a, b]) => [h('b', {}, a), b]), { cls: 'help-exc' })),
     h('div', { class: 'card' }, h('h2', {}, '코드 이름 (휴대폰과 같음)'), h('dl', { class: 'kv' },
       h('dt', {}, '수신 코드 R-'), h('dd', {}, '휴대폰이 목록을 받은 뒤 보여 줌 → PC [목록 전송]에 입력'),
       h('dt', {}, '결과 반영 코드 D-'), h('dd', {}, 'PC가 결과 파일을 반영한 뒤 보여 줌 → 휴대폰에 입력하면 그 접수의 개인정보가 휴대폰에서 지워짐'),
