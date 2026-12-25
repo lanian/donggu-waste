@@ -1,6 +1,6 @@
 // PC 화면: 통계·보고서
 import { won } from '/web/fees.js';
-import { api, boot, btn, download, grid, h, pagehead, post, render, searchbox, toast, wrap } from '../core.js';
+import { api, boot, btn, download, grid, h, ownReceiptsNote, pagehead, post, render, searchbox, toast, wrap } from '../core.js';
 
 const SVGNS = 'http://www.w3.org/2000/svg';
 const sv = (tag, attrs = {}, ...kids) => { const el = document.createElementNS(SVGNS, tag); for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v); kids.forEach((c) => el.append(c)); return el; };
@@ -65,7 +65,7 @@ async function screenStats() {
   drawItems();
   const printMonthly = wrap(async () => { const r = await post('stats/print', { start: s.start, end: s.end, basis: s.basis }); window.open('/print/doc/' + r.token, 'dg-print'); });
   return h('div', {}, pagehead('통계·보고서', btn('월보 출력', printMonthly, 'small'), btn('접수별 CSV', csv('requests', '접수별'), 'primary small')),
-    searchbox([['기간', [start, '~', end]], ['집계 기준', basis], ['빠른 기간', presets, 'wide2']]),
+    searchbox([['기간', [start, '~', end]], ['집계 기준', basis], ['빠른 기간', presets, 'wide2']]), ownReceiptsNote(),
     h('div', { class: 'kpis' },
       kpi('접수', `${T.received}건`, `${d.basis_label} 기준 ${T.requests}건 · 취소 제외 ${active}건`),
       kpi('수거 완료', `${bs.DONE || 0}건`, `완료율 ${doneRate}%`, 'ok'),

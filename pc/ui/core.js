@@ -522,6 +522,8 @@ const nowHM = () => new Date().toLocaleTimeString('en-GB', { timeZone: 'Asia/Seo
 const crewEnd = (cid) => ((boot.crews.find((c) => c.id === cid) || {}).shift_end || '17:00');
 const workEnd = () => boot.crews.filter((c) => c.active).map((c) => c.shift_end || '17:00').sort().pop() || '17:00';
 const afterWork = (date, cid) => date < boot.today || (date === boot.today && nowHM() >= (cid ? crewEnd(cid) : workEnd()));
+// 일지·월보·통계는 이 PC의 원본 접수만 센다. 다른 PC와 나눠 쓰는 곳에서만 알린다.
+const ownReceiptsNote = () => (boot?.peer_sync ? h('p', { class: 'notice info', role: 'note' }, '이 PC가 받은 접수만 집계합니다. 다른 PC 실적은 일일 마감 화면에서 확인하세요.') : null);
 const md = (d) => (d ? `${+d.slice(5, 7)}/${+d.slice(8, 10)}` : '');
 // ------------------------------------------------------------ 역할별 기능: 화면이 단추·조회·링크를 보여 줄지 판단하는 한 곳
 // 정본은 서버 권한표 docs/routes.md(pc/dgpc/server.py 의 @endpoint)다. 화면은 이 표로 쓸 수 없는 것을 숨기고 서버가 다시 막는다.
@@ -632,7 +634,7 @@ export {
   CAN, SCREEN_ROLES, applyPrefs, boot, btn, can, canOpen, canWork, chip, clearMaps, confirmDlg, copyNotice,
   cell, collectedRequest, crewEnd, dlgSeq, dlgStack, dongOpts, download, feeMemo, fmtPhone, go,
   grid, gridbar, h, isPlaceholderContact, isStale, jobsPanel, kst, liveMaps,
-  mb, md, modal, nowHM, pagehead, pendingActions, post, postOnce,
+  mb, md, modal, nowHM, ownReceiptsNote, pagehead, pendingActions, post, postOnce,
   prefsControls, promptDlg, reasonDlg, reasonFields, reauth, relogin, render, reqDone,
   reqId, routeEpoch, runJob, savePrefs, searchbox, sessTimer, sessionOwner, setBoot, setRender, sortable, statusChip,
   stopSessionTimer, takeAuthReset, toast, touchSession, uuid, workEnd, wrap,

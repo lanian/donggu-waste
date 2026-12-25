@@ -82,7 +82,11 @@ class FakeApi:
             return 200, {'settings': {'contact_info': '가상 안내 000-0000', 'capacity': {}, 'external': {'keys': {}}, 'depot': {'lat': 35.14, 'lon': 126.92, 'label': '가상 차고지'}}, 'crews': [], 'devices': [], 'today': TODAY, 'me': self.me(),
                          'fee': {'version_id': 'fixture', 'overrides': {}}, 'dongs': dongs, 'channels': ['전화'], 'cancel_codes': {'OTHER': '기타'}, 'postpone_codes': {'OTHER': '기타'},
                          'contact_kinds': {}, 'session_idle_s': 1800, 'roles': ROLE_LABEL, 'audit_entities': {}, 'addr_count': 0, 'version': 'fixture', 'quick_filters': [],
-                         'reduction_round_units': [10], 'api': 13}
+                         'reduction_round_units': [10], 'api': 13, 'peer_sync': self.status['enabled']}
+        if endpoint == 'stats':
+            zero = dict.fromkeys(('received', 'requests', 'levied', 'calculated', 'reduction', 'reduction_count', 'paid', 'amount_pending', 'unpaid', 'unload_m3', 'unload_kg', 'field_added_lines'), 0)
+            return 200, {'basis_label': '수거 예정일', 'totals': {**zero, 'by_status': {}}, 'revenue': {'methods': []},
+                         **{k: [] for k in ('days', 'months', 'dongs', 'categories', 'reductions', 'items', 'channels', 'crews')}}
         if endpoint == 'requests':
             return 200, {'rows': [], 'total': 0, 'page': 1, 'pages': 1, 'size': 50, 'counts': {}}
         if endpoint == 'dong-work':
@@ -685,6 +689,24 @@ def role_checks(browser, url, fake):
             context.close()
 
 
+def own_receipts_note(browser):
+    """동기화를 쓰는 PC의 일지·월보·통계는 이 PC가 받은 접수만 센다는 안내. 쓰지 않는 PC에는 없다."""
+    for enabled in (True, False):
+        fake = FakeApi()
+        fake.status['enabled'] = enabled
+        with fixture_server(fake) as url:
+            context, page, errors = open_page(browser, url, fake, 'LEAD', '#/reports')
+            try:
+                for route, title in (('reports', '업무 보고서'), ('stats', '통계·보고서')):
+                    page.goto(url + '/#/' + route)
+                    expect(page.get_by_role('heading', name=title, exact=True, level=1)).to_be_visible()
+                    note = page.get_by_text('이 PC가 받은 접수만 집계합니다. 다른 PC 실적은 일일 마감 화면에서 확인하세요.', exact=True)
+                    expect(note).to_have_count(1 if enabled else 0)
+                ok(route == 'stats' and not [e for e in errors if 'stats' in str(e)], f'일지·월보·통계: 동기화 {"사용" if enabled else "안 씀"} PC에 이 PC 접수만 센다는 안내 {"있음" if enabled else "없음"}')
+            finally:
+                context.close()
+
+
 def local_setup(browser):
     fake = FakeApi()
     wired = {'host': '10.20.30.40', 'interface': '가상 유선'}
@@ -1012,6 +1034,7 @@ def main():
             number_pairing(browser)
             admin_settings(browser, url, fake, shots)
             introduction_settings(browser)
+            own_receipts_note(browser)
             # 조회 화면용 상태: 동기화 사용 중
             fake.status.update(enabled=True, label='가상 본청 PC', scope='*', host='10.20.30.40')
             records_screen(browser, url, fake, shots)

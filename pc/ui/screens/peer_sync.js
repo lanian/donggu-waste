@@ -453,6 +453,7 @@ function peerSyncCard() {
   function draw() {
     if (!status) return;
     pairing.update(status);
+    if (boot) boot.peer_sync = status.enabled;  // 켜고 끈 직후의 일지·월보·통계 안내(ownReceiptsNote)
     if (!saveBtn.dataset.busy) saveBtn.disabled = false;
     stateLine.replaceChildren(status.enabled ? chip('사용 중', 'ok') : chip('중지', 'neutral'),
       status.enabled ? `${status.label} · ${scopeName(status.scope)} · ${status.host}:${status.port}` : '담당 범위를 고른 뒤 [PC 간 동기화 사용]을 켜고 저장하면 다른 지점과 연결할 수 있습니다.');

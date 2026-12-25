@@ -1,6 +1,6 @@
 // PC 화면: 원본 서식 다운로드와 개인정보 없는 전체 업무 집계.
 import { won } from '/web/fees.js';
-import { api, apiRaw, boot, btn, grid, h, pagehead, post, routeEpoch, searchbox, toast } from '../core.js';
+import { api, apiRaw, boot, btn, grid, h, ownReceiptsNote, pagehead, post, routeEpoch, searchbox, toast } from '../core.js';
 import { officialForms } from './official_forms.js';
 
 const BASIS = [['planned', '수거 예정일'], ['received', '접수일'], ['completed', '완료일']];
@@ -118,7 +118,7 @@ async function screenReports() {
   period.append(kind.value === 'daily' ? date : month);
   view = h('div', {}, pagehead('업무 보고서', printButton, csvButton),
     officialForms(current), h('h2', {}, '전체 업무 집계'),
-    h('p', { class: 'muted' }, '일일 작업일지와 월보의 전체 업무 집계를 조회합니다.'),
+    h('p', { class: 'muted' }, '일일 작업일지와 월보의 전체 업무 집계를 조회합니다.'), ownReceiptsNote(),
     searchbox([['보고서', kind], ['기간', period], ['집계 기준', basis]], query), message, content);
   setTimeout(() => { if (current()) load(); }, 0);
   return view;

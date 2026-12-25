@@ -874,7 +874,8 @@ class Handler(BaseHTTPRequestHandler):
                 "dongs": A.list_dongs(c), "channels": S.CHANNELS, "cancel_codes": S.CANCEL_CODES, "postpone_codes": S.POSTPONE_CODES,
                 "contact_kinds": S.CONTACT_KINDS, "session_idle_s": IDLE_S, "roles": S.ROLES, "audit_entities": S.AUDIT_ENTITIES,
                 "addr_count": S.addr_stats(c)["count"], "version": __import__("dgpc").__version__,
-                "quick_filters": list(S.QUICK), "reduction_round_units": list(S.ROUND_UNITS), "api": 13}
+                "quick_filters": list(S.QUICK), "reduction_round_units": list(S.ROUND_UNITS), "api": 13,
+                "peer_sync": bool(S.one(c, "SELECT 1 AS yes FROM peer_local WHERE id=1 AND enabled=1"))}
 
     # 동별 조회는 현재 범위 확인과 원문 읽기를 같은 짧은 잠금으로 묶는다.
     # 기존 조회 전용 autocommit 연결에서 검사 뒤 동 이관·권한 변경이 끼어드는 것을 막는다.
