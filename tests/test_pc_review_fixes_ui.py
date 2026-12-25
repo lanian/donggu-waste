@@ -92,7 +92,7 @@ def fresh(page, url, hash_):
     """페이지를 새로 읽어 화면 모듈 상태를 비운 뒤 지정 화면을 연다."""
     page.goto("about:blank")
     page.goto(url + hash_)
-    expect(page.locator(".shell main h1").first).to_be_visible()
+    expect(page.locator(".shell main h1").first).to_be_visible(timeout=20000)  # 바쁜 PC에서는 화면 파일을 다 읽는 데 5초를 넘긴다
 
 
 def wait_js(page, expr, timeout=10000):
@@ -448,6 +448,7 @@ def logged_out_notice(page, url, stopped):
     if stopped:
         stopped()
     else:
+        page.wait_for_load_state("networkidle")  # 늦게 온 응답이 31분 뒤의 조작으로 세지 않게
         page.clock.fast_forward("31:00")
         page.context.clear_cookies()
     page.get_by_role("button", name="검색", exact=True).click()
