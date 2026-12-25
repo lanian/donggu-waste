@@ -10,7 +10,7 @@ import * as P from '../web/proto.js';
 import { BUILTIN_FEES } from '../web/fees-data.js';
 import * as F from '../web/field.js';
 import { deriveStop, needsFeeNotice, feeExtra, applyReduction } from '../web/fees.js';
-import { tilesForBbox, isAllowedMapUrl, bboxAround, DONGGU_BBOX } from '../web/map.js';
+import { tilesForBbox, isAllowedMapUrl, bboxAround, prefetchTiles, DONGGU_BBOX } from '../web/map.js';
 import * as NAV from '../web/nav.js';
 import * as J from '../web/juso.js';
 
@@ -219,6 +219,19 @@ const tl = tilesForBbox(DONGGU_BBOX);
 ok(tl.length > 0 && tl.length < 200 && Math.max(...tl.map((t) => t.z)) === 14 && tilesForBbox(DONGGU_BBOX, 15, 16).length === 0, `동구 범위 조각 ${tl.length}개 (줌 10~14, 15 이상 없음)`);
 const bb = bboxAround([{ lat: 35.15, lon: 126.92 }]);
 ok(bb[0] < 126.92 && bb[2] > 126.92 && isAllowedMapUrl('https://tiles.openfreemap.org/planet/x/14/1/1.pbf') && !isAllowedMapUrl('https://tiles.openfreemap.org/planet/x/15/1/1.pbf'), '범위 여유·줌 15 이상 차단');
+// 가상 양식: 음영 그림은 줌 6까지만 있다. 없는 줌을 부르면 404라 '실패'로 세던 것을, 있는 줌의 조각만 받는다
+const map11 = 'https://tiles.openfreemap.org/', asked11 = [], realFetch = globalThis.fetch;
+globalThis.fetch = async (url) => {
+  asked11.push(url);
+  const z = Number(/\/shade\/(\d+)\//.exec(url)?.[1] ?? 0);
+  const body = url.endsWith('styles/liberty') ? { sources: { shade: { type: 'raster', maxzoom: 6, tiles: [map11 + 'shade/{z}/{x}/{y}.png'] }, base: { type: 'vector', url: map11 + 'planet' } }, layers: [] }
+    : url.endsWith('/planet') ? { tiles: [map11 + 'planet/v/{z}/{x}/{y}.pbf'], maxzoom: 14 } : {};
+  return { ok: z <= 6, status: z <= 6 ? 200 : 404, json: async () => body, arrayBuffer: async () => new ArrayBuffer(0) };
+};
+const got11 = await prefetchTiles(DONGGU_BBOX).finally(() => { globalThis.fetch = realFetch; });
+const shade11 = asked11.filter((u) => u.includes('/shade/')), base11 = asked11.filter((u) => u.endsWith('.pbf'));
+ok(got11.fail === 0 && shade11.length > 0 && shade11.every((u) => u.includes('/shade/6/')) && base11.length === tl.length && asked11.every(isAllowedMapUrl),
+  `자료원이 주는 줌까지만 받는다: 실패 ${got11.fail}, 음영 줌 6 조각 ${shade11.length}개 · 바탕 ${base11.length}개, 다른 서버 없음`);
 
 // 12) 길안내 주소: 좌표와 "N번 수거지"만 ------------------------------------
 const P12 = { lat: 35.146213, lon: 126.923301, label: NAV.navLabel(3) };

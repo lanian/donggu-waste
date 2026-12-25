@@ -105,14 +105,22 @@ export function bboxAround(points, pad = 0.012) {
   const lons = ok.map((p) => p.lon), lats = ok.map((p) => p.lat);
   return [Math.min(...lons) - pad, Math.min(...lats) - pad, Math.max(...lons) + pad, Math.max(...lats) + pad];
 }
+/** 자료원(양식의 source·조각 목록)마다 받을 조각 주소. 자료원의 가장 큰 줌(maxzoom)을 넘는 조각은 서버에 없다(지도도 그 줌 조각을 키워 그린다).
+ *  그 줌이 받을 범위보다 작으면(전 세계 음영 그림 등) 그 줌의 조각만 받는다. */
+function tileUrls(sources, bbox, zmin, limit) {
+  return sources.flatMap(({ tiles = [], maxzoom = MAX_TILE_ZOOM }) => {
+    const at = tilesForBbox(bbox, Math.min(zmin, maxzoom), maxzoom).slice(0, limit);
+    return tiles.flatMap((t) => at.map(({ z, x, y }) => t.replace('{z}', z).replace('{x}', x).replace('{y}', y)));
+  });
+}
 const getJson = async (u) => { const r = await fetch(u, { credentials: 'omit', referrerPolicy: 'no-referrer' }); if (!r.ok) throw new Error(String(r.status)); return r.json(); };
 /** 바탕 지도 양식·조각 목록·조각을 받아 둔다(서비스 워커가 저장). onProgress(done, total) */
 export async function prefetchTiles(bbox, onProgress = () => {}, { zmin = 10, limit = 1500 } = {}) {
   const style = await getJson(STYLE_URL);
-  const templates = [];
+  const sources = [];
   for (const src of Object.values(style.sources || {})) {
-    if (src.tiles) templates.push(...src.tiles);
-    else if (src.url && isAllowedMapUrl(src.url)) { const tj = await getJson(src.url); templates.push(...(tj.tiles || [])); }
+    if (src.tiles) sources.push(src);
+    else if (src.url && isAllowedMapUrl(src.url)) sources.push({ ...(await getJson(src.url)), ...src });
   }
   const extra = [];
   const sprites = typeof style.sprite === 'string' ? [style.sprite] : (style.sprite || []).map((x) => x.url);
@@ -122,8 +130,7 @@ export async function prefetchTiles(bbox, onProgress = () => {}, { zmin = 10, li
     for (const l of style.layers || []) { const f = l.layout && l.layout['text-font']; if (Array.isArray(f) && f.every((x) => typeof x === 'string')) stacks.add(f.join(',')); }
     for (const fs of stacks) extra.push(style.glyphs.replace('{fontstack}', encodeURIComponent(fs)).replace('{range}', '0-255'));
   }
-  const tiles = tilesForBbox(bbox, zmin).slice(0, limit);
-  const urls = [...extra, ...templates.flatMap((t) => tiles.map(({ z, x, y }) => t.replace('{z}', z).replace('{x}', x).replace('{y}', y)))].filter(isAllowedMapUrl);
+  const urls = [...extra, ...tileUrls(sources, bbox, zmin, limit)].filter(isAllowedMapUrl);
   let done = 0, fail = 0, i = 0;
   const worker = async () => {
     while (i < urls.length) {
@@ -133,7 +140,7 @@ export async function prefetchTiles(bbox, onProgress = () => {}, { zmin = 10, li
     }
   };
   await Promise.all(Array.from({ length: 6 }, worker));
-  return { total: urls.length, fail, tiles: tiles.length };
+  return { total: urls.length, fail };
 }
 /** 저장된 지도 조각 수·크기 (서비스 워커가 남긴 목록) */
 export async function tileCacheInfo() {
