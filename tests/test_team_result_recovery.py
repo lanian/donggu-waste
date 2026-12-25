@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from test_pc import Phone
 from test_label_usage_api import UsageHTTPCase
-from dgpc import core as C, finance, peer_close, peer_sync, service as S
+from dgpc import core as C, finance, official_forms, peer_close, peer_sync, service as S
 from dgpc.collection import read_traces
 from dgpc.pc_collection import save as save_pc_collection
 import dgproto as P
@@ -718,6 +718,11 @@ class TeamRecoveryTest(UsageHTTPCase):
         self.assertEqual(kept(missed), ("ASSIGNED", NEXT, DAY + "T00:40:00Z", batch["batch_id"], {}))
         self.assertEqual(kept(full), ("DONE", NEXT, DAY + "T00:40:00Z", None, {DAY: 3}), "남은 것이 없으면 배정을 푼다")
         self.assertEqual((self.team_row(crew)["applied"], self.team_row(crew, NEXT)["applied"]), (4, 0), "어제 배정의 결과로 센다")
+        dong = C.one(self.con, "SELECT id FROM dong WHERE name='충장동'")["id"]
+
+        def book():  # 실제 수거일 기준 일일 대장(어제·오늘)과 월보
+            return [official_forms.daily_data(self.con, dong, day)["totals"]["qty"] for day in (DAY, NEXT)] + [official_forms.monthly_data(self.con, dong, DAY[:7])["totals"]["qty"]]
+        self.assertEqual(book(), [5, 0, 5], "늦게 넣은 어제 수거분도 어제 대장과 월보에 그대로 잡힌다")
         # 앞 기록까지 다시 담긴 오늘 날짜의 파일: 기기 시각으로 어제 결과임을 가린다. 오늘 결과는 지금처럼 배정을 푼다
         self.assertEqual(self.upload(NEXT, phone, *carried, *self.visit(NEXT, phone, listed[4], e, 1, "PARTIAL"))[1]["conflict"], 0)
         self.assertEqual((kept(mixed)[0], kept(mixed)[3], kept(today)[0], kept(today)[3]), ("ASSIGNED", batch["batch_id"], "PARTIAL", None))
@@ -732,6 +737,7 @@ class TeamRecoveryTest(UsageHTTPCase):
         stop = next(s for s in again if s["request_id"] == part["id"])
         self.upload(NEXT, phone, *self.visit(NEXT, phone, stop, b, 3, "DONE", at="01:40"), stamp=NEXT + "T02:00:00Z")
         self.assertEqual(kept(part), ("DONE", NEXT, NEXT + "T01:40:00Z", None, {DAY: 1, NEXT: 2}))
+        self.assertEqual(book(), [6, 3, 9])
 
     def test_final_results_that_still_release_the_assignment(self):
         """지난 날의 결과가 아니면 지금처럼 배정을 푼다: 같은 날 앞 갱신본, 어제 목록으로 오늘 방문, 충돌함에서 반영한 기록, 현장 접수(갱신본 0)."""
