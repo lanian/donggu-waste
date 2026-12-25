@@ -489,7 +489,7 @@ async function screenRequest(id, focusField = '') {
         h('td', {}, l.price == null && editable && boot.me.role !== 'FIELD' ? btn('유사 품목 적용', () => { linkOpen = linkOpen === l.line_id ? null : l.line_id; linkBox(l); }, 'small') : null,
           l.link && editable && boot.me.role !== 'FIELD' ? btn('해제', wrap(async () => { const why = await promptDlg('유사 품목 적용 해제', '해제 사유', { ok: '해제', danger: true }); if (!why) return; await post(`links/${l.link.id}/void`, { reason: why }); toast('해제했습니다'); afterAction(); }), 'small') : null)),
         h('tr', { class: 'linkrow', hidden: true, 'data-line': l.line_id }, h('td', { colspan: 9 }))])))),
-    h('dl', { class: 'kv' }, h('dt', {}, '접수 당시 금액'), h('dd', {}, won(st.fee.received)), h('dt', {}, '현장 추가분'), h('dd', {}, won(st.fee.field_added)),
+    h('dl', { class: 'kv' }, h('dt', {}, '접수 품목 금액(마지막 수정 기준)'), h('dd', {}, won(st.fee.received)), h('dt', {}, '현장 추가분'), h('dd', {}, won(st.fee.field_added)),
       h('dt', {}, '접수 대비 증감'), h('dd', {}, (st.fee.diff > 0 ? '+' : '') + won(st.fee.diff)), h('dt', {}, '금액 확인 대기'), h('dd', {}, st.fee.pending_count + '건'),
       h('dt', {}, '최종 금액'), h('dd', {}, st.fee.final == null ? '미확정' : won(st.fee.final))),
     h('p', { class: 'muted' }, '금액은 현장 확인 수량 기준이며 수납 완료를 뜻하지 않습니다. 일부 수거로 금액을 자동 감액하지 않습니다.'),
@@ -582,7 +582,10 @@ async function screenRequest(id, focusField = '') {
         true, btn('진행 상황 다시 조회', refreshRevisitProgress, 'small'));
     }
   }
-  const versionsCard = (rr) => (rr.versions.length ? h('div', { class: 'card' }, h('h2', {}, '수정 이력'), h('ul', {}, ...rr.versions.map((v) => h('li', {}, `버전 ${v.req_ver} → ${v.req_ver + 1} · ${kst(v.at)} · ${v.reason}`)))) : null);
+  // 서버가 준 바뀐 내용: 값이 있으면 전후를, 개인정보 칸은 바뀐 사실만
+  const changeText = (c) => (c.changed ? `${c.label} 바뀜` : `${c.label} ${c.before} → ${c.after}`);
+  const versionsCard = (rr) => (rr.versions.length ? h('div', { class: 'card' }, h('h2', {}, '수정 이력'), h('ul', {}, ...rr.versions.map((v) => h('li', {}, `버전 ${v.req_ver} → ${v.req_ver + 1} · ${kst(v.at)} · ${v.reason}`,
+    v.changes ? h('div', { class: 'muted small' }, v.changes.map(changeText).join(' · ') || '표시할 변경 없음') : null)))) : null);
   const ctx = { ver: () => baseVer, stale: () => showStale(), after: () => afterAction() };
   const lowerCards = (rr) => (isNew ? [] : [
     boot.me.role !== 'FIELD' ? followupCard(id, { afterRevisit: (saved, previousVersion) => {

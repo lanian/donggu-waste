@@ -394,6 +394,8 @@ def run():
         page.get_by_role("button", name="수정 저장").click()
         expect(page.get_by_text(re.compile("주민 요청: 위치 보완"))).to_be_visible()
         ok(True, "수정 사유 필수, 버전 이력 표시")
+        hist = page.locator(".card", has=page.get_by_role("heading", name="수정 이력")).locator("li")
+        ok("상세 위치 바뀜" in hist.first.inner_text() and "현관" not in hist.first.inner_text(), "수정 이력: 무엇이 바뀌었는지 보임(개인정보 칸은 값 없이 바뀐 사실만)")
         # 409: 내가 고치는 사이 다른 담당자가 먼저 저장 → 저장하지 않고 안내, 적은 값 유지 → [다시 열기] → [내 값 다시 넣기] → 저장
         r1id_ = r1_url.rsplit("/", 1)[1]
         settled(page)
@@ -665,6 +667,8 @@ def run():
         page.goto(URL + f"#/request/{s1['request_id']}")
         expect(page.get_by_role("heading", name="현장 결과")).to_be_visible()
         ok(page.get_by_text("수거 완료").first.is_visible() and page.locator(".thumbs img").count() == 1, "접수 상세에 현장 결과(수거 완료)와 회수된 사진 표시")
+        ok("접수 품목 금액(마지막 수정 기준)" in page.locator("main").inner_text() and "접수 당시 금액" not in page.locator("main").inner_text(),
+           "접수 상세: 접수 품목 금액이 지금 품목 기준임을 이름에 밝힘")
         fc = page.locator(".card", has=page.get_by_role("heading", name="현장 결과"))
         ok("위치 정확도 ±14m" in fc.inner_text() and "김수거" in fc.inner_text() and "번호 불일치" in fc.inner_text() and "촬영" in fc.inner_text(),
            "현장 결과: 도착 시각·위치 정확도, 작업자, 스티커 번호 불일치, 사진 촬영 시각 (휴대폰 v0.10 기록)")
@@ -735,6 +739,10 @@ def run():
            and page.get_by_text("팀장 확인 전").is_visible(), f"마감 이월: 결과 없음·미배정 2건 → 다음 업무일({moved[0]['planned_date']}), 팀장 확인 전 표시")
         ok(True, "일일 마감: 결과 미회수 1건 이월 표시 후 마감 기록")
         page.screenshot(path=SHOTS / "pc_06_close.png", full_page=True)
+        page.goto(URL + f"#/request/{carry_ids[0]}")
+        expect(hist.first).to_contain_text("마감 이월")
+        ok(f"수거 예정일 {today} → {moved[0]['planned_date']}" in hist.first.inner_text(), "수정 이력: 예정일은 전후 값을 보임")
+        page.screenshot(path=SHOTS / "pc_06b_history.png", full_page=True)
         # QR 실측
         page.goto(URL + "#/qrtest")
         with page.expect_popup() as pop2:

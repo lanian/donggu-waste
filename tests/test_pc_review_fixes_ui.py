@@ -479,6 +479,21 @@ def close_dates(page, url):
     ok("안 함입니다" not in page.locator("main").inner_text(), "쉬는 날 안내가 자연스러운 문장이다")
 
 
+# ------------------------------------------------------------------ 21. 수정 이력에 무엇이 바뀌었는지
+def version_history(page, url, rid):
+    at = "2026-01-05T01:00:00Z"
+    versions = [{"req_ver": 3, "at": at, "reason": "가상 이유 셋", "changes": []},
+                {"req_ver": 2, "at": at, "reason": "가상 이유 둘", "changes": [{"field": "item", "label": "가상 의자", "before": "1개", "after": "2개"}, {"field": "address", "label": "주소", "changed": True}]},
+                {"req_ver": 1, "at": at, "reason": "가상 이유 하나"}]
+    patched(page, url, "GET requests/" + rid, {"versions": versions}, "#/request/" + rid)
+    rows = page.locator(".card", has=page.get_by_role("heading", name="수정 이력", exact=True)).locator("li")
+    expect(rows).to_have_count(3)
+    got = rows.all_inner_texts()
+    ok("가상 의자 1개 → 2개" in got[1] and "주소 바뀜" in got[1], f"수정 이력: 값은 전후를, 개인정보 칸은 바뀐 사실만 보인다: {got[1]}")
+    ok("표시할 변경 없음" in got[0] and "표시할 변경 없음" not in got[2], "보여 줄 것이 없는 수정은 '표시할 변경 없음'")
+    shot(page, "version-history")
+
+
 # ------------------------------------------------------------------ 22. [팀장 확인] 뒤의 자동 백업 결과
 def lead_approve_backup(page, url, admin_ctx, day):
     for backup, text, bad in (({"ok": True, "file": "가상.dgbak"}, "자동 백업을 완료했습니다", False), ({"ok": False, "error": "가상 백업 오류"}, "자동 백업은 완료되지 않았습니다: 가상 백업 오류", True)):
@@ -551,6 +566,7 @@ def main():
             section("9·10 접수", intake_checks, intake, url)
             section("13 응답 없는 대화 상자", stuck_modal, admin, url)
             section("19 마감 날짜 안내", close_dates, page, url)
+            section("21 수정 이력", version_history, page, url, made[0]["id"])
             section("22 팀장 확인 뒤 백업", lead_approve_backup, lead, url, admin, today)
             section("15 오래 둔 화면", logged_out_notice, lead, url, None)
             section("14·15 접수 계정 중지", logged_out_notice, intake, url, lambda: user_deactivate(page, url, "reviewintake"))
