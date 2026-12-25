@@ -321,13 +321,17 @@ function unloadCard(d) {
 }
 
 // ------------------------------------------------------------ QR 실측 (가상 자료)
+let crewFold = null;  // 마법사 [수거팀 추가·수정]을 펼쳤는지: 팀을 저장하면 화면을 다시 그리므로 밖에 둔다
 const SETTING_TABS = [['basic', '기본'], ['crews', '수거팀'], ['devices', '기기'], ['dongs', '행정동'], ['capacity', '한도'], ['holidays', '휴무일'], ['fees', '수수료·감면'], ['addr', '주소·외부 서비스'], ['road-rules', '도로 통행 정보'], ['peer', 'PC 간 동기화'], ['backup', '백업'], ['privacy', '개인정보']];
 async function screenSettings(tab) {
   if (tab === 'start' || tab === 'start-dispatch') {
     const teams = boot.crews.filter(c => c.active);
+    // 노선 계산은 동의 담당 팀만 따른다(한도 설정에서 끄면 아무 팀이나): 정하지 않은 동의 접수는 미배정으로 남는다
+    const adrift = boot.settings.capacity.prefer_dong_crew ? (boot.dongs || []).filter((d) => d.active && !teams.some((c) => c.id === d.crew_id)).length : 0;
     if (tab === 'start-dispatch' && teams.length) return h('div', {}, pagehead('시작 설정 마법사'),
       h('section', { class: 'card' }, h('h2', {}, '3단계 · 첫 배차표 준비'),
         h('ol', {},
+          adrift ? h('li', {}, h('a', { href: '#/settings/dongs' }, '행정동 담당 팀 정하기'), `: 담당 팀이 없는 동 ${adrift}곳의 접수는 노선 계산에서 미배정됩니다.`) : null,
           h('li', {}, h('a', { href: '#/request/new' }, '접수 등록'), '에서 수거할 물품과 배출 위치를 입력하세요.'),
           h('li', {}, h('a', { href: '#/dispatch' }, '배정·노선 열기'), '에서 팀을 배정하고 확정하세요.'),
           h('li', {}, h('a', { href: '#/send' }, '목록 전송 열기'), '에서 해당 팀의 [팀 목록 QR 인쇄]를 선택하세요.')),
@@ -336,7 +340,7 @@ async function screenSettings(tab) {
       h('div', { class: 'card' }, chip('1단계 · 관리자 설정 완료', 'ok'),
         h('h2', {}, '2단계 · 수거팀 확인'), h('p', {}, '운행할 팀의 이름, 차량 적재량과 근무시간을 확인하세요. 개인 휴대폰으로도 팀 배차표를 받을 수 있습니다.'),
         h('p', {}, teams.length ? '사용 중인 팀 · ' + teams.map(c => c.name).join(', ') : '먼저 운행할 수거팀을 추가하세요.'),
-        h('details', { open: !teams.length }, h('summary', {}, '수거팀 추가·수정'), ...settingsCrews()),
+        h('details', { open: crewFold ?? !teams.length, ontoggle: (e) => { crewFold = e.currentTarget.open; } }, h('summary', {}, '수거팀 추가·수정'), ...settingsCrews()),
         h('div', { class: 'row' },
           teams.length ? h('a', { href: '#/settings/start-dispatch', class: 'btnlike primary' }, '다음 · 첫 배차표 준비') : null,
           h('a', { href: '#/home' }, '나중에 계속하기')),
@@ -610,9 +614,10 @@ function settingsDevices() {
   }, regMsg);
   const camBtn = btn('휴대폰 QR 웹캠으로 읽기', () => { if (camRead) camRead.abort(); else readCam(); }, 'primary');
   const pending = (d) => d.status === 'ACTIVE' && !d.confirmed_at;
-  const devs = grid(['기기', '이름', '상태', '등록', ''], boot.devices.map((d) => [d.id.slice(0, 8), d.label || '',
+  const teamOf = (d) => boot.crews.filter((c) => c.device_id === d.id).map((c) => c.name + (c.active ? '' : ' (중지)')).join(', ');
+  const devs = grid(['기기', '이름', '팀', '상태', '등록', ''], boot.devices.map((d) => [d.id.slice(0, 8), d.label || '', teamOf(d) || h('span', { class: 'muted' }, '연결 안 됨'),
     pending(d) ? h('span', {}, chip('지문 확인 대기', 'warn'), h('br'), h('b', { class: 'fp-inline' }, fp9(d.fingerprint || ''))) : d.status === 'ACTIVE' ? chip('사용', 'ok') : chip(d.status === 'LOST' ? '분실' : '중지', 'bad'),
-    d.registered_at.slice(0, 10), h('span', { class: 'row' },
+    h('span', { class: 'nowrap' }, d.registered_at.slice(0, 10)), h('span', { class: 'row' },
       pending(d) ? btn('지문 같음 · 사용 시작', wrap(async () => {
         if (!(await approval.approve(d))) return;
         toast('사용을 시작했습니다'); regState.fp = '';

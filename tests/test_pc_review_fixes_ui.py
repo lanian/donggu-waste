@@ -478,6 +478,17 @@ def stats_pending(page, url):
     shot(page, "stats-pending")
 
 
+# ------------------------------------------------------------------ 24. 담당 팀 없는 행정동
+def dong_without_crew(page, url):
+    fresh(page, url, "#/home")
+    expect(page.locator(".readiness li.no", has_text="행정동 등록")).to_contain_text("담당 팀 없는 동 1곳 — 노선 계산에서 미배정됩니다")
+    fresh(page, url, "#/settings/start-dispatch")
+    step = page.locator("main li", has=page.get_by_role("link", name="행정동 담당 팀 정하기", exact=True))
+    expect(step).to_contain_text("담당 팀이 없는 동 1곳")
+    ok(step.get_by_role("link").get_attribute("href") == "#/settings/dongs", "담당 팀 없는 행정동이 있으면 준비 점검과 마법사가 알리고 정하는 곳을 잇는다")
+    shot(page, "wizard-dong-crew")
+
+
 # ------------------------------------------------------------------ 16. 고칠 수 없는 사람에게는 접수 양식을 잠가 보여 준다
 def read_only_request(page, url, rid, who):
     fresh(page, url, "#/request/" + rid)
@@ -635,6 +646,7 @@ def main():
             section("20 백업 키 경고", backup_key_warning, page, lead, url)
             section("21 수정 이력", version_history, page, url, made[0]["id"])
             section("23 통계 금액 대기", stats_pending, page, url)
+            section("24 담당 팀 없는 행정동", dong_without_crew, page, url)
             section("22 팀장 확인 뒤 백업", lead_approve_backup, lead, url, admin, today)
             section("15 오래 둔 화면", logged_out_notice, lead, url, None)
             section("14·15 접수 계정 중지", logged_out_notice, intake, url, lambda: user_deactivate(page, url, "reviewintake"))

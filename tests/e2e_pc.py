@@ -298,6 +298,7 @@ def run():
         approver.approve_dialog(page)
         chooser = page.get_by_role("dialog", name="어느 팀에 연결할까요?")
         expect(chooser).to_be_visible()
+        ok("연결 안 됨" in page.locator("tr", has_text="1팀 업무폰").inner_text(), "등록된 휴대폰: 아직 팀이 없으면 '연결 안 됨'")
         ok(S.list_devices(store.connect())[0]["confirmed_at"], "지문 확인을 눌러야 사용 시작(그 전에는 목록을 보낼 수 없음)")
         chooser.get_by_role("combobox").select_option("__new")
         chooser.get_by_label("새 팀 이름").fill("가상 1팀")
@@ -305,6 +306,20 @@ def run():
         # 팀 저장이 끝나 대화상자가 닫힌 뒤 이동한다. 기기의 '사용' 표시는 연결 전에도 이미 참이다.
         expect(chooser).not_to_be_visible()
         expect(page.locator("tr", has_text="1팀 업무폰")).to_contain_text("사용")
+        expect(page.locator("tr", has_text="1팀 업무폰")).to_contain_text("가상 1팀")
+        ok(True, "등록된 휴대폰: 연결된 팀 이름이 보임")
+        page.screenshot(path=SHOTS / "pc_00b_devices.png", full_page=True)
+        page.goto(URL + "#/settings/start")
+        fold = page.locator("details", has=page.locator("summary", has_text="수거팀 추가·수정"))
+        fold.locator("summary").click()
+        fold.evaluate("e => { e.dataset.old = '1'; }")
+        fold.locator("tbody tr").first.get_by_role("button", name="저장", exact=True).click()
+        expect(page.locator("details[data-old]")).to_have_count(0)  # 저장한 뒤 다시 그린 화면
+        ok(fold.evaluate("e => e.open"), "마법사: 팀을 저장해도 펼쳐 둔 [수거팀 추가·수정]이 닫히지 않음")
+        page.goto(URL + "#/settings/start-dispatch")
+        expect(page.get_by_role("heading", name=re.compile("첫 배차표 준비"))).to_be_visible()
+        ok(page.locator("main ol").get_by_role("link", name="행정동 담당 팀 정하기").count() == 0, "마법사 3단계: 모든 행정동에 담당 팀이 있으면 정하라고 알리지 않음")
+        page.screenshot(path=SHOTS / "pc_00c_wizard.png", full_page=True)
         page.goto(URL + "#/settings/crews")
         expect(page.locator("td input").first).to_have_value("가상 1팀")
         ok(page.get_by_label("연결 휴대폰").first.input_value() == S.list_devices(store.connect())[0]["id"],
