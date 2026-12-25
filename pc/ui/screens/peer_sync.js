@@ -59,13 +59,31 @@ const PEER_STATE = { WAITING: ['대기', 'warn'], OK: ['정상', 'ok'], SYNCING:
 const peerStateChip = (state) => { const [t, cls] = PEER_STATE[state] || [state || '상태 모름', 'neutral']; return chip(t, cls); };
 
 // 확인 대화 상자: ack 가 있으면 확인란을 직접 선택해야 진행한다(본청 전체 같은 넓은 권한은 눌러서 넘기지 못하게).
-function confirmChange({ title, body, ack, ok, danger = false, onOk, owner }) {
+function confirmChange({ title, body, ack, ok, danger = false, wide = false, onOk, owner }) {
   const box = ack ? h('input', { type: 'checkbox' }) : null;
-  return modal({ title, ok, danger, owner, body: [...body, ack ? h('label', { class: 'row' }, box, ack) : null],
+  return modal({ title, ok, danger, wide, owner, body: [...body, ack ? h('label', { class: 'row' }, box, ack) : null],
     onOk: async () => {
       if (box && !box.checked) { box.focus(); throw new Error('확인란을 선택해야 진행할 수 있습니다.'); }
       return onOk();
     } });
+}
+// 지우면 이 PC에서 더 볼 수 없는 접수가 있으면 서버가 409와 목록(lost)으로 막는다. 목록을 보고 확인란을 선택해야
+// 그 건수를 함께 보내 다시 요청한다(그 사이 건수가 달라지면 새 목록을 다시 보여 준다).
+const orLost = async (send) => { try { return await send(); } catch (e) { if (e.data?.lost) return { lost: e.data.lost }; throw e; } };
+async function confirmLost(result, send, { title, ok, owner }) {
+  while (result?.lost) {
+    const { count, items, waiting } = result.lost;
+    result = await confirmChange({ title, ok, danger: true, wide: true, owner, body: [
+      h('p', { class: 'notice bad' }, h('strong', {}, `지우면 이 PC에서 더 볼 수 없는 접수 ${count}건`),
+        ' — 원본 PC가 고장 났거나 백업에서 되살린 PC로 바뀌었으면 이 사본이 마지막입니다. 원본 PC에 다시 적기 전에는 진행하지 마세요. ',
+        h('a', { href: '#/peer' }, '다른 PC 접수'), '에서 내용을 볼 수 있습니다.'),
+      waiting.length ? h('p', {}, `지금 연결되지 않는 PC · ${waiting.join(', ')}`) : null,
+      grid(['접수번호', '원본 PC', '예정일', '상태', '납부', '남는 자료'], items.map((x) => [x.receipt_no, x.source, x.planned_date || '예정일 없음', statusChip(x.status),
+        won(x.paid_total), x.only ? '없음' : '더 오래된 내용'])),
+      count > items.length ? h('p', { class: 'small muted' }, `최근 예정일 ${items.length}건만 보입니다. 나머지 ${count - items.length}건은 [다른 PC 접수]에서 확인하세요.`) : null],
+    ack: `위 접수 ${count}건이 원본 PC에 있는 것을 확인했습니다.`, onOk: () => orLost(() => send({ confirm_lost: count })) });
+  }
+  return result;
 }
 // 내용 바꾸기: replaceChildren 은 null 을 'null' 글자로 넣으므로 h() 처럼 빈 값은 건너뛴다.
 const fill = (el, ...kids) => el.replaceChildren(...kids.flat().filter((k) => k != null && k !== false));
@@ -193,11 +211,12 @@ function peerSyncCard() {
       if (toHq) notes.push('본청의 수신 범위는 전체 동입니다. 연결한 상대 PC가 공유를 승인한 동의 접수를 받습니다.');
       if (was.card && was.peers.length && (was.card.host !== next.host || was.card.port !== next.port)) notes.push('주소나 포트를 바꾸면 각 상대 PC에서 이 PC의 새 연결 주소를 승인해야 합니다.');
     }
-    const send = () => call('config', next);
-    const result = notes.length
-      ? await confirmChange({ title: 'PC 간 동기화 설정 변경', ok: '변경 저장', owner, body: notes.map((t) => h('p', {}, t)), onOk: send,
+    const send = (extra = {}) => call('config', { ...next, ...extra });
+    const asked = notes.length
+      ? await confirmChange({ title: 'PC 간 동기화 설정 변경', ok: '변경 저장', owner, body: notes.map((t) => h('p', {}, t)), onOk: () => orLost(send),
         ack: toHq ? '이 PC를 본청(전체 동 담당)으로 지정하는 것을 확인했습니다.' : null })
       : await send();
+    const result = await confirmLost(asked, send, { title: next.enabled ? '담당 범위 변경' : 'PC 간 동기화 중지', ok: next.enabled ? '사본을 지우고 변경' : '사본을 지우고 중지', owner });
     if (!result || !alive()) return;
     const next0 = await taken(result);
     if (!alive()) return;
@@ -291,13 +310,15 @@ function peerSyncCard() {
     if (!name) { peerLabel.focus(); throw new Error('상대 PC의 표시 이름을 입력하세요.'); }
     if (!range) { share.focus(); throw new Error('이 상대와 공유할 범위를 직접 고르세요.'); }
     const known = status.peers.find((p) => p.node_id === card.node_id);
-    const result = await confirmChange({ title: known ? '상대 PC 공유 범위 변경' : '상대 PC 승인', ok: known ? '변경 승인' : '승인하고 연결', owner,
+    const send = (extra = {}) => call('approve', { card, scope: range, label: name, ...(via ? { via } : {}), ...extra });
+    const asked = await confirmChange({ title: known ? '상대 PC 공유 범위 변경' : '상대 PC 승인', ok: known ? '변경 승인' : '승인하고 연결', owner,
       body: [kv([['상대 PC', name], via && ['소개한 지점', peerName(via)], ['기관망 주소', `${card.host}:${card.port}`], ['식별값', idText(card.node_id)],
         ['공유 범위', known && known.scope !== range ? `${scopeName(known.scope)} → ${scopeName(range)}` : scopeName(range)]]),
         h('p', {}, '상대 담당자와 전화 등으로 식별값이 같은지 확인한 뒤 승인하세요. 상대는 자기 담당 범위와 여기서 승인한 범위가 겹치는 동의 접수(이름·연락처·주소 포함)를 받습니다. 반대 방향은 상대 PC에서 따로 승인합니다.'),
         known && known.scope !== range ? h('p', {}, '공유 범위를 바꾸면 이 상대에게서 받아 둔 접수 사본을 지우고 다시 동기화합니다. 이 PC가 다시 받을 동은 이 PC의 담당 범위와 상대가 승인한 범위로 정합니다.') : null],
       ack: range === HQ && known?.scope !== HQ ? '이 PC에서 전체 동 공유를 허용합니다. 상대 PC는 담당 범위에 속하는 접수만 받습니다.' : null,
-      onOk: () => call('approve', { card, scope: range, label: name, ...(via ? { via } : {}) }) });
+      onOk: () => orLost(send) });
+    const result = await confirmLost(asked, send, { title: '상대 PC 공유 범위 변경', ok: '사본을 지우고 변경', owner });
     if (!result || !alive()) return;
     const next = await taken(result);
     if (!alive()) return;
@@ -325,10 +346,12 @@ function peerSyncCard() {
     status = next; draw(); toast(`${p.label} 동기화를 요청했습니다`);
   }));
   const remove = (p) => guard(() => act(p.node_id, 'remove', async () => {
-    const result = await confirmChange({ title: '연결 해제', ok: '연결 해제', danger: true, owner,
+    const send = async (extra = {}) => (await call('remove', { node_id: p.node_id, ...extra })) || true;
+    const asked = await confirmChange({ title: '연결 해제', ok: '연결 해제', danger: true, owner,
       body: [h('p', {}, `${p.label} (${p.host}:${p.port})과(와) 접수를 더 이상 주고받지 않고, 이 PC에 받아 둔 ${p.label}의 접수 사본과 업무 요청을 지웁니다.`),
         h('p', { class: 'muted small' }, '상대 PC에도 연결 해제를 알려 주세요. 다시 연결할 때에는 양쪽에서 공유 범위를 승인합니다.')],
-      onOk: async () => (await call('remove', { node_id: p.node_id })) || true });
+      onOk: () => orLost(send) });
+    const result = await confirmLost(asked, send, { title: `${p.label} 연결 해제`, ok: '사본을 지우고 연결 해제', owner });
     if (!result || !alive()) return;
     const next = await taken(result);
     if (!alive()) return;

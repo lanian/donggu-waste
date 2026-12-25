@@ -2417,7 +2417,8 @@ class Handler(BaseHTTPRequestHandler):
     def ep_peer_remove(self, qs):
         """상대 PC의 권한을 회수하고 보관하던 상대 사본을 정리한다."""
         self._peer_admin_here()
-        peer_sync.remove(self.c, self.json_body().get("node_id"))
+        data = self.json_body()
+        peer_sync.remove(self.c, data.get("node_id"), data.get("confirm_lost"))
         if PEER_RUNTIME:
             PEER_RUNTIME.wake()
         return self._peer_status()

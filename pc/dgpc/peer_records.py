@@ -392,6 +392,45 @@ def clear_peer(con, peer_id: str):
         con.execute("DELETE FROM peer_record_cursor WHERE peer_id=?", (peer_id,))
 
 
+_STAGE = {"RECEIVED": 0, "ASSIGNED": 1, "IN_PROGRESS": 2, "NOT_COLLECTED": 3, "ON_HOLD": 3, "PARTIAL": 3, "DONE": 4, "CANCELLED": 4}
+
+
+def _covers(kept, lost) -> bool:
+    """남는 접수(kept)에 지우려는 사본(lost)의 내용이 모두 있는지. 배정·수거·납부는 접수 버전을 올리지 않으므로 함께 견준다."""
+    def refunded(record):
+        return sum(x["amount"] for x in record["refunds"] if x["status"] == "PAID")
+
+    def collected(record):
+        return sum(x["qty_collected"] for x in record["items"])
+    if kept["req_ver"] < lost["req_ver"] or kept["paid_total"] < lost["paid_total"] or refunded(kept) < refunded(lost):
+        return False
+    if collected(kept) < collected(lost):
+        return False
+    if kept["status"] == lost["status"] or (_STAGE[lost["status"]] < 3 and kept["req_ver"] > lost["req_ver"]):
+        return True
+    return _STAGE[kept["status"]] > _STAGE[lost["status"]]
+
+
+def last_copies(con, leaving, keeping) -> list[dict]:
+    """leaving 에게서 받은 사본을 지우면 이 PC에서 사라지는 접수. 이 PC의 원본이나 keeping 의 사본에 같은 내용이 있으면 뺀다.
+    only=False 는 남는 쪽이 뒤처진 것(버전·상태·납부). 이름·연락처·주소는 돌려주지 않는다."""
+    leaving, keeping = _json(list(leaving)), _json(list(keeping))
+    rest, found = {}, {}
+    for rid, raw in con.execute("""SELECT k.rid,k.record_json FROM peer_record_received k WHERE k.peer_id IN (SELECT value FROM json_each(?))
+            AND k.rid IN (SELECT rid FROM peer_record_received WHERE peer_id IN (SELECT value FROM json_each(?)))""", (keeping, leaving)):
+        rest.setdefault(rid, []).append(json.loads(raw))
+    for peer, rid, raw, own in con.execute("""SELECT s.peer_id,s.rid,s.record_json,EXISTS(SELECT 1 FROM request r WHERE r.id=s.rid)
+            FROM peer_record_received s WHERE s.peer_id IN (SELECT value FROM json_each(?))
+            ORDER BY json_extract(s.record_json,'$.planned_date') DESC,s.rid,s.peer_id""", (leaving,)).fetchall():
+        lost = json.loads(raw)
+        mine = _snapshot(con, rid, "*") if own else None
+        kept = rest.get(rid, []) + ([mine] if mine else [])
+        if any(_covers(record, lost) for record in kept) or (rid in found and _covers(found[rid][0], lost)):
+            continue
+        found[rid] = (lost, {**{k: lost[k] for k in ("receipt_no", "planned_date", "status", "paid_total")}, "peer_id": peer, "only": not kept})
+    return [item for _, item in found.values()]
+
+
 def _access_params(allowed_dongs, allowed_peers):
     params = {}
     for key, values in (("dongs", allowed_dongs), ("peers", allowed_peers)):

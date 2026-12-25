@@ -93,7 +93,7 @@ class PeerSyncTest(unittest.TestCase):
         self.assertEqual(remote[0]["dong"], "가상A동")
         self.assertEqual(self.mod.shared_records(a[0], None, "")[0]["id"], y["id"])
         self.assertNotIn("PRIVATE KEY", json.dumps(self.mod.status(b[0])))
-        self.mod.remove(b[0], a[2]["node_id"])
+        self.mod.remove(b[0], a[2]["node_id"], 1)
         self.assertEqual(self.mod.shared_records(b[0], None, ""), [])
 
     def test_scope_change_clears_cached_data_and_prevents_stale_replay(self):
@@ -297,6 +297,85 @@ class PeerSyncTest(unittest.TestCase):
             with self.assertRaisesRegex(service.UserError, "기관망 주소"):
                 runtime.sync_one(remote["node_id"])
         self.assertIn("기관망 주소", self.mod.status(db)["peers"][0]["message"])
+
+    def restored_twin(self):
+        """백업에서 되살린 동 PC를 새 인증서로 다시 연결한 상황: 본청은 지금까지의 사본을 새 상대에게서도 받아 두었다."""
+        db, old = self.a[0], self.b[2]["node_id"]
+        ident = self.mod.peer_transport.create_identity()
+        node = ident["node_id"]
+        self.mod.approve(db, {"scope": "*", "label": "가상 복원 PC", "card": {
+            "node_id": node, "cert_pem": ident["cert_pem"], "host": "127.0.0.1", "port": free_port(),
+            "issuer": self.mod.peer_numbers.issuer_for_node(node)}})
+        db.execute("INSERT INTO peer_record_cursor SELECT ?,scope,seq FROM peer_record_cursor WHERE peer_id=?", (node, old))
+        db.execute("""INSERT INTO peer_record_received SELECT ?,rid,seq,dong,received_at,record_json,lineage
+            FROM peer_record_received WHERE peer_id=?""", (node, old))
+        db.execute("UPDATE peer_partner SET state='OK',last_ok=? WHERE node_id=?", (service.now(), node))
+        return node
+
+    def blocked(self, call):
+        """마지막 남은 사본 때문에 막힌 요청의 안내 자료. 이름·연락처·주소는 싣지 않는다."""
+        with self.assertRaises(service.StaleError) as caught:
+            call()
+        lost = caught.exception.info["lost"]
+        self.assertEqual(lost["count"], len(lost["items"]))
+        for private in ("가상 신청", "가상 시험로", "01000000000"):
+            self.assertNotIn(private, json.dumps([str(caught.exception), lost], ensure_ascii=False))
+        return lost
+
+    def test_removing_replaced_pc_stops_at_copies_nobody_else_has(self):
+        a, b = self.a, self.b
+        db, old = a[0], b[2]["node_id"]
+        self.pair()
+        same = self.create(b, "가상A동", "가상 신청 그대로")
+        paid = self.create(b, "가상A동", "가상 신청 납부")
+        b[1].listen()
+        a[1].sync_one(old)
+        twin = self.restored_twin()
+        service.add_payment(b[0], paid["id"], {"kind": "PAY", "amount": 7000, "method": "현장 현금"})
+        late = self.create(b, "가상A동", "가상 신청 백업 뒤")
+        a[1].sync_one(old)
+        lost = self.blocked(lambda: self.mod.remove(db, old))
+        self.assertEqual({(x["receipt_no"], x["only"], x["paid_total"]) for x in lost["items"]},
+                         {(paid["receipt_no"], False, 7000), (late["receipt_no"], True, 0)})
+        self.assertEqual({x["source"] for x in lost["items"]}, {"가상 PC B"})
+        self.assertEqual(len(self.mod.shared_records(db, None, "")), 5, "막힌 해제는 사본을 지우지 않는다")
+        for wrong in (True, 1, "2"):
+            self.blocked(lambda: self.mod.remove(db, old, wrong))
+        self.mod.remove(db, old, 2)
+        self.assertEqual({r["id"] for r in self.mod.shared_records(db, None, "")}, {same["id"], paid["id"]})
+        detail = db.execute("SELECT detail FROM audit_log WHERE entity='peer' AND action='REMOVE'").fetchone()[0]
+        self.assertEqual(json.loads(detail), {"lost": 2})
+        self.assertEqual(self.blocked(lambda: self.mod.remove(db, twin))["count"], 2)
+
+    def test_scope_change_and_disable_stop_at_the_same_copies(self):
+        a, b = self.a, self.b
+        db, old = a[0], b[2]["node_id"]
+        self.pair()
+        self.create(b, "가상A동", "가상 신청 하나")
+        b[1].listen()
+        a[1].sync_one(old)
+        self.restored_twin()
+        config = {"enabled": True, "label": "가상PC0", "scope": "가상A동", "host": "127.0.0.1", "port": a[2]["port"]}
+        # 두 상대에게 같은 접수가 있어도 모두 지우므로 접수 한 건으로 센다.
+        self.assertEqual(self.blocked(lambda: self.mod.configure(db, config))["count"], 1)
+        self.assertEqual(self.blocked(lambda: self.mod.configure(db, {"enabled": False}))["count"], 1)
+        self.assertEqual(self.mod.status(db)["scope"], "*")
+        self.assertTrue(self.mod.status(db)["enabled"])
+        self.assertEqual(self.mod.configure(db, {**config, "scope": "*", "label": "이름만 바꿈"})["label"], "이름만 바꿈")
+        card = {k: b[2][k] for k in ("node_id", "cert_pem", "host", "port", "issuer")}
+        self.mod.approve(db, {"card": card, "scope": "가상B동", "label": "가상 PC B"})  # 같은 접수를 다른 상대에게서도 받아 두었다
+        self.mod.configure(db, {"enabled": False, "confirm_lost": 1})
+        self.assertEqual(self.mod.shared_records(db, None, ""), [])
+        self.assertFalse(self.mod.status(db)["enabled"])
+
+    def test_own_original_is_not_counted_as_a_last_copy(self):
+        self.pair()
+        db, node = self.a[0], self.b[2]["node_id"]
+        mine = self.create(self.a, "가상A동", "가상 신청 원본")
+        batch = self.mod.peer_records.export_changes(db, node, "*", 0)
+        self.mod.peer_records.apply_changes(db, node, "*", batch)
+        self.assertEqual(self.mod.remove(db, node)["peers"], [])
+        self.assertEqual(db.execute("SELECT id FROM request").fetchall(), [(mine["id"],)])
 
 
 if __name__ == "__main__":

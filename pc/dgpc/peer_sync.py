@@ -10,7 +10,9 @@ import threading
 from datetime import datetime, timedelta, timezone
 
 from dgpc import close_receipt_sync, peer_actions, peer_close, peer_introductions, peer_numbers, peer_records, peer_transport, privacy
-from dgpc.core import UserError, audit, now, one, rows, tx
+from dgpc.core import StaleError, UserError, audit, now, one, rows, tx
+
+LOST_SHOWN = 200  # 해제 확인 창에 보일 접수 수. 건수는 모두 센다
 
 
 class _VersionMismatch(ValueError):
@@ -118,6 +120,22 @@ def _clear(con, node):
     close_receipt_sync.forget(con, node)
 
 
+def _guard_last_copies(con, nodes, confirmed) -> dict:
+    """nodes 의 사본을 지우기 전에, 이 PC에서 사라지는 접수가 있으면 관리자가 목록에서 본 건수(confirmed)를 함께 보내야 넘어간다.
+    백업에서 되살린 PC를 다시 연결한 뒤 옛 연결을 해제하면, 백업 뒤의 접수·수납은 이 사본이 마지막일 수 있다. 돌려주는 값은 이력에 남길 건수."""
+    partners = {p["node_id"]: p for p in rows(con, "SELECT node_id,label,state,last_ok FROM peer_partner")}
+    keeping = [n for n, p in partners.items() if n not in nodes and p["state"] != "REVOKED" and _current_time(p["last_ok"])]
+    found = peer_records.last_copies(con, nodes, keeping)
+    if not found:
+        return {}
+    if type(confirmed) is not int or confirmed != len(found):
+        waiting = sorted({partners[x["peer_id"]]["label"] for x in found if partners[x["peer_id"]]["state"] not in ("OK", "SYNCING")})
+        items = [{**{k: v for k, v in x.items() if k != "peer_id"}, "source": partners[x["peer_id"]]["label"]} for x in found[:LOST_SHOWN]]
+        raise StaleError(f"지우면 이 PC에서 더 볼 수 없는 접수가 {len(found)}건 있습니다. 목록과 원본 PC를 확인한 뒤 진행하세요.",
+                         lost={"count": len(found), "items": items, "waiting": waiting})
+    return {"lost": len(found)}
+
+
 def _forget_source(con, node):
     """그 상대가 이 PC에 주는 범위가 없거나(응답 scope "") 30일 넘게 받지 못했을 때.
     그 상대에게서 받은 것(사본·마감 목록·확인증 연결)과 그 사본을 보고 이 PC가 보낸 요청만 지운다.
@@ -155,24 +173,29 @@ def configure(con, data):
         local = _local(con)
         if not data["enabled"]:
             if local and local["enabled"]:
+                nodes = [p["node_id"] for p in rows(con, "SELECT node_id FROM peer_partner")]
+                lost = _guard_last_copies(con, nodes, data.get("confirm_lost"))
                 con.execute("DELETE FROM peer_intro_pair")
                 con.execute("DELETE FROM peer_intro_inbox")
                 con.execute("DELETE FROM peer_intro_capability")
-                for p in rows(con, "SELECT node_id FROM peer_partner"):
-                    _clear(con, p["node_id"])
+                for node in nodes:
+                    _clear(con, node)
                 con.execute("UPDATE peer_local SET enabled=0,auto_introductions=0 WHERE id=1")
                 con.execute(
                     "UPDATE peer_partner SET grant_epoch=lower(hex(randomblob(16))),received_epoch='',sent_ack=0,sent_scope=NULL,last_ok=NULL,state='WAITING',message=''"
                 )
-                audit(con, "peer", "local", "DISABLE")
+                audit(con, "peer", "local", "DISABLE", lost or None)
             return status(con)
         host, port = _network_call(peer_transport.validate_endpoint, data.get("host"), data.get("port"))
         scope = _scope(con, data.get("scope"))
         label = _label(data.get("label"))
+        lost = {}
         if local:
             if scope != local["scope"]:
-                for p in rows(con, "SELECT node_id FROM peer_partner"):
-                    _clear(con, p["node_id"])
+                nodes = [p["node_id"] for p in rows(con, "SELECT node_id FROM peer_partner")]
+                lost = _guard_last_copies(con, nodes, data.get("confirm_lost"))
+                for node in nodes:
+                    _clear(con, node)
                 con.execute(
                     "UPDATE peer_partner SET grant_epoch=lower(hex(randomblob(16))),received_epoch='',sent_ack=0,sent_scope=NULL,last_ok=NULL,state='WAITING',message=''"
                 )
@@ -188,7 +211,7 @@ def configure(con, data):
                            VALUES(1,1,?,?,?,?,?,?,?)""",
                 (identity["node_id"], identity["cert_pem"], identity["key_pem"], label, scope, host, port),
             )
-        audit(con, "peer", "local", "CONFIGURE")
+        audit(con, "peer", "local", "CONFIGURE", lost or None)
     return status(con)
 
 
@@ -224,7 +247,9 @@ def approve(con, data):
             raise UserError("이전에 확인한 번호 발급 정보와 다릅니다. 상대 PC에서 연결 정보를 다시 확인하세요.")
         if old and (old["host"], old["port"]) != (pub["host"], pub["port"]):
             con.execute("DELETE FROM peer_intro_capability WHERE node_id=?", (node,))
+        lost = {}
         if old and scope != old["scope"]:
+            lost = _guard_last_copies(con, [node], data.get("confirm_lost"))
             _clear(con, node)
         if not old or scope != old["scope"]:
             epoch = secrets.token_hex(16)
@@ -242,22 +267,23 @@ def approve(con, data):
         )
         con.execute("DELETE FROM peer_withdrawal WHERE node_id=?", (node,))
         con.execute("UPDATE peer_intro_inbox SET dismissed=1 WHERE node_id=?", (node,))
-        audit(con, "peer", node, "APPROVE", {"scope": scope})
+        audit(con, "peer", node, "APPROVE", {"scope": scope, **lost})
     return status(con)
 
 
-def remove(con, node):
+def remove(con, node, confirm_lost=None):
     if not isinstance(node, str) or not re.fullmatch(r"[0-9a-f]{64}", node):
         raise UserError("연결을 해제할 PC를 선택하세요.")
     with tx(con):
         old = one(con, "SELECT cert_pem FROM peer_partner WHERE node_id=?", (node,))
         if old:
+            lost = _guard_last_copies(con, [node], confirm_lost)
             expiry = (datetime.now(timezone.utc) + timedelta(days=35)).isoformat(timespec="seconds")
             con.execute("INSERT OR REPLACE INTO peer_withdrawal VALUES(?,?,?)", (node, old["cert_pem"], expiry))
             _clear(con, node)
             peer_introductions.forget(con, node)
             con.execute("DELETE FROM peer_partner WHERE node_id=?", (node,))
-            audit(con, "peer", node, "REMOVE")
+            audit(con, "peer", node, "REMOVE", lost or None)
     return status(con)
 
 

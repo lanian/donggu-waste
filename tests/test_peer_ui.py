@@ -51,6 +51,7 @@ class FakeApi:
                        'introduction_exclusions': [], 'introduction_pairs': []}
         self.records = [record(1, '가상1동'), record(2, '가상2동', source='가상2동 PC', peer='c3' * 32, status='DONE', fee_final=None, paid_total=5000, origin_conflict=True)]
         self.sync_state = ('OK', '')
+        self.lost = None  # 지우면 이 PC에서 사라지는 접수(있으면 해제·범위 변경·중지를 409로 막는다)
         self.retirement = {'eligible': False, 'keep_peer': 'c3' * 32, 'retired': False, 'reason': '이 PC의 접수가 아직 취소되지 않았습니다.'}
 
     def hold(self, endpoint):
@@ -140,6 +141,8 @@ class FakeApi:
             self.retirement = {**self.retirement, 'eligible': False, 'retired': True, 'reason': body.get('reason')}
             return 200, {'retired': True}
         st = self.status
+        if self.lost and endpoint in ('peer/config', 'peer/approve', 'peer/remove') and body.get('confirm_lost') != self.lost['count']:
+            return 409, {'error': '지우면 이 PC에서 더 볼 수 없는 접수가 있습니다.', 'stale': True, 'lost': self.lost}
         if endpoint == 'peer/config':
             if not body.get('enabled'):
                 st.update(enabled=False, card=None)
@@ -457,9 +460,26 @@ def admin_settings(browser, url, fake, shots):
         dialog.get_by_role('button', name='취소', exact=True).click()
         expect(row).to_be_visible(); expect(remove).to_be_enabled()
         ok(not fake.posts('peer/remove'), '연결 해제 확인을 취소하면 요청 없음')
+        # 그 PC의 사본이 마지막이면 접수 목록을 보고 확인란을 선택해야 해제한다
+        fake.lost = {'count': 2, 'waiting': ['가상1동 PC'], 'items': [
+            {'receipt_no': 'DG-20261207-0051', 'planned_date': TODAY, 'status': 'DONE', 'paid_total': 7000, 'only': True, 'source': '가상1동 PC'},
+            {'receipt_no': 'DG-20261207-0023', 'planned_date': None, 'status': 'PARTIAL', 'paid_total': 0, 'only': False, 'source': '가상1동 PC'}]}
         remove.click(); dialog.get_by_role('button', name='연결 해제', exact=True).click()
+        last = page.get_by_role('dialog', name='가상1동 PC 연결 해제', exact=True)
+        for text in ('더 볼 수 없는 접수 2건', '원본 PC에 다시 적기 전에는 진행하지 마세요', 'DG-20261207-0051', '7,000원', '수거 완료', '더 오래된 내용', '지금 연결되지 않는 PC · 가상1동 PC'):
+            expect(last).to_contain_text(text)
+        expect(last.get_by_role('link', name='다른 PC 접수', exact=True)).to_have_attribute('href', '#/peer')
+        page.screenshot(path=str(shots / 'peer-remove-last-copies.png'))
+        go_on = last.get_by_role('button', name='사본을 지우고 연결 해제', exact=True)
+        go_on.click(); expect(last.get_by_text('확인란을 선택해야 진행할 수 있습니다.', exact=True)).to_be_visible()
+        last.get_by_role('button', name='취소', exact=True).click()
+        expect(row).to_be_visible(); expect(remove).to_be_enabled()
+        ok([c['body'] for c in fake.posts('peer/remove')] == [{'node_id': NODE_A}], '마지막 사본 목록에서 취소하면 해제하지 않음')
+        remove.click(); dialog.get_by_role('button', name='연결 해제', exact=True).click()
+        last.get_by_label('위 접수 2건이 원본 PC에 있는 것을 확인했습니다.', exact=True).check(); go_on.click()
         expect(row).to_have_count(0); expect(toast(page, '가상1동 PC 연결을 해제했습니다')).to_be_visible()
-        ok(fake.posts('peer/remove') == [{'endpoint': 'peer/remove', 'method': 'POST', 'qs': {}, 'body': {'node_id': NODE_A}}], '연결 해제 요청 한 번')
+        ok([c['body'] for c in fake.posts('peer/remove')] == [{'node_id': NODE_A}, {'node_id': NODE_A}, {'node_id': NODE_A, 'confirm_lost': 2}], '목록에서 본 건수를 함께 보내 해제')
+        fake.lost = {**fake.lost, 'count': 1, 'items': fake.lost['items'][:1]}
 
         # 사용 중지: 사본 삭제를 알리고 확인
         page.get_by_label('PC 간 동기화 사용', exact=True).uncheck()
@@ -467,6 +487,10 @@ def admin_settings(browser, url, fake, shots):
         dialog = page.get_by_role('dialog', name='PC 간 동기화 설정 변경', exact=True)
         expect(dialog).to_contain_text('받아 둔 다른 PC 접수 사본과 업무 요청을 지웁니다')
         dialog.get_by_role('button', name='변경 저장', exact=True).click()
+        last = page.get_by_role('dialog', name='PC 간 동기화 중지', exact=True)
+        last.get_by_label('위 접수 1건이 원본 PC에 있는 것을 확인했습니다.', exact=True).check()
+        last.get_by_role('button', name='사본을 지우고 중지', exact=True).click()
+        fake.lost = None
         expect(root.get_by_text('아직 연결카드가 없습니다.', exact=False)).to_be_visible()
         ok(fake.posts('peer/config')[-1]['body']['enabled'] is False and not fake.status['enabled'], '사용 중지 저장')
         root.get_by_role('button', name='승인하고 연결', exact=True).click()
