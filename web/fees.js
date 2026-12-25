@@ -103,6 +103,12 @@ function currentEvents(stop, events) {
     && (!(stop.pc_collection_ver && ['ITEM_RESULT', 'ATTEMPT', 'FIELD_ITEM_ADD', 'LOCATION_FIX', 'REVISIT_APPT'].includes(e.kind))
       || e.base_req_ver >= stop.pc_collection_ver && e.body?.pc_collection_ver === stop.pc_collection_ver));
 }
+// 품목 수량(누계)을 어디서부터 셌는지: 목록에 실려 온 앞 수거분, 이 방문이 시작된 순번, 이어 센 앞 기록.
+// PC가 이 휴대폰이 모르는 수거분(목록을 보낸 뒤 반영된 다른 팀·어제 결과)을 이 수량으로 덮지 않게 결과에 함께 싣는다.
+export function countedFrom(stop, lineId, events) {
+  const last = currentEvents(stop, events).filter((e) => e.kind === 'ITEM_RESULT' && e.body?.line_id === lineId).pop();
+  return { qty: stop.items?.find((it) => it.line_id === lineId)?.prior_collected || 0, seq: stop.since_seq || 0, ...(last ? { id: last.event_id.slice(0, 8) } : {}) };
+}
 // 한 접수 건의 현재 상태를 이벤트에서 계산한다 (이벤트는 추가만, 최신 값이 현재 값).
 export function deriveStop(stop, events) {
   const mine = currentEvents(stop, events);

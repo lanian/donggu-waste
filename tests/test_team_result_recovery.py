@@ -5,44 +5,15 @@ import unittest
 from unittest.mock import patch
 
 from test_pc import Phone
+from support.team_results import DAY, NEXT, TeamResults
 from test_label_usage_api import UsageHTTPCase
 from dgpc import close, core as C, finance, official_forms, peer_close, peer_sync, service as S
 from dgpc.collection import read_traces
 from dgpc.pc_collection import save as save_pc_collection
 import dgproto as P
 
-DAY = "2026-01-05"
-NEXT = "2026-01-06"
 
-
-class TeamRecoveryTest(UsageHTTPCase):
-    def team(self, name):
-        phone = Phone(S.registration_text(self.con))
-        dev = S.register_device(self.con, phone.code(), name, confirm=True)["device_id"]
-        return S.save_crew(self.con, {"name": name, "device_id": dev}), phone
-
-    def plan(self, day, crew, *receipts, at="00:10"):
-        with patch("dgpc.assign.now", return_value=f"{day}T{at}:00Z"):
-            return S.confirm_plan(self.con, day, {crew: [{"request_id": r["id"]} for r in receipts]})[0]
-
-    def send(self, day, batch, phone, confirmed=True, at="00:15"):
-        with patch("dgpc.assign.now", return_value=f"{day}T{at}:00Z"):
-            transfer = S.make_bundle(self.con, batch["batch_id"])
-            _, payload, receipt = phone.receive(transfer["frames"])
-            if confirmed:
-                S.confirm_receipt(self.con, transfer["bundle_id"], receipt)
-        return transfer, payload["stops"], receipt
-
-    def event(self, day, phone, stop, kind="ATTEMPT", body=None, at="00:40"):
-        event = phone.ev(stop, kind, body if body is not None else {"outcome": "DONE"})
-        event["device_ts"] = f"{day}T{at}:00Z"
-        return event
-
-    def upload(self, day, phone, *events, stamp=None, channel="MAIL"):
-        data = phone.seal({"schema": "dg.result/1", "work_date": day, "events": list(events)}, P.TYPE_RESULT)
-        with patch("dgpc.results.now", return_value=stamp or f"{day}T01:00:00Z"):
-            return data, S.import_result(self.con, data, channel)
-
+class TeamRecoveryTest(TeamResults, UsageHTTPCase):
     def summary(self, day=DAY, cookie=None):
         code, result = self.get(f"close?date={day}", cookie or self.admin_cookie)
         self.assertEqual(code, 200, result)
@@ -600,23 +571,6 @@ class TeamRecoveryTest(UsageHTTPCase):
         self.assertEqual((row["applied"], row["missing"], row["uncertain"]), (0, 1, 1))
         self.assertEqual(S.get_request(self.con, r["id"])["status"], "DONE")
 
-    def item(self, day, phone, stop, line, got, confirmed=3, at="00:39", **extra):
-        return self.event(day, phone, stop, "ITEM_RESULT", {"line_id": line, "qty_confirmed": confirmed, "qty_collected": got, **extra}, at=at)
-
-    def visit(self, day, phone, stop, line, got, outcome, at="00:40", confirmed=3):
-        return [self.item(day, phone, stop, line, got, confirmed, at=at),
-                self.event(day, phone, stop, body={"outcome": outcome, "labels_checked": True, "labels_from": {line: 0}}, at=at)]
-
-    def state(self, r):
-        now = S.get_request(self.con, r["id"])
-        return now["status"], now["collection"]["previous_total"], now["state"]["remaining_total"]
-
-    def reasons(self, r):
-        return [c["conflict_reason"] for c in S.list_conflicts(self.con) if c["request_id"] == r["id"]]
-
-    def link(self, crew, name, device):
-        S.save_crew(self.con, {"id": crew, "name": name, "device_id": device})
-
     def test_late_file_of_the_previous_team_never_overwrites_the_finished_result(self):
         """다른 팀이 끝낸 접수: 옛 팀의 늦은 파일은 충돌함으로 가고, 반영·거부는 담당자가 정한다."""
         self.receive_collection_stock()
@@ -646,9 +600,13 @@ class TeamRecoveryTest(UsageHTTPCase):
         # 거부: 새 팀의 완료 그대로 / 반영: 담당자가 고른 옛 팀 기록이 현재 결과
         self.assertEqual(S.resolve_conflicts_bulk(self.con, "REJECT", "가상 새 팀이 수거함", request_id=missed["id"])["resolved"], 3)
         self.assertEqual(self.state(missed), ("DONE", 3, 0))
-        self.assertEqual(S.resolve_conflicts_bulk(self.con, "APPLY", "가상 현장 확인", request_id=partial["id"]), {"resolved": 2, "failed": [], "closed_dates": []})
+        self.assertEqual(len(S.resolve_conflicts_bulk(self.con, "APPLY", "가상 현장 확인", request_id=partial["id"])["failed"]), 2, "수량을 바꾸는 기록은 한꺼번에 반영하지 않는다")
+        self.assertEqual(self.state(partial), ("DONE", 3, 0))
+        for e in late[4:6]:  # 하나씩, 3개가 1개로 바뀌는 것을 확인하고
+            S.resolve_conflict(self.con, e["event_id"], "APPLY", "가상 현장 확인", replace=True)
         self.assertEqual(self.state(partial), ("PARTIAL", 1, 2))
-        # 담당자가 옛 팀 기록으로 정한 뒤에는 새 팀의 늦은 기록이 그 결정을 덮어쓰지 않는다. 자기 팀이 낸 결과는 계속 고칠 수 있다
+        # 담당자가 옛 팀 기록으로 정한 뒤에는 새 팀의 늦은 기록이 그 결정을 덮어쓰지 않는다. 기다리는 옛 팀 기록이 없으면 자기 팀이 낸 결과는 계속 고칠 수 있다
+        S.resolve_conflicts_bulk(self.con, "REJECT", "가상 새 팀이 수거함", request_id=own["id"])
         fixed = self.upload(DAY, new_phone, *self.visit(DAY, new_phone, moved[1], b, 3, "DONE", at="02:10"),
                             *self.visit(DAY, new_phone, moved[2], c, 2, "PARTIAL", at="02:11"), stamp=DAY + "T02:20:00Z")[1]
         self.assertEqual((fixed["applied"], fixed["conflict"]), (2, 2))
@@ -739,8 +697,117 @@ class TeamRecoveryTest(UsageHTTPCase):
         self.assertEqual((result["applied"], result["conflict"]), (2, 2))
         self.assertEqual((self.state(carried), self.state(fresh)), (("ASSIGNED", 1, 2), ("PARTIAL", 2, 1)))
 
+    def test_count_waits_while_the_earlier_pickup_is_in_the_conflict_box(self):
+        """앞 팀 수거분이 충돌함에서 기다리는 동안 온 다음 팀의 '완료'를 모자란 수량으로 닫지 않는다."""
+        first_phone, second_phone, [(r, line)], stops, listed, _ = self.two_teams()
+        self.upload(DAY, first_phone, *self.visit(DAY, first_phone, stops[0], line, 1, "PARTIAL"), stamp=NEXT + "T00:20:00Z")
+        _, result = self.upload(NEXT, second_phone, *self.visit(NEXT, second_phone, listed[0], line, 2, "DONE", confirmed=2))
+        self.assertEqual((result["applied"], result["conflict"], self.state(r)), (0, 2, ("ASSIGNED", 0, 3)))
+        self.assertTrue(any("앞서 수거한 1개가 충돌함에서 기다림" in x for x in self.reasons(r)), self.reasons(r))
+        # 한꺼번에 반영하면 앞 팀 것만 들어가고, 앞 수거분을 지우는 다음 팀 수량은 건너뛴다
+        got = S.resolve_conflicts_bulk(self.con, "APPLY", "가상 확인", request_id=r["id"])
+        self.assertEqual((got["resolved"], [f["kind"] for f in got["failed"]], self.state(r)), (2, ["ITEM_RESULT", "ATTEMPT"], ("ASSIGNED", 1, 2)), got)
+        self.enter(r, line, 2, NEXT)
+        S.resolve_conflicts_bulk(self.con, "REJECT", "가상 PC에 입력함", request_id=r["id"])
+        self.assertEqual((self.state(r), S.get_request(self.con, r["id"])["state"]["fee"]["final"]), (("DONE", 3, 0), 45000))
+
+    def test_showing_the_code_again_does_not_mean_the_phone_received_it(self):
+        """PC에서 QR을 다시 띄우기만 하고 휴대폰이 받지 않았으면, 옛 목록으로 센 수량으로 본다."""
+        first_phone, second_phone, lines, stops, listed, batch = self.two_teams(2)
+        (rest, a), (none, b) = lines
+        self.upload(DAY, first_phone, *[x for stop, (_, line) in zip(stops, lines) for x in self.visit(DAY, first_phone, stop, line, 1, "PARTIAL")], stamp=NEXT + "T00:20:00Z")
+        with patch("dgpc.results.now", return_value=NEXT + "T00:30:00Z"):
+            for r, _ in lines:
+                S.resolve_conflicts_bulk(self.con, "APPLY", "가상 어제 실제 수거", request_id=r["id"])
+        with patch("dgpc.assign.now", return_value=NEXT + "T00:35:00Z"):
+            S.make_bundle(self.con, batch["batch_id"])
+        _, result = self.upload(NEXT, second_phone, *self.visit(NEXT, second_phone, listed[0], a, 2, "DONE", confirmed=2, at="01:00"),
+                                *self.visit(NEXT, second_phone, listed[1], b, 0, "NOT_COLLECTED", at="01:10"), stamp=NEXT + "T02:00:00Z")
+        self.assertEqual((result["applied"], result["conflict"], result["labels_voided"]), (0, 4, 0))
+        self.assertEqual([self.state(r) for r in (rest, none)], [("ASSIGNED", 1, 2)] * 2)
+
+    def test_applying_a_late_file_does_not_replace_the_next_teams_count(self):
+        """다음 팀 결과가 먼저 반영된 뒤 온 앞 팀 파일: 한꺼번에 반영하면 건너뛰고, 하나씩 할 때는 바뀔 숫자를 확인받는다.
+        이미 완료로 닫힌 접수에도 충돌함에서 기다리는 수거분은 [수거 처리]로 더할 수 있다."""
+        first_phone, second_phone, lines, stops, listed, _ = self.two_teams(3)
+        (done, a), (part, b), (wrong, c) = lines
+        self.upload(NEXT, second_phone, *self.visit(NEXT, second_phone, listed[0], a, 2, "DONE", confirmed=2),
+                    *self.visit(NEXT, second_phone, listed[1], b, 2, "PARTIAL"), *self.visit(NEXT, second_phone, listed[2], c, 2, "PARTIAL"))
+        closed_on = S.get_request(self.con, done["id"])["completed_at"]
+        with self.assertRaisesRegex(C.UserError, "이미 모두 수거"):
+            self.enter(done, a, 1, DAY, confirmed_qty=3)  # 기다리는 수거분이 없는 완료 접수는 그대로 막는다
+        late = {r["id"]: self.visit(DAY, first_phone, stop, line, 1, "PARTIAL") for stop, (r, line) in zip(stops, lines)}
+        self.upload(DAY, first_phone, *[x for events in late.values() for x in events], stamp=NEXT + "T05:30:00Z")
+        for r in (done, part):
+            got = S.resolve_conflicts_bulk(self.con, "APPLY", "가상 확인", request_id=r["id"])
+            self.assertEqual([f["kind"] for f in got["failed"]], ["ITEM_RESULT", "ATTEMPT"])
+            self.assertIn("수거 처리", got["failed"][0]["error"])
+        self.assertEqual([self.state(r) for r in (done, part)], [("DONE", 2, 0), ("PARTIAL", 2, 1)], "앞 팀의 '일부 수거'만 따로 반영되지 않는다")
+        with self.assertRaisesRegex(C.UserError, "늘린 만큼"):
+            self.enter(done, a, 1, DAY, confirmed_qty=4)  # 완료된 접수를 다시 '일부 수거'로 되돌리는 입력은 받지 않는다
+        self.enter(done, a, 1, DAY, confirmed_qty=3)
+        self.enter(part, b, 1, DAY)
+        for r in (done, part):
+            S.resolve_conflicts_bulk(self.con, "REJECT", "가상 PC에 입력함", request_id=r["id"])
+            self.assertEqual((self.state(r), S.get_request(self.con, r["id"])["state"]["fee"]["final"]), (("DONE", 3, 0), 45000))
+        self.assertEqual(S.get_request(self.con, done["id"])["completed_at"], closed_on, "어제 수거분을 더해도 끝낸 날은 그대로다")
+        # 다음 팀 수량이 잘못된 것이면 숫자를 확인하고 바꿀 수 있다
+        path, body = f"conflicts/{late[wrong['id']][0]['event_id']}", {"action": "APPLY", "reason": "가상 다음 팀이 잘못 적음"}
+        code, answer, _ = self.post(path, body, self.admin_cookie)
+        self.assertEqual((code, answer["replace"], self.state(wrong)[1]), (409, {"from": 2, "to": 1}, 2))
+        code, answer, _ = self.post(path, {**body, "replace": True}, self.admin_cookie)
+        self.assertEqual((code, S.get_request(self.con, wrong["id"])["state"]["lines"][0]["qty_collected"]), (200, 1), answer)
+
+    def test_same_phones_files_imported_in_reverse_order(self):
+        """같은 휴대폰의 오늘 파일을 먼저 가져왔으면, 거기에 들어 있지 않은 어제 수거분은 충돌함에서 더하게 한다."""
+        self.receive_collection_stock()
+        crew, phone = self.team("가상 이어서 팀")
+        r, line = self.request()
+        _, stops, _ = self.send(DAY, self.plan(DAY, crew, r), phone)
+        yesterday = self.visit(DAY, phone, stops[0], line, 1, "PARTIAL")
+        S.close_day(self.con, DAY)
+        _, listed, _ = self.send(NEXT, self.plan(NEXT, crew, r), phone)
+        self.upload(NEXT, phone, *self.visit(NEXT, phone, listed[0], line, 2, "DONE", confirmed=2))
+        _, result = self.upload(DAY, phone, *yesterday, stamp=NEXT + "T05:10:00Z")
+        self.assertEqual((result["conflict"], self.state(r)[0]), (2, "DONE"))
+        self.assertIn("수거 처리", self.reasons(r)[0])
+        self.enter(r, line, 1, DAY, confirmed_qty=3)
+        S.resolve_conflicts_bulk(self.con, "REJECT", "가상 PC에 입력함", request_id=r["id"])
+        self.assertEqual(self.state(r), ("DONE", 3, 0))
+
+    def test_counts_that_continue_from_what_the_phone_knows_are_applied(self):
+        """괜한 충돌을 만들지 않는다: 나눠 누른 전량, 전날 저녁부터 이어 센 수량, 새 휴대폰에 백업을 복원해 이어 센 수량."""
+        first_phone, second_phone, [(steps, a)], stops, listed, _ = self.two_teams()
+        self.upload(DAY, first_phone, *self.visit(DAY, first_phone, stops[0], a, 1, "PARTIAL"), stamp=NEXT + "T00:20:00Z")
+        S.resolve_conflicts_bulk(self.con, "APPLY", "가상 어제 실제 수거", request_id=steps["id"])
+        _, result = self.upload(NEXT, second_phone, *(self.item(NEXT, second_phone, listed[0], a, n) for n in (1, 2)), *self.visit(NEXT, second_phone, listed[0], a, 3, "DONE"))
+        self.assertEqual((result["conflict"], self.state(steps)), (0, ("DONE", 3, 0)))
+        crew, phone = self.team("가상 저녁 팀")
+        (evening, b), (restored, c) = (self.request() for _ in range(2))
+        batch = self.plan(NEXT, crew, evening, restored)
+        with patch("dgpc.assign.now", return_value=DAY + "T09:00:00Z"):
+            _, payload, _ = phone.receive(S.make_bundle(self.con, batch["batch_id"])["frames"])
+        begun = [self.item(DAY, phone, stop, line, 1, at="10:00") for stop, line in zip(payload["stops"], (b, c))]
+        self.upload(NEXT, phone, *begun, stamp=DAY + "T10:05:00Z")
+        _, result = self.upload(NEXT, phone, *self.visit(NEXT, phone, payload["stops"][0], b, 2, "PARTIAL"))
+        self.assertEqual((result["conflict"], self.state(evening)[1]), (0, 2))
+        spare = Phone(S.registration_text(self.con))
+        self.link(crew, "가상 저녁 팀", S.register_device(self.con, spare.code(), "가상 새 휴대폰", confirm=True)["device_id"])
+        spare.seq = phone.seq
+        going = self.visit(NEXT, spare, payload["stops"][1], c, 2, "PARTIAL", at="02:00", counted_from={"qty": 0, "seq": 0, "id": begun[1]["event_id"][:8]})
+        _, result = self.upload(NEXT, spare, *going, stamp=NEXT + "T02:30:00Z")
+        self.assertEqual((result["conflict"], self.state(restored)[1]), (0, 2), self.reasons(restored))
+
+    def test_older_phone_app_count_below_the_earlier_pickup_is_reviewed(self):
+        """세기 시작한 개수를 적지 않는 0.14.81 휴대폰: 앞 수거분보다 적은 누계만 확실히 가릴 수 있다."""
+        first_phone, second_phone, [(r, line)], stops, listed, _ = self.two_teams()
+        self.upload(DAY, first_phone, *self.visit(DAY, first_phone, stops[0], line, 1, "PARTIAL", old_app=True), stamp=NEXT + "T00:20:00Z")
+        S.resolve_conflicts_bulk(self.con, "APPLY", "가상 어제 실제 수거", request_id=r["id"])
+        _, result = self.upload(NEXT, second_phone, *self.visit(NEXT, second_phone, listed[0], line, 0, "NOT_COLLECTED", old_app=True))
+        self.assertEqual((result["conflict"], self.state(r)), (2, ("ASSIGNED", 1, 2)))
+
     def test_applying_an_earlier_record_after_todays_count(self):
-        """오늘 팀 수량이 먼저 반영된 접수의 어제 기록: 반영해도 더해지지 않는 수량은 막고 할 일을 알리며, 오늘 배정은 풀지 않는다."""
+        """오늘 팀 수량을 먼저 반영한 접수의 어제 기록: 반영해도 더해지지 않는 수량은 막고 할 일을 알리며, 오늘 배정은 풀지 않는다."""
         self.receive_collection_stock()
         first, first_phone = self.team("가상 앞 팀")
         second, second_phone = self.team("가상 다음 팀")
@@ -750,10 +817,13 @@ class TeamRecoveryTest(UsageHTTPCase):
         _, listed, _ = self.send(NEXT, self.plan(NEXT, second, part, none), second_phone)
         late = [*self.visit(DAY, first_phone, stops[0], a, 1, "PARTIAL"), *self.visit(DAY, first_phone, stops[1], b, 0, "NOT_COLLECTED")]
         self.upload(DAY, first_phone, *late, stamp=NEXT + "T00:20:00Z")
-        self.upload(NEXT, second_phone, *(self.item(NEXT, second_phone, stop, line, 2, 2) for stop, line in zip(listed, (a, b))))
+        counts = [self.item(NEXT, second_phone, stop, line, 2, 2) for stop, line in zip(listed, (a, b))]
+        self.assertEqual(self.upload(NEXT, second_phone, *counts)[1]["conflict"], 1, "앞 수거분이 기다리는 접수만")
+        S.resolve_conflict(self.con, counts[0]["event_id"], "APPLY", "가상 오늘 수량 먼저")
         with self.assertRaisesRegex(C.UserError, "수거 처리"):
             S.resolve_conflict(self.con, late[0]["event_id"], "APPLY", "가상 어제 실제 수거")
-        S.resolve_conflict(self.con, late[1]["event_id"], "APPLY", "가상 어제 실제 수거")
+        with self.assertRaisesRegex(C.UserError, "품목 수량"):
+            S.resolve_conflict(self.con, late[1]["event_id"], "APPLY", "가상 어제 실제 수거")
         self.assertEqual(S.resolve_conflicts_bulk(self.con, "APPLY", "가상 확인", request_id=none["id"])["failed"], [])
         for r in (part, none):
             now = S.get_request(self.con, r["id"])  # 아직 마치지 않은 오늘 방문의 수량은 장부 수량으로 본다(previous_total은 마친 방문만)

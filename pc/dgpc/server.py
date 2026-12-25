@@ -1964,7 +1964,7 @@ class Handler(BaseHTTPRequestHandler):
     def ep_conflict(self, qs, eid):
         """충돌 하나 처리."""
         d = self.json_body()
-        return {"ok": True, "closed_dates": S.resolve_conflict(self.c, eid, d.get("action", ""), d.get("reason", ""))}
+        return {"ok": True, "closed_dates": S.resolve_conflict(self.c, eid, d.get("action", ""), d.get("reason", ""), replace=d.get("replace") is True)}
 
     @endpoint("POST", "pilot", WORK)
     def ep_pilot_save(self, qs):

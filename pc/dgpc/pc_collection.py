@@ -29,6 +29,12 @@ def basis(con, req, batch_id=None):
     return hashlib.sha256(json.dumps([req['req_ver'], req['status'], active, events], sort_keys=True).encode()).hexdigest()
 
 
+def missing(con, rid):
+    """완료로 닫힌 접수에 더할 수거분이 충돌함에서 기다리는지: 앞 팀 파일이 늦게 와서 그 수량이 빠진 채 완료된 경우."""
+    return bool(C.one(con, """SELECT 1 AS x FROM result_event WHERE request_id=? AND kind='ITEM_RESULT' AND apply_status='CONFLICT'
+        AND json_extract(body_json,'$.qty_collected')>0""", (rid,)))
+
+
 def preview(con, req):
     rid = req['id']
     state = req.get('state') or derive(con, req)
@@ -41,7 +47,8 @@ def preview(con, req):
         lines.append({'line_id': line['line_id'], 'name': line['name'], 'spec': line['spec'], 'unit_label': line['unit_label'],
                       'received': line['qty_received'], 'unit_price': line['price'], 'confirmed': confirmed,
                       'previous': before, 'remaining': confirmed - before, 'kind': line['kind']})
-    return {'basis': basis(con, req), 'lines': lines, 'previous_total': sum(line['previous'] for line in lines)}
+    return {'basis': basis(con, req), 'lines': lines, 'previous_total': sum(line['previous'] for line in lines),
+            **({'missing': True} if req['status'] == 'DONE' and missing(con, rid) else {})}
 
 
 def save(con, rid, data, *, guest_entry=None):
@@ -133,7 +140,8 @@ def _save(con, req, data, guest_entry):
     current = preview(con, req)
     if not isinstance(data.get('basis'), str) or data['basis'] != current['basis']:
         raise C.StaleError('수거 결과나 배정이 바뀌었습니다. 접수를 다시 열어 확인하세요.')
-    if req['status'] == 'DONE':
+    finished = req['status'] == 'DONE'
+    if finished and (guest_entry or not current.get('missing')):
         raise C.UserError('이미 모두 수거한 접수입니다.')
     day = data.get('collected_on')
     if not isinstance(day, str) or not C._date_ok(day) or day < '2020-01-01' or day > C.today_kst():
@@ -149,6 +157,8 @@ def _save(con, req, data, guest_entry):
     if added and data.get('labels_checked') is not True:
         raise LabelsNotChecked('이번 수거 수량만큼 실물 배출표를 확인해 주세요.')
     remaining = sum(item['qty_confirmed'] for item in results) - total
+    if finished and (remaining or not added):
+        raise C.UserError('완료된 접수에는 빠진 수거분만 더할 수 있습니다. 현장 확인 수량을 늘린 만큼 이번 수거 개수를 입력해 주세요.')
     outcome = 'DONE' if total and remaining == 0 else 'PARTIAL' if total else 'NOT_COLLECTED'
     reason = data.get('reason', '')
     affected = closed_dates(con, req, day)
@@ -192,7 +202,8 @@ def _save(con, req, data, guest_entry):
         WHERE a.request_id=? AND b.work_date>?""", (rid, day))
     _refresh_status(con, rid, earlier_day=bool(later))
     kept = bool(later and C.one(con, 'SELECT 1 AS x FROM active_assignment WHERE request_id=?', (rid,)))
-    con.execute('UPDATE request SET completed_at=?,updated_at=? WHERE id=?', (at, imported, rid))
+    done_at = max(at, req['completed_at'] or at) if finished else at  # 앞선 날의 빠진 수거분을 더해도 끝낸 날은 그대로
+    con.execute('UPDATE request SET completed_at=?,updated_at=? WHERE id=?', (done_at, imported, rid))
     counts = label_auto.sync(con, [rid], required_visit=(event_id, added) if added else None)
     response = {'id': rid, 'req_ver': version, 'status': outcome, 'collected_on': day, 'added': added, 'total': total,
                 'labels_assigned': counts['new_assigned'], 'labels_pending': counts['pending']}

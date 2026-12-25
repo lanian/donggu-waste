@@ -353,6 +353,9 @@ def redispatched_visit_shows_address_again(browser, url):
             await C.addEvent(s, 'FIELD_MEMO', { text: '가상 두 번째 메모' });
             await C.addEvent(s, 'ITEM_RESULT', { line_id: line, qty_confirmed: 2, qty_collected: 1, reason: 'NOT_PUT_OUT' });
             await C.addEvent(s, 'ATTEMPT', { outcome: 'NOT_COLLECTED' }); }""", {"id": rid(1), "line": again["items"][0]["line_id"]})
+        counts = [e for e in memory_state(page)["events"] if e["kind"] == "ITEM_RESULT" and e["request_id"] == rid(1)]
+        ok(counts[-1]["body"].get("counted_from") == {"qty": 1, "seq": max(e["seq"] for e in memory_state(page)["events"] if e["kind"] == "ATTEMPT" and e["request_id"] == rid(1) and e["seq"] < counts[-1]["seq"])},
+           "새 방문의 수량 기록은 목록의 앞 수거분 1개와 앞 방문 다음 순번부터 셌다고 적음")
         scan_list(page, today, [again, ended, waiting], 2, released=False)
         ok(names(page)["1"] == shown, "새 결과가 아직 PC에 반영되지 않았으면 그대로")
         done = {k: v for k, v in again.items() if k != "redispatched"}

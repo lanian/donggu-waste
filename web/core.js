@@ -5,6 +5,7 @@ import * as M from './map.js';
 import * as NAV from './nav.js';
 import * as P from './proto.js';
 import * as S from './store.js';
+import { countedFrom } from './fees.js';
 import { BUILTIN_FEES } from './fees-data.js';
 
 const BACKUP_WARN_MS = 24 * 3600 * 1000; // 단독 모드: 마지막 백업 후 24시간 지나면 경고
@@ -381,6 +382,7 @@ const workerName = () => (typeof st?.worker === 'string' ? st.worker.trim() : ''
 const withWorker = (body) => (workerName() ? { ...body, worker: workerName() } : body);
 async function addEvent(stop, kind, body) {
   if (!st) throw Object.assign(new Error('잠겨 있습니다'), { code: 'LOCKED' });
+  if (kind === 'ITEM_RESULT') body = { ...body, counted_from: countedFrom(stop, body.line_id, st.events) };
   st.seq += 1;
   st.events.push({
     event_id: crypto.randomUUID(), seq: st.seq, gen: F.ensureGen(st), request_id: stop.request_id,

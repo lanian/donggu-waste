@@ -1,6 +1,6 @@
 // PC 화면: 결과·사진 가져오기·충돌함·단독 휴대폰 옮기기
 import { Collector } from '/web/proto.js';
-import { CONTACT, NOTICE, NO_PHOTO, REASON, SMS_T, STATUS, STICKER, api, boot, btn, can, canOpen, cell, chip, fmtPhone, grid, h, kst, md, pagehead, post, promptDlg, sessionOwner, sortable, statusChip, toast, wrap } from '../core.js';
+import { CONTACT, NOTICE, NO_PHOTO, REASON, SMS_T, STATUS, STICKER, api, boot, btn, can, canOpen, cell, chip, confirmDlg, fmtPhone, grid, h, kst, md, pagehead, post, promptDlg, sessionOwner, sortable, statusChip, toast, wrap } from '../core.js';
 import { loadJsQR } from '../widgets.js';
 import { refreshBadges } from './home.js';
 import { guestWorkCard } from './guest-work.js';
@@ -151,6 +151,20 @@ async function screenResults() {
     (r.failed || []).forEach((f) => toast(`${EVENT_KIND[f.kind] || f.kind}: ${f.error}`, true));
     loadConf(); refreshBadges(true);
   });
+  // 이미 수거한 수량을 이 기록의 수량으로 바꾸는 반영은 숫자를 보이고 한 번 더 확인받는다(서버가 409와 replace로 알린다)
+  const applyOne = (c, why) => wrap(async () => {
+    const body = { action: 'APPLY', reason: why.value };
+    let r;
+    try { r = await post('conflicts/' + c.event_id, body); }
+    catch (e) {
+      const change = e.data?.replace;
+      if (!change) throw e;
+      if (!await confirmDlg(`이미 수거한 ${change.from}개를 ${change.to}개로 바꿀까요?`, e.message, { ok: `${change.to}개로 바꾸기`, danger: true,
+        more: [h('p', { class: 'muted small' }, '수수료와 배출표도 바뀐 수량에 맞춰 다시 계산합니다.')] })) return;
+      r = await post('conflicts/' + c.event_id, { ...body, replace: true });
+    }
+    toast('반영했습니다'); closedToast(r.closed_dates); loadConf(); refreshBadges(true);
+  });
   const loadConf = wrap(async () => {
     const mine = ++confGeneration;
     let all;
@@ -188,7 +202,7 @@ async function screenResults() {
           h('td', {}, EVENT_KIND[c.kind] || c.kind), h('td', {}, c.kind === 'CORRECTION' ? correctionBody(c) : eventBody(c.kind, c.body_json, c.line_name)), h('td', { class: 'nowrap' }, kst(c.device_ts)),
           h('td', {}, c.conflict_reason, c.warning ? h('div', {}, chip(c.warning, 'warn')) : null,
             c.kind === 'UNLOAD' ? h('div', { class: 'muted small' }, c.unload_crew ? `반영하면 ${c.unload_crew}의 하차로 기록` : '팀을 알 수 없음 — [일일 마감]의 하차 기록에 직접 입력한 뒤 거부') : null),
-          h('td', {}, h('span', { class: 'row' }, why, btn('반영', wrap(async () => { const r = await post('conflicts/' + c.event_id, { action: 'APPLY', reason: why.value }); toast('반영했습니다'); closedToast(r.closed_dates); loadConf(); refreshBadges(true); }), 'small'),
+          h('td', {}, h('span', { class: 'row' }, why, btn('반영', applyOne(c, why), 'small'),
             btn('거부', wrap(async () => { await post('conflicts/' + c.event_id, { action: 'REJECT', reason: why.value }); toast('거부로 기록했습니다'); loadConf(); refreshBadges(true); }), 'small danger')))));
       });
     }

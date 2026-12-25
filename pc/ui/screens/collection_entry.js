@@ -11,6 +11,8 @@ export function unchangedCollectionItems(items, original) {
 export function collectionButton(request, { path = 'requests', current = () => true, before, after, shortcut } = {}) {
   const owner = sessionOwner();
   const alive = () => owner === sessionOwner() && !!boot?.me && button.isConnected && current();
+  // 완료된 접수라도 충돌함에 빠진 수거분이 기다리면 입력할 수 있다
+  const finished = request.status === 'DONE' && !request.collection?.missing;
   const panel = h('div', { id: `collection-${uuid()}`, hidden: true });
   const feedback = h('div', { class: 'collection-feedback', 'aria-live': 'polite' });
   let editor = null, opener;
@@ -26,7 +28,7 @@ export function collectionButton(request, { path = 'requests', current = () => t
   const refresh = async (result) => {
     try {
       await after?.(result, owner);
-      if (alive()) { feedback.replaceChildren(); setDisabled(result.status === 'DONE' || request.status === 'DONE'); }
+      if (alive()) { feedback.replaceChildren(); setDisabled(result.status === 'DONE' || finished); }
     } catch (error) {
       if (!alive()) return;
       setDisabled(true);
@@ -60,10 +62,10 @@ export function collectionButton(request, { path = 'requests', current = () => t
       setExpanded(true);
       editor.querySelector('h3').focus();
     } catch (error) { if (alive()) toast(error.message, true); }
-    finally { if (alive()) setDisabled(request.status === 'DONE'); }
+    finally { if (alive()) setDisabled(finished); }
   }
   const button = btn('수거 처리', open, 'primary small', { 'aria-expanded': 'false', 'aria-controls': panel.id,
-    disabled: request.status === 'DONE' || !request.collection?.lines?.length });
+    disabled: finished || !request.collection?.lines?.length });
   if (shortcut) {
     shortcut.onclick = open;
     shortcut.disabled = button.disabled;
@@ -237,6 +239,7 @@ function collectionForm(request, path, parentAlive, owner, before, collapse, aft
     h('p', {}, h('strong', {}, request.receipt_no), ` · ${request.dong || '동 미지정'}`),
     h('p', { class: 'muted' }, '휴대폰과 PC의 행 번호는 다를 수 있습니다. 같은 접수번호에서 품목명·규격·단위를 맞추고, 입력 후 누적을 휴대폰의 목표 누적과 대조하세요.'),
     h('p', { class: 'notice info collection-comparison' }, '휴대폰 기준 이전 수거와 PC의 이전 수거가 같은지 확인하세요. 이미 입력했거나 결과를 가져온 수량은 다시 추가하지 마세요. 기준이 다르면 수거 이력을 먼저 대조하세요.'),
+    info.missing ? h('p', { class: 'notice warn' }, '충돌함에서 기다리는 수거분이 빠진 채 완료된 접수입니다. 현장 확인 수량을 빠진 만큼 늘리고 그 개수를 이번 수거 개수에 입력하세요. 저장한 뒤 충돌함의 기록은 거부하세요.') : null,
     editors);
   day.addEventListener('change', refreshStock);
   editors.append(h('label', { class: 'f' }, '실제 수거일', day),

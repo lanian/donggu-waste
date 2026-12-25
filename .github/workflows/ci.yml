@@ -329,6 +329,7 @@ jobs:
           - test_pc_report_presentation
           - test_reports_labels_e2e
           - test_label_usage_ui
+          - test_conflict_counts_ui
           - test_official_forms_ui
           - test_official_forms_e2e
           - test_mobile_cleanup

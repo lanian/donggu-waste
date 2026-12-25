@@ -9,7 +9,7 @@ import { createRequire } from 'node:module';
 import * as P from '../web/proto.js';
 import { BUILTIN_FEES } from '../web/fees-data.js';
 import * as F from '../web/field.js';
-import { deriveStop, labelsUnchecked, needsFeeNotice, feeExtra, applyReduction } from '../web/fees.js';
+import { countedFrom, deriveStop, labelsUnchecked, needsFeeNotice, feeExtra, applyReduction } from '../web/fees.js';
 import { loadedSince } from '../web/final-unload.js';
 import { tilesForBbox, isAllowedMapUrl, bboxAround, prefetchTiles, DONGGU_BBOX } from '../web/map.js';
 import * as NAV from '../web/nav.js';
@@ -863,6 +863,14 @@ print(json.dumps({"c": c, "py": [[s.get("redispatched"), s.get("finished")] for 
   const second = [...r1, ev(7, 'ITEM_RESULT', { line_id: 'b1', qty_confirmed: 1, qty_collected: 1 }), ev(8, 'ATTEMPT', { outcome: 'PARTIAL' }, '2b3c4d5e-0000-4000-8000-000000000000')];
   const thrice = day2('2b3c4d5e'); F.carryOver(added2, thrice, second, { releasedSeq: 8 });
   const none = [...second, ev(9, 'ITEM_RESULT', { line_id: 'a1', qty_confirmed: 3, qty_collected: 1 }), ev(10, 'ATTEMPT', { outcome: 'PARTIAL' })];
+  // 수량 기록에 싣는 '어디서부터 셌는지': 목록의 앞 수거분, 그 방문이 시작된 순번, 이어 센 앞 기록
+  const from = (stop, events) => countedFrom(stop, 'a1', events);
+  const cont = [...r1, ev(7, 'ITEM_RESULT', { line_id: 'a1', qty_confirmed: 3, qty_collected: 2 }, 'c0c0c0c0-1111')];
+  const one = r1.filter((e) => e.kind === 'ITEM_RESULT').pop();
+  ok(JSON.stringify(from(day1().stops[0], [])) === '{"qty":0,"seq":0}' && from(day1().stops[0], r1).id === one.event_id.slice(0, 8)
+    && JSON.stringify(from(back.stops[0], r1)) === `{"qty":2,"seq":${back.stops[0].since_seq}}` && from(back.stops[0], cont).id === 'c0c0c0c0'
+    && from({ ...back.stops[0], pc_collection_ver: 5 }, cont).id === undefined && from(day1().stops[0], [ev(1, 'ITEM_RESULT', { line_id: 'zz' })]).id === undefined,
+    '수량 기록이 이어 센 앞 수거분·순번·앞 기록을 적고, 앞 방문·다른 품목·PC 입력 전의 기록은 이어 세지 않음');
   ok(thrice.stops[0].since_seq === 8 && loadedSince(thrice.stops[0], none, r1), '두 번 다시 배차한 사이에 더한 품목을 실은 것도 하차할 짐으로 셈');
 }
 
