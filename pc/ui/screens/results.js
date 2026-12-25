@@ -1,6 +1,6 @@
 // PC 화면: 결과·사진 가져오기·충돌함·단독 휴대폰 옮기기
 import { Collector } from '/web/proto.js';
-import { CONTACT, NOTICE, NO_PHOTO, REASON, SMS_T, STATUS, STICKER, api, boot, btn, can, cell, chip, fmtPhone, grid, h, kst, pagehead, post, promptDlg, sessionOwner, sortable, statusChip, toast, wrap } from '../core.js';
+import { CONTACT, NOTICE, NO_PHOTO, REASON, SMS_T, STATUS, STICKER, api, boot, btn, can, canOpen, cell, chip, fmtPhone, grid, h, kst, md, pagehead, post, promptDlg, sessionOwner, sortable, statusChip, toast, wrap } from '../core.js';
 import { loadJsQR } from '../widgets.js';
 import { refreshBadges } from './home.js';
 import { guestWorkCard } from './guest-work.js';
@@ -13,6 +13,10 @@ const IMP_LABEL = { applied: '반영', skipped_duplicate: '중복 건너뜀', co
   already: '이미 회수', ignored: '반영하지 않은 기록', unloads: '하차', hash_mismatch: '해시 불일치', unexpected: '결과보다 먼저 온 사진', purged: '파기 자료 제외', seq_reused: '순번 겹침(반영·확인만)', stored_other: '기타 기록 보관', requests: '접수', events: '기록', unloads_applied: '하차' };
 const impSummary = (r) => Object.entries(r || {}).filter(([k, v]) => IMP_LABEL[k] && typeof v === 'number' && v).map(([k, v]) => `${IMP_LABEL[k]} ${v}`).join(' · ') || '변경 없음';
 const IMP_KIND = { RESULT: '결과', PHOTO: '사진', SOLO: '단독 옮김', PC: 'PC 수거 입력' };
+// 반영한 결과가 이미 마감한 날의 숫자를 바꾼 경우: 그날 일일 마감에서 '마감 후 수정'을 보고 다시 마감해야 한다
+const closedNotice = (dates) => (dates?.length ? h('div', { class: 'notice warn small' }, ...dates.flatMap((d, i) => [i ? ', ' : null,
+  canOpen('close') ? h('a', { href: '#/close?date=' + d }, md(d)) : md(d)]), '은 이미 마감됨 — 일일 마감에서 바뀐 내용을 확인하고 다시 마감하세요.') : null);
+const closedToast = (dates) => { if (dates?.length) toast(`${dates.map(md).join(', ')}은 이미 마감됨 — 일일 마감에서 다시 마감하세요`, true); };
 async function screenResults() {
   const screen = h('div');
   const owner = sessionOwner(), username = boot.me.username;
@@ -80,7 +84,7 @@ async function screenResults() {
       h('td', {}, err ? h('span', { class: 'err' }, err) : [r.duplicate_file ? chip('이미 가져온 파일 (변경 없음)', 'neutral') : null, impSummary(r),
         r.labels_pending ? h('div', { class: 'notice warn small' }, `가져올 때 배출표 ${r.labels_pending}장 미확정 · 기록 보관 · `,
           h('a', { href: '#/labels' }, '현재 배정 상태 확인')) : null,
-        r.seq_reused ? h('div', { class: 'notice warn small' }, `휴대폰 복원으로 순번이 겹친 기록 ${r.seq_reused}건 — 반영했고 확인만 하면 됩니다.`) : null]),
+        r.seq_reused ? h('div', { class: 'notice warn small' }, `휴대폰 복원으로 순번이 겹친 기록 ${r.seq_reused}건 — 반영했고 확인만 하면 됩니다.`) : null, closedNotice(r.closed_dates)]),
       h('td', {}, code));
     runBody.prepend(tr);
     if (canReviewField && !isPhoto && r && r.import_id && !err) {
@@ -143,7 +147,7 @@ async function screenResults() {
       lead: [h('p', {}, action === 'APPLY' ? '같은 사유로 기록마다 반영합니다. 반영할 수 없는 기록은 건너뛰고 알려 줍니다.' : '같은 사유로 모두 거부합니다. 원 기록은 남습니다.')] });
     if (!why) return;
     const r = await post('conflicts/bulk', { action, reason: why, [what]: id });
-    toast(`${r.resolved}건 ${action === 'APPLY' ? '반영' : '거부'}했습니다`);
+    toast(`${r.resolved}건 ${action === 'APPLY' ? '반영' : '거부'}했습니다`); closedToast(r.closed_dates);
     (r.failed || []).forEach((f) => toast(`${EVENT_KIND[f.kind] || f.kind}: ${f.error}`, true));
     loadConf(); refreshBadges(true);
   });
@@ -184,7 +188,7 @@ async function screenResults() {
           h('td', {}, EVENT_KIND[c.kind] || c.kind), h('td', {}, c.kind === 'CORRECTION' ? correctionBody(c) : eventBody(c.kind, c.body_json)), h('td', { class: 'nowrap' }, kst(c.device_ts)),
           h('td', {}, c.conflict_reason, c.warning ? h('div', {}, chip(c.warning, 'warn')) : null,
             c.kind === 'UNLOAD' ? h('div', { class: 'muted small' }, c.unload_crew ? `반영하면 ${c.unload_crew}의 하차로 기록` : '팀을 알 수 없음 — [일일 마감]의 하차 기록에 직접 입력한 뒤 거부') : null),
-          h('td', {}, h('span', { class: 'row' }, why, btn('반영', wrap(async () => { await post('conflicts/' + c.event_id, { action: 'APPLY', reason: why.value }); toast('반영했습니다'); loadConf(); refreshBadges(true); }), 'small'),
+          h('td', {}, h('span', { class: 'row' }, why, btn('반영', wrap(async () => { const r = await post('conflicts/' + c.event_id, { action: 'APPLY', reason: why.value }); toast('반영했습니다'); closedToast(r.closed_dates); loadConf(); refreshBadges(true); }), 'small'),
             btn('거부', wrap(async () => { await post('conflicts/' + c.event_id, { action: 'REJECT', reason: why.value }); toast('거부로 기록했습니다'); loadConf(); refreshBadges(true); }), 'small danger')))));
       });
     }

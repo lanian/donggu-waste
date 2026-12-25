@@ -13,8 +13,9 @@ import zlib
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 import dgproto as P
-from dgpc import store as _store, area, label_auto, peer_numbers
-from dgpc.core import ACTOR, UserError, _after_close, _date_ok, _int_clamp, _num, _sane_ts, audit, norm_phone, now, one, require_current_crew, rows, today_kst, tx
+from dgpc import store as _store, area, collection, label_auto, peer_numbers
+from dgpc.core import (ACTOR, UserError, _after_close, _date_ok, _int_clamp, _num, _sane_ts, audit, close_info, norm_phone, now, one, require_current_crew,
+                       rows, today_kst, tx)
 from dgpc.derive import FINAL, derive, restore_unassigned_status
 from dgpc.devices import _open_from_device, _require_active_device, crew_at_import
 from dgpc.fees import fee_rows, fee_state
@@ -58,6 +59,34 @@ CORRECTABLE = ("name", "phone", "address", "spot_note", "planned_date")
 CANCELLED_OK_KINDS = ("CONTACT", "DIAL_INTENT", "PHOTO_META", "ARRIVE", "SMS_INTENT", "NAV_INTENT")
 
 
+# 예정일의 건수·상태·금액을 바꾸는 기록. 사진·연락·도착·위치만 온 파일은 마감한 날의 숫자를 바꾸지 않는다
+LEDGER_KINDS = ("FIELD_INTAKE", "FIELD_ITEM_ADD", "ITEM_RESULT", "ATTEMPT", "REVISIT_APPT")
+
+
+def _collected_days(con, rids) -> dict:
+    """접수별 {실제 수거일: {(품목 줄, 실물 확인 대기 여부): 수거 개수}}."""
+    out = {rid: {} for rid in rids if rid}
+    for rid, trace in collection.read_traces(con, [{"id": rid} for rid in out]).items():
+        for s in trace["segments"]:
+            day, key = out[rid].setdefault(s["date"], {}), (s["line_id"], bool(s.get("unchecked")))
+            day[key] = day.get(key, 0) + s["qty"]
+    return out
+
+
+def _mark_closed(con, before: dict, planned: dict, noted: set, **detail):
+    """결과 반영으로 마감한 날의 대장이 바뀌었으면 그날 '마감 후 수정'에 접수·날짜마다 한 번 남긴다(다시 마감할 때까지 공유 마감도 STALE).
+    before: 반영 전 실제 수거일별 수거량(반영한 접수 모두), planned: 예정일의 숫자를 바꾼 접수 → 반영 전 예정일."""
+    after = _collected_days(con, before)
+    for rid, old in before.items():
+        days = sorted(d for d in old.keys() | after[rid].keys() if d and old.get(d) != after[rid].get(d))
+        if rid in planned:
+            days += [planned[rid], one(con, "SELECT planned_date FROM request WHERE id=?", (rid,))["planned_date"]]
+        for day in dict.fromkeys(days):
+            if day and (rid, day) not in noted and close_info(con, day):
+                noted.add((rid, day))
+                audit(con, "request", rid, "RESULT_LATE", {**detail, "after_close": day})
+
+
 def _duplicate_result(prev):
     summary = json.loads(prev["summary_json"] or "{}")
     if summary.get("failed"):
@@ -90,8 +119,10 @@ def import_result(con, data: bytes, channel: str = "MAIL", prepared: dict | None
     counts = {"applied": 0, "skipped_duplicate": 0, "conflict": 0, "photos_expected": 0}
     touched, attempted, located = set(), set(), set()  # 이번 파일에서 결과(ATTEMPT)·위치(LOCATION_FIX)가 실제 반영된 접수
     late = {}  # 이미 끝난 접수의 판정(접수마다 한 번): 같은 방문의 기록이 반영과 충돌로 갈리지 않게
+    planned, closed = {}, set()  # 예정일의 숫자를 바꾼 접수 → 반영 전 예정일, '마감 후 수정'에 남긴 (접수, 마감한 날)
     with tx(con):
         _require_active_device(con, dev_id)
+        before = _collected_days(con, {str(ev.get("request_id") or "") for ev in payload.get("events", []) if isinstance(ev, dict)})
         con.execute("INSERT INTO result_import (id, channel, device_id, package_sha256, imported_at, summary_json, release_code) VALUES (?,?,?,?,?,NULL,?)",
                     (imp, channel, dev_id, sha, now(), release))
         # 휴대폰 기록 세대(v0.13, 백업 복원마다 새 세대): 결과 파일 머리 "gens" = [[세대, 그 세대 첫 번호], …] (없으면 받은 가장 작은 번호)
@@ -142,7 +173,7 @@ def import_result(con, data: bytes, channel: str = "MAIL", prepared: dict | None
             ev.setdefault("request_id", "")
             if not isinstance(ev.get("body"), dict):
                 ev["body"] = {}
-            req = one(con, "SELECT status, req_ver, origin_device, pii_purged_at FROM request WHERE id=?", (ev["request_id"],))
+            req = one(con, "SELECT status, req_ver, origin_device, pii_purged_at, planned_date FROM request WHERE id=?", (ev["request_id"],))
             if (req and req["pii_purged_at"]) or (not req and _store.restored_purge(con, ev["request_id"])):
                 # 이미 파기한 접수는 늦은 기록으로 되살리지 않는다. 순번·이벤트 ID는 받아 두어 재전송과 수신 확인을 유지한다.
                 insert_event(ev, ev["request_id"], ev.get("assign_ver") or 0, ev.get("base_req_ver"), ev["kind"],
@@ -159,6 +190,7 @@ def import_result(con, data: bytes, channel: str = "MAIL", prepared: dict | None
                             _field_request(con, ev["request_id"], ev["body"], dev_id, ev.get("device_ts"))
                         counts["field_intakes"] = counts.get("field_intakes", 0) + 1
                         touched.add(ev["request_id"])
+                        planned.setdefault(ev["request_id"], None)
                     except UserError as e:
                         reason = f"현장 접수 확인 필요: {e}"
                         counts["review"] = counts.get("review", 0) + 1
@@ -226,6 +258,8 @@ def import_result(con, data: bytes, channel: str = "MAIL", prepared: dict | None
                 counts["photos_expected"] += 1
             if not reason:
                 touched.add(ev["request_id"])
+                if ev["kind"] in LEDGER_KINDS and (ev["kind"] != "REVISIT_APPT" or ev["body"].get("date") != req["planned_date"]):
+                    planned.setdefault(ev["request_id"], req["planned_date"])
                 if ev["kind"] == "ATTEMPT":
                     attempted.add(ev["request_id"])
                 if ev["kind"] == "LOCATION_FIX":
@@ -268,7 +302,8 @@ def import_result(con, data: bytes, channel: str = "MAIL", prepared: dict | None
         # 파일 날짜는 회수 출처를 대조할 때만 쓴다. 접수별 갱신본·전송 이력을 대신하지 않는다.
         work_date = payload.get("work_date")
         audit(con, "import", imp, "RESULT", {**counts, **({"work_date": work_date} if _date_ok(work_date) else {})})
-    return {**counts, "release_code": release, "import_id": imp}
+        _mark_closed(con, {rid: before.get(rid, {}) for rid in touched}, planned, closed, source="휴대폰 결과")
+    return {**counts, "release_code": release, "import_id": imp, **({"closed_dates": sorted({day for _, day in closed})} if closed else {})}
 
 
 def _note_gen(con, dev_id: str, gen: str, start: int):
@@ -522,7 +557,10 @@ def list_conflicts(con, include_resolved=False):
     return out
 
 
-def resolve_conflict(con, event_id: str, action: str, reason: str):
+def resolve_conflict(con, event_id: str, action: str, reason: str, closed: set | None = None) -> list[str]:
+    """충돌 기록 하나를 반영·거부한다. 반영으로 숫자가 바뀐 마감한 날을 돌려준다.
+    closed: 한꺼번에 처리할 때 이미 '마감 후 수정'에 남긴 (접수, 마감한 날) — 접수·날짜마다 한 번만 남긴다."""
+    closed = set() if closed is None else closed
     e = one(con, "SELECT * FROM result_event WHERE event_id=?", (event_id,))
     if not e or e["apply_status"] != "CONFLICT":
         raise UserError("처리할 충돌 기록이 없습니다.")
@@ -537,6 +575,8 @@ def resolve_conflict(con, event_id: str, action: str, reason: str):
     if not isinstance(body, dict):
         body = {}
     with tx(con):
+        old = one(con, "SELECT planned_date FROM request WHERE id=?", (e["request_id"],)) or {"planned_date": None}
+        before = _collected_days(con, [e["request_id"]]) if action == "APPLY" and e["kind"] in LEDGER_KINDS else {}
         if action == "APPLY" and (one(con, "SELECT 1 AS x FROM request WHERE id=? AND pii_purged_at IS NOT NULL", (e["request_id"],))
                                   or _store.restored_purge(con, e["request_id"])):
             raise UserError("개인정보가 파기된 접수는 현장 기록을 반영할 수 없습니다. [거부]로 정리하세요.")
@@ -581,6 +621,10 @@ def resolve_conflict(con, event_id: str, action: str, reason: str):
         audit(con, "event", event_id, "RESOLVE_" + action, {"reason": reason.strip(), "kind": e["kind"], **({"request": e["request_id"]} if e["request_id"] else {})})
         if e["request_id"] and action == "APPLY":
             label_auto.sync(con, [e["request_id"]])
+        if before:
+            same = e["kind"] == "REVISIT_APPT" and body.get("date") == old["planned_date"]  # 시간만 정한 약속
+            _mark_closed(con, before, {} if same else {e["request_id"]: old["planned_date"]}, closed, reason=reason.strip()[:200])
+    return sorted({day for _, day in closed})
 
 
 def resolve_conflicts_bulk(con, action: str, reason: str, request_id: str = "", import_id: str = "") -> dict:
@@ -595,18 +639,18 @@ def resolve_conflicts_bulk(con, action: str, reason: str, request_id: str = "", 
     evs = rows(con, f"SELECT event_id, kind FROM result_event WHERE {col}=? AND apply_status='CONFLICT' ORDER BY device_ts, device_seq", (request_id or import_id,))
     if not evs:
         raise UserError("처리할 충돌 기록이 없습니다.")
-    done, failed = 0, []
+    done, failed, closed = 0, [], set()
     with tx(con):
         for e in evs:
             try:
                 with tx(con):
-                    resolve_conflict(con, e["event_id"], action, reason)
+                    resolve_conflict(con, e["event_id"], action, reason, closed)
                 done += 1
             except UserError as ex:
                 failed.append({"event_id": e["event_id"], "kind": e["kind"], "error": str(ex)})
         audit(con, "event", request_id or import_id, "RESOLVE_BULK_" + action, {"reason": reason.strip(), "count": done, "failed": len(failed),
                                                                               "by": "request" if request_id else "import"})
-    return {"resolved": done, "failed": failed}
+    return {"resolved": done, "failed": failed, "closed_dates": sorted({day for _, day in closed})}
 
 
 # ------------------------------------------------------------------ 휴대폰(PC 연결 방식)의 현장 접수·정정 요청·취소 요청

@@ -1,11 +1,12 @@
 """가상 목록·서명 결과를 실제 PC 서버로 반입해 팀별 회수 근거를 검증."""
+import socket
 import uuid
 import unittest
 from unittest.mock import patch
 
 from test_pc import Phone
 from test_label_usage_api import UsageHTTPCase
-from dgpc import core as C, finance, service as S
+from dgpc import core as C, finance, peer_close, peer_sync, service as S
 from dgpc.pc_collection import save as save_pc_collection
 import dgproto as P
 
@@ -132,6 +133,66 @@ class TeamRecoveryTest(UsageHTTPCase):
         row = self.team_row(crew)
         self.assertEqual((row["receipt_status"], row["applied"]), ("UNSENT", 2),
                          "교체 단말의 수신 상태와 이전 단말에서 실제 반영한 결과를 분리")
+
+    def test_results_applied_after_close_mark_each_closed_day_once(self):
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        peer_sync.configure(self.con, {"enabled": True, "label": "가상 동 PC", "scope": "충장동", "host": "127.0.0.1", "port": port})
+        self.receive_collection_stock()
+        crew, phone = self.team("가상 늦은 결과 팀")
+        _, stranger = self.team("가상 다른 팀")
+        (late, line), (single, _), (many, extra) = (self.request() for _ in range(3))
+        _, stops, _ = self.send(DAY, self.plan(DAY, crew, late, single, many), phone)
+        stops = {s["request_id"]: s for s in stops}
+
+        def edits(day=DAY):
+            return [(e["request_id"], e["action"], e["reason"]) for e in S.day_summary(self.con, day)["post_close_edits"]]
+
+        def shared(day=DAY):
+            return next(d for d in peer_close.outbound(self.con, "*", want=[DAY, NEXT])["days"] if d["work_date"] == day)["state"]
+
+        def visit(device, request, line_id, qty, at):
+            stop = stops[request["id"]]
+            return [self.event(DAY, device, stop, "ITEM_RESULT", {"line_id": line_id, "qty_confirmed": 3, "qty_collected": qty}, at=at),
+                    self.event(DAY, device, stop, body={"outcome": "DONE" if qty == 3 else "PARTIAL", "labels_checked": True}, at=at)]
+
+        S.close_day(self.con, DAY)
+        self.assertEqual(S.get_request(self.con, late["id"])["planned_date"], NEXT)
+        # 사진·연락만 온 파일은 그날 대장의 건수·수량·금액을 바꾸지 않는다.
+        _, only_photo = self.upload(DAY, phone, self.event(DAY, phone, stops[late["id"]], "PHOTO_META", {
+            "photo_id": str(uuid.uuid4()), "phase": "AFTER", "sha256": "0" * 64, "bytes": 10}))
+        self.assertEqual((only_photo.get("closed_dates"), edits(), shared()), (None, [], "CLOSED"))
+
+        done = visit(phone, late, line, 3, "00:40")
+        data, result = self.upload(DAY, phone, *done)
+        self.assertEqual(result.get("closed_dates"), [DAY])
+        self.assertEqual(edits(), [(late["id"], "RESULT_LATE", "출처 휴대폰 결과")])
+        self.assertEqual(shared(), "STALE", "예정일을 옮긴 뒤라 숫자가 같아도 다시 마감하게 한다")
+        self.assertTrue(S.import_result(self.con, data)["duplicate_file"])
+        self.assertNotIn("closed_dates", self.upload(DAY, phone, *done, stamp=DAY + "T02:00:00Z")[1])
+        self.assertEqual(len(edits()), 1)
+
+        # 다시 마감한 뒤의 정정은 실제 수거일과 예정일에 한 번씩 남긴다.
+        S.close_day(self.con, DAY)
+        S.close_day(self.con, NEXT)
+        self.assertEqual((shared(), shared(NEXT)), ("CLOSED", "CLOSED"))
+        result = self.upload(DAY, phone, *visit(phone, late, line, 2, "00:50"), stamp=DAY + "T03:00:00Z")[1]
+        self.assertEqual(result["closed_dates"], [DAY, NEXT])
+        self.assertEqual((len(edits()), edits(NEXT)), (2, [(late["id"], "RESULT_LATE", "출처 휴대폰 결과")]))
+        self.assertEqual((shared(), shared(NEXT)), ("STALE", "STALE"))
+
+        # 충돌함에서 반영할 때도 같다. 한 접수를 한꺼번에 반영하면 날짜마다 한 줄이다.
+        one = visit(stranger, single, stops[single["id"]]["items"][0]["line_id"], 3, "01:00")
+        rest = visit(stranger, many, extra, 3, "01:10")
+        self.assertEqual(self.upload(DAY, stranger, *one, *rest, stamp=DAY + "T04:00:00Z")[1]["conflict"], 4)
+        self.assertEqual(len(edits()), 2)
+        first = self.post(f"conflicts/{one[0]['event_id']}", {"action": "APPLY", "reason": "가상 방문 확인"}, self.admin_cookie)[1]
+        self.assertEqual(first, {"ok": True, "closed_dates": []}, "수거를 확정하기 전에는 그날 대장이 그대로다")
+        second = self.post(f"conflicts/{one[1]['event_id']}", {"action": "APPLY", "reason": "가상 방문 확인"}, self.admin_cookie)[1]
+        self.assertEqual(second, {"ok": True, "closed_dates": [DAY]})
+        self.assertEqual(S.resolve_conflicts_bulk(self.con, "APPLY", "가상 일괄 확인", request_id=many["id"])["closed_dates"], [DAY])
+        self.assertEqual(edits()[2:], [(single["id"], "RESULT_LATE", "가상 방문 확인"), (many["id"], "RESULT_LATE", "가상 일괄 확인")])
 
     def test_other_date_team_and_old_revision_do_not_prove_current_recovery(self):
         crew, phone = self.team("가상 날짜·회차 팀")

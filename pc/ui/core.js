@@ -501,7 +501,7 @@ const wrap = (fn, msgEl) => async (...a) => {
 
 // ------------------------------------------------------------ 로그인
 const ACTION = { CREATE: '등록', UPDATE: '수정', REORDER: '순서 변경', CANCEL: '취소', LOCATION: '위치 지정', ASSIGN: '배정', LOGIN: '로그인', LOGIN_FAIL: '로그인 실패', PASSWORD: '비밀번호 변경',
-  PC_COLLECTION: '수거 결과 저장', COLLECTION_DATE: '수거로 예정일 실적 변경',
+  PC_COLLECTION: '수거 결과 저장', COLLECTION_DATE: '수거로 예정일 실적 변경', RESULT_LATE: '마감 뒤 휴대폰 결과 반영', REVENUE_DATE: '납부·지급일 세입 변경',
   CHECK_LABELS: '실물 배출표 확인',
   ACTIVE: '사용', DEACTIVATE: '중지', IMPORT: '가져오기', RESOLVE: '충돌 처리', VOID: '정정', CLOSE: '마감', RECEIPT: '수신 확인', BACKUP: '백업', RESTORE: '복원', PURGE: '사진 정리',
   CONFIRM: '배정 확정', PRINT: '배차표 인쇄', DISPLAY: 'QR 표시', SAVE: '저장', REGISTER: '휴대폰 등록', STATUS: '상태 변경', RESOLVE_APPLY: '충돌 반영', RESOLVE_REJECT: '충돌 거부',

@@ -325,6 +325,15 @@ def main():
             unload_row.get_by_role("button", name="반영", exact=True).click()
             expect(unload_row).to_have_count(0)
             assert [(row["crew_id"], row["weight_kg"]) for row in api(f"unloads?date={day}")] == [(crew["id"], 320)]
+            # 이미 마감한 날에 늦게 온 결과: 다시 마감할 날을 알리고 그날 마감 화면으로 보낸다.
+            api("close", {"date": day})
+            page.goto(url + "#/results")
+            page.reload()
+            late = upload_result({**upload, "buffer": phone.seal([intake(str(uuid.uuid4()))], day)})
+            assert late["closed_dates"] == [day], late
+            closed_note = page.locator("#import-run .imp-row .notice", has_text="은 이미 마감됨 — 일일 마감에서 바뀐 내용을 확인하고 다시 마감하세요.")
+            expect(closed_note.get_by_role("link")).to_have_attribute("href", "#/close?date=" + day)
+            page.screenshot(path=str(evidence / "closed-day-notice.png"), full_page=True)
             assert not errors, errors
             print("PASS: real encrypted file/QR FIELD_INTAKE/FIELD_ITEM_ADD, conflict, duplicate, history retry, failed file, stale reads/session, FIELD role")
         finally:
