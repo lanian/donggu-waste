@@ -75,7 +75,7 @@ def reclose_days(con, since: str, until: str) -> list[str]:
     office = _peer.local(con)
     dong = office["scope"] if office and office["scope"] != "*" else None
     edited = {r["d"] for r in rows(con, """SELECT DISTINCT a.after_close AS d FROM audit_log a
-        WHERE a.after_close BETWEEN ? AND ? AND a.entity IN ('request','payment','refund')
+        WHERE a.after_close BETWEEN ? AND ? AND +a.entity IN ('request','payment','refund')  -- +: 종류 색인 대신 '마감 후 수정' 색인으로 찾는다
         AND a.id>COALESCE((SELECT MAX(c.id) FROM audit_log c WHERE c.entity='day' AND c.entity_id=a.after_close AND c.action='CLOSE'),0)
         AND (? IS NULL OR EXISTS (SELECT 1 FROM request r WHERE r.dong=? AND r.id=CASE WHEN a.entity='request' THEN a.entity_id
             ELSE json_extract(a.detail,'$.request') END))""", (since, until, dong, dong))}

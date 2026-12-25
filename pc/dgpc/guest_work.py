@@ -487,6 +487,7 @@ def prepare_intake(con, entry, work_date, origin, *, request_id=None, received_a
     def save():
         rid = request_id or str(uuid.uuid4())
         results._field_request(con, rid, data, origin, device_ts=received_at)
+        results._mark_closed(con, {rid: {}}, {rid: None}, set(), source="현장 업무 QR 결과")
         return rid
 
     detail = f"{name} · {phone} · {address} {dong} · {description}"

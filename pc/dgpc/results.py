@@ -36,7 +36,9 @@ def _refresh_status(con, rid, new_attempt: bool = True, new_location: bool = Fal
     new = r["status"]
     assigned = bool(one(con, "SELECT 1 AS x FROM active_assignment WHERE request_id=?", (rid,)))
     stale_outcome = not new_attempt and assigned
-    if earlier_day and assigned and st["outcome"] in FINAL - {"DONE"} and st["remaining_total"]:
+    if earlier_day and assigned and not new_attempt:
+        pass  # 충돌함에서 어제 방문의 품목 기록만 먼저 반영한 때: 오늘 방문은 아직 시작하지 않았다
+    elif earlier_day and assigned and st["outcome"] in FINAL - {"DONE"} and st["remaining_total"]:
         con.execute("UPDATE request SET completed_at=?, updated_at=? WHERE id=?", (_sane_ts(st["outcome_ts"]) or now(), now(), rid))
     elif st["outcome"] in FINAL and not stale_outcome:
         new = st["outcome"]
@@ -357,9 +359,24 @@ def _result_crew(con, e) -> dict | None:
         WHERE s.request_id=? ORDER BY b.created_at DESC, b.rowid DESC LIMIT 1""", (e["request_id"],))
 
 
+def _newer_dispatch(con, rid: str, last: dict, owner: dict | None, events: list, dev_id: str, crew_id: str | None) -> bool:
+    """이 기록이 반영된 마지막 결과(last)보다 나중에 다른 팀에 배차한 방문의 것인지: 그 결과를 반영한 뒤에 확정했거나 수거일이 더 뒤인 목록을 이 휴대폰으로 보냈다.
+    갱신본 번호는 날마다 1부터라 같은 번호의 목록이 여럿이면 모두 그래야 한다. 하나라도 확인되지 않으면 False."""
+    applied_at = last["resolved_at"] or last["imported_at"]
+    seen = one(con, """SELECT MAX(b.work_date) AS d FROM assignment_stop s JOIN assignment_batch b ON b.id=s.batch_id
+        WHERE s.request_id=? AND b.crew_id=? AND b.assign_ver=?""", (rid, owner["id"] if owner else "", last["assign_ver"]))["d"]
+    for ver in {e["assign_ver"] for e in events}:
+        sent = rows(con, """SELECT DISTINCT b.work_date, b.created_at FROM transfer_bundle t JOIN assignment_batch b ON b.id=t.batch_id
+            JOIN assignment_stop s ON s.batch_id=b.id WHERE t.device_id=? AND b.crew_id=? AND b.assign_ver=? AND s.request_id=?""", (dev_id, crew_id, ver, rid))
+        if not sent or not all(b["created_at"] > applied_at or (seen and b["work_date"] > seen) for b in sent):
+            return False
+    return True
+
+
 def _late_result(con, rid: str, status: str, events: list, dev_id: str, crew_id: str | None) -> str | None:
     """최종 결과가 이미 반영돼 배정이 풀린 접수에 온 이 파일의 기록으로 그 결과를 바꾸면 안 되는 이유(없으면 None).
     같은 휴대폰·세대의 기록은 순번으로 앞뒤가 가려지므로 그대로 받는다. 다른 휴대폰의 기록은 같은 팀이 더 나중에 적은 것만 받는다.
+    다른 팀의 것은 남은 물건이 있고 그 결과보다 뒤에 배차한 방문일 때만 받는다(결과를 가져오기 전에 그날을 마감해 배정이 풀린 경우 등).
     기기 시각은 틀릴 수 있어 막는 데만 쓴다. PC 직접 수거·미등록폰 결과 뒤에 온 기록은 _pc_collection_conflict 가 가린다."""
     applied = rows(con, """SELECT e.*, i.imported_at FROM result_event e JOIN result_import i ON i.id=e.import_id
         WHERE e.request_id=? AND e.apply_status='APPLIED' ORDER BY i.imported_at, i.rowid, e.device_seq, e.rowid""", (rid,))
@@ -367,13 +384,13 @@ def _late_result(con, rid: str, status: str, events: list, dev_id: str, crew_id:
     if not last or last["device_id"] == "PC-COLLECTION":
         return None
     incoming = [{"device_id": dev_id, "device_seq": e["seq"], "gen": P.norm_gen(e.get("gen")), "kind": e["kind"], "device_ts": e.get("device_ts"),
-                 "body_json": json.dumps(e.get("body"))} for e in events
+                 "assign_ver": e.get("assign_ver"), "body_json": json.dumps(e.get("body"))} for e in events
                 if isinstance(e, dict) and e.get("request_id") == rid and e.get("kind") in RESULT_KINDS and isinstance(e.get("seq"), int)
                 and not one(con, "SELECT 1 AS x FROM result_event WHERE event_id=?", (e.get("event_id"),))]
     others = [e for e in incoming if (dev_id, e["gen"]) != (last["device_id"], last["gen"])]
     if others and last["device_id"] != dev_id:
         owner = _result_crew(con, last)
-        if not owner or owner["id"] != crew_id:
+        if (not owner or owner["id"] != crew_id) and (status == "DONE" or not _newer_dispatch(con, rid, last, owner, others, dev_id, crew_id)):
             return f"다른 팀({owner['name']})의 최종 결과가 이미 반영된 접수" if owner else "다른 휴대폰의 최종 결과가 이미 반영된 접수"
     done_at = event_time(last) or "9999"
     if any((_sane_ts(e["device_ts"]) or "") <= done_at for e in others):
@@ -641,7 +658,9 @@ def resolve_conflict(con, event_id: str, action: str, reason: str, closed: set |
             if e["kind"] == "PHOTO_META":
                 _photo_meta(con, e["request_id"], body, e["device_id"])
             if e["request_id"]:
-                _refresh_status(con, e["request_id"], new_attempt=e["kind"] == "ATTEMPT", new_location=e["kind"] == "LOCATION_FIX")
+                filed = one(con, "SELECT json_extract(detail,'$.work_date') AS d FROM audit_log WHERE entity='import' AND entity_id=? AND action='RESULT'", (e["import_id"],))
+                _refresh_status(con, e["request_id"], new_attempt=e["kind"] == "ATTEMPT", new_location=e["kind"] == "LOCATION_FIX",
+                                earlier_day=e["kind"] in ("ATTEMPT", "ITEM_RESULT", "FIELD_ITEM_ADD") and _from_earlier_day(con, e, e["device_id"], filed and filed["d"]))
         if e["kind"] in ("FIELD_INTAKE", "CORRECTION"):  # 처리한 요청 기록에서는 개인정보를 지운다(원본은 접수·버전 이력에)
             con.execute("UPDATE result_event SET body_json=? WHERE event_id=?", (json.dumps(_strip_request_pii(e["kind"], body), ensure_ascii=False), event_id))
         audit(con, "event", event_id, "RESOLVE_" + action, {"reason": reason.strip(), "kind": e["kind"], **({"request": e["request_id"]} if e["request_id"] else {})})

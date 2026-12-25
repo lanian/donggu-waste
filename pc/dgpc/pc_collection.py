@@ -187,7 +187,11 @@ def _save(con, req, data, guest_entry):
         if guest_entry:
             visit['label_confirmation_source'] = data['label_confirmation_source']
     event_id = event('ATTEMPT', visit)
-    _refresh_status(con, rid)
+    # 지난 날짜의 일부·미수거를 뒤늦게 입력해도 그 뒤 날짜로 다시 배정한 것은 남긴다(휴대폰 결과를 늦게 가져온 때와 같음)
+    later = C.one(con, """SELECT 1 AS x FROM active_assignment a JOIN assignment_batch b ON b.id=a.batch_id
+        WHERE a.request_id=? AND b.work_date>?""", (rid, day))
+    _refresh_status(con, rid, earlier_day=bool(later))
+    kept = bool(later and C.one(con, 'SELECT 1 AS x FROM active_assignment WHERE request_id=?', (rid,)))
     con.execute('UPDATE request SET completed_at=?,updated_at=? WHERE id=?', (at, imported, rid))
     counts = label_auto.sync(con, [rid], required_visit=(event_id, added) if added else None)
     response = {'id': rid, 'req_ver': version, 'status': outcome, 'collected_on': day, 'added': added, 'total': total,
@@ -196,6 +200,8 @@ def _save(con, req, data, guest_entry):
         response['labels_remaining'] = label_auto.stock_for_collection(con, req['dong'], day)['available']
     if affected:
         response['closed_dates'] = affected
+    if kept:
+        response['assignment_kept'] = True
     origin = {'guest_entry': guest_entry} if guest_entry else {}
     con.execute('UPDATE result_import SET summary_json=? WHERE id=?', (json.dumps({'source': 'PC', 'applied': sequence - first_sequence, **origin, **response}), imp))
     # 실제 수거는 한 번 기록한다. 두 날짜가 모두 마감됐으면 같은 접수 버전의 예정일 변경 표시만 따로 둔다.

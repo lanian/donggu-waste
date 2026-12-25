@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from test_pc import Phone
 from test_label_usage_api import UsageHTTPCase
-from dgpc import core as C, finance, official_forms, peer_close, peer_sync, service as S
+from dgpc import close, core as C, finance, official_forms, peer_close, peer_sync, service as S
 from dgpc.collection import read_traces
 from dgpc.pc_collection import save as save_pc_collection
 import dgproto as P
@@ -654,6 +654,67 @@ class TeamRecoveryTest(UsageHTTPCase):
         self.assertEqual((fixed["applied"], fixed["conflict"]), (2, 2))
         self.assertEqual((self.state(partial), self.state(own)), (("PARTIAL", 1, 2), ("PARTIAL", 2, 1)))
 
+    def test_next_teams_result_is_applied_after_the_close_released_it(self):
+        """앞 팀 결과 뒤에 새로 배차한 팀의 결과는, 그날을 먼저 마감해 배정이 풀렸어도 반영한다. 앞 팀이 뒤늦게 다시 보낸 것은 그대로 충돌함."""
+        self.receive_collection_stock()
+        first, first_phone = self.team("가상 앞 팀")
+        second, second_phone = self.team("가상 다음 팀")
+        (missed, a), (late, b), (full, c) = (self.request() for _ in range(3))
+        _, stops, _ = self.send(DAY, self.plan(DAY, first, missed, late, full), first_phone)
+        self.upload(DAY, first_phone, *self.visit(DAY, first_phone, stops[0], a, 0, "NOT_COLLECTED"))
+        S.close_day(self.con, DAY)
+        _, listed, _ = self.send(NEXT, self.plan(NEXT, second, missed, late, full), second_phone)
+        # 앞 팀의 늦은 결과: 오늘 배정이 다른 팀이라 충돌함으로 가고, 담당자가 반영한다
+        self.upload(DAY, first_phone, *self.visit(DAY, first_phone, stops[1], b, 1, "PARTIAL"), *self.visit(DAY, first_phone, stops[2], c, 3, "DONE"), stamp=NEXT + "T00:20:00Z")
+        for r in (late, full):
+            S.resolve_conflicts_bulk(self.con, "APPLY", "가상 어제 실제 수거", request_id=r["id"])
+        S.close_day(self.con, NEXT)
+        for r in (missed, late, full):
+            self.assertIsNone(C.one(self.con, "SELECT batch_id FROM active_assignment WHERE request_id=?", (r["id"],)))
+        got = [*self.visit(NEXT, second_phone, listed[0], a, 3, "DONE"), *self.visit(NEXT, second_phone, listed[1], b, 3, "DONE"),
+               *self.visit(NEXT, second_phone, listed[2], c, 0, "NOT_COLLECTED")]
+        _, result = self.upload(NEXT, second_phone, *got, stamp="2026-01-07T00:10:00Z")
+        self.assertEqual((result["applied"], result["conflict"]), (4, 2), self.reasons(missed) + self.reasons(late))
+        self.assertEqual((self.state(missed), self.state(late), self.state(full)), (("DONE", 3, 0),) * 3, "앞 팀이 이미 다 수거한 접수의 미수거만 충돌함")
+        again = self.visit(DAY, first_phone, stops[0], a, 1, "PARTIAL", at="00:50")
+        self.assertEqual(self.upload(DAY, first_phone, *again, stamp="2026-01-07T00:20:00Z")[1]["conflict"], 2)
+        self.assertEqual(self.state(missed), ("DONE", 3, 0))
+
+    def test_pc_entry_for_an_earlier_day_keeps_todays_assignment(self):
+        """어제 실제로 일부만 수거한 것을 오늘 PC에 입력해도 오늘 배정은 남고, 목록을 다시 보내라고 알린다. 다 수거했으면 푼다."""
+        self.receive_collection_stock()
+        crew, phone = self.team("가상 입력 팀")
+        (part, a), (full, b), (today, c) = (self.request() for _ in range(3))
+        batch = self.plan(NEXT, crew, part, full, today)
+        self.send(NEXT, batch, phone)
+
+        def enter(r, line, qty, day):
+            now = S.get_request(self.con, r["id"])
+            return save_pc_collection(self.con, r["id"], {"req_ver": now["req_ver"], "basis": now["collection"]["basis"], "labels_checked": True, "collected_on": day,
+                                      "items": [{"line_id": line, "qty": qty}], "reason": "가상 실제 수거", "client_req_id": str(uuid.uuid4())})
+        def active(r):
+            return bool(C.one(self.con, "SELECT 1 AS x FROM active_assignment WHERE request_id=?", (r["id"],)))
+        self.assertTrue(enter(part, a, 1, DAY)["assignment_kept"])
+        self.assertNotIn("assignment_kept", enter(full, b, 3, DAY))
+        self.assertNotIn("assignment_kept", enter(today, c, 1, NEXT))
+        self.assertEqual((self.state(part), active(part)), (("ASSIGNED", 1, 2), True))
+        self.assertEqual(C.one(self.con, "SELECT completed_at FROM request WHERE id=?", (part["id"],))["completed_at"], DAY + "T03:00:00Z")
+        self.assertEqual((self.state(full), active(full)), (("DONE", 3, 0), False))
+        self.assertEqual((self.state(today), active(today)), (("PARTIAL", 1, 2), False))
+        self.assertTrue(next(b for b in S.list_batches(self.con, NEXT, for_send=True) if b["id"] == batch["batch_id"])["resend_needed"])
+
+    def test_reclose_days_reads_only_the_marked_history(self):
+        """첫 화면과 메뉴 배지마다 도는 질의라 변경 이력 전체를 읽지 않는다."""
+        seen = []
+        self.con.set_trace_callback(seen.append)
+        try:
+            close.reclose_days(self.con, DAY, NEXT)
+        finally:
+            self.con.set_trace_callback(None)
+        sql = next(q for q in seen if "DISTINCT a.after_close" in q)
+        plan = " / ".join(r["detail"] for r in C.rows(self.con, "EXPLAIN QUERY PLAN " + sql))
+        self.assertIn("ix_audit_after_close", plan)
+
     def test_own_teams_late_results_are_still_applied(self):
         """막으면 안 되는 경우: 같은 팀의 정정, 뒤바뀐 파일, 되돌아온 팀, 이월 뒤의 어제 결과."""
         self.receive_collection_stock()
@@ -819,7 +880,8 @@ class TeamRecoveryTest(UsageHTTPCase):
         self.assertEqual(book(), [6, 3, 9])
 
     def test_final_results_that_still_release_the_assignment(self):
-        """지난 날의 결과가 아니면 지금처럼 배정을 푼다: 같은 날 앞 갱신본, 어제 목록으로 오늘 방문, 충돌함에서 반영한 기록, 현장 접수(갱신본 0)."""
+        """지난 날의 결과가 아니면 지금처럼 배정을 푼다: 같은 날 앞 갱신본, 어제 목록으로 오늘 방문, 현장 접수(갱신본 0).
+        다른 팀에 다시 배정된 접수의 어제 결과를 충돌함에서 반영하면 바로 반영한 것과 같이 오늘 배정을 남긴다."""
         crew, phone = self.team("가상 갱신본 팀")
         other, _ = self.team("가상 넘겨받은 팀")
         (same, a), (moved, b), (field, c), (visited, d) = (self.request() for _ in range(4))
@@ -837,9 +899,12 @@ class TeamRecoveryTest(UsageHTTPCase):
         S.resolve_conflicts_bulk(self.con, "APPLY", "가상 확인", request_id=moved["id"])
         own = {"request_id": field["id"], "assign_ver": 0, "req_ver": field["req_ver"]}
         self.assertEqual(self.upload(DAY, phone, *self.visit(DAY, phone, own, c, 1, "PARTIAL"), stamp=NEXT + "T00:31:00Z")[1]["applied"], 2)
-        for r in (same, moved, field, visited):
+        for r in (same, field, visited):
             self.assertEqual(self.state(r), ("PARTIAL", 1, 2))
             self.assertIsNone(C.one(self.con, "SELECT batch_id FROM active_assignment WHERE request_id=?", (r["id"],)))
+        self.assertEqual(self.state(moved), ("ASSIGNED", 1, 2))
+        self.assertEqual(C.one(self.con, """SELECT b.crew_id FROM active_assignment a JOIN assignment_batch b ON b.id=a.batch_id
+            WHERE a.request_id=?""", (moved["id"],))["crew_id"], other)
 
     def test_old_list_cannot_finish_a_request_whose_quantity_grew(self):
         """목록을 보낸 뒤 같은 품목의 수량을 늘린 접수: 옛 수량만 확인한 '완료'는 충돌함으로, 늘어난 수량까지 확인했으면 반영한다."""

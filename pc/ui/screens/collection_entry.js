@@ -52,7 +52,7 @@ export function collectionButton(request, { path = 'requests', current = () => t
           setExpanded(false); panel.replaceChildren(); editor = null;
           setDisabled(true);
           const balance = Number.isInteger(result.labels_remaining) ? ` 수거일 기준 배출표 잔여 ${result.labels_remaining}장.` : '';
-          toast(`수거 결과를 저장했습니다.${balance}${result.labels_pending ? ` 배출표 번호 미배정 ${result.labels_pending}장` : ''}`);
+          toast(`수거 결과를 저장했습니다.${balance}${result.labels_pending ? ` 배출표 번호 미배정 ${result.labels_pending}장` : ''}${result.assignment_kept ? ' 그 뒤 날짜의 배정은 그대로입니다. 이미 보낸 목록은 다시 보내세요.' : ''}`);
           await refresh(result);
         });
         panel.replaceChildren(editor);

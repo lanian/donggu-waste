@@ -616,6 +616,8 @@ class GuestWorkTests(fixtures.UsageHTTPCase):
         self.assertEqual(result, {"applied": 2, "duplicates": 0, "held": 1})
         edits = close.day_summary(self.con, self.day)["post_close_edits"]
         self.assertIn((self.req["id"], "PC_COLLECTION"), {(e["request_id"], e["action"]) for e in edits})
+        intake = core.one(self.con, "SELECT id FROM request WHERE address='가상로 17'")["id"]
+        self.assertEqual([(e["action"], e["reason"]) for e in edits if e["request_id"] == intake], [("RESULT_LATE", "출처 현장 업무 QR 결과")])
         self.by_hand(carried, 3)
         rows = self.post_ok("guest-work-preview", body)["rows"]
         self.assertEqual(rows[1]["can_finish"], entries[1]["id"])
