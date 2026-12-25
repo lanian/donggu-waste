@@ -812,7 +812,8 @@ function paymentCard(r, ctx = {}) {
   const ref = h('input', { placeholder: '영수번호·거래번호', class: 'w-s', 'aria-label': '영수번호·거래번호' });
   const paidOn = h('input', { type: 'date', value: boot.today });
   const note = h('input', { placeholder: '메모(입금자명 등)', style: 'flex:1' });
-  const why = r.closed ? h('input', { placeholder: '마감 후 수정 사유 (필수)', style: 'flex:1', 'aria-label': '마감 후 수정 사유' }) : null;
+  // 납부일이 마감한 날인지는 서버가 안다. 사유 칸이 없어 저장할 길이 막히지 않게 언제나 보인다
+  const why = h('input', { placeholder: `마감 후 수정 사유 (${r.closed ? '필수' : '납부일이 마감한 날이면 필수'})`, style: 'flex:1', 'aria-label': '마감 후 수정 사유' });
   if (p.status === 'REFUND_NEEDED') amount.value = '';
   const cls = { PAID: 'ok', UNPAID: 'bad', UNDERPAID: 'warn', OVERPAID_REVIEW: 'warn', AMOUNT_PENDING: 'warn', PAID_AMOUNT_PENDING: 'warn', REFUND_NEEDED: 'bad', OVERREFUNDED_REVIEW: 'warn' }[p.status] || '';
   const openRefund = (r.refunds || []).find((f) => ['DRAFT', 'REQUESTED', 'APPROVED'].includes(f.status));
@@ -826,7 +827,7 @@ function paymentCard(r, ctx = {}) {
     p.records.length ? h('div', { class: 'tablewrap' }, sortable(h('table', { class: 'grid' }, h('thead', {}, h('tr', {}, ...['날짜', '구분', '금액', '방법', '영수번호', '출처', '메모', ''].map((t) => h('th', {}, t)))),
       h('tbody', {}, ...p.records.map((x) => h('tr', { class: x.void_reason ? 'muted' : '' }, h('td', {}, x.paid_on), h('td', {}, x.kind === 'PAY' ? '납부' : '환불'),
         h('td', { class: 'num' }, x.void_reason ? h('s', {}, won(x.amount)) : won(x.amount)), h('td', {}, x.method), h('td', { class: 'code' }, x.receipt_ref || ''), h('td', {}, x.source || '수기'), h('td', {}, x.note || '', x.void_reason ? chip('정정: ' + x.void_reason) : null),
-        h('td', {}, x.void_reason ? '' : btn('정정', wrap(async () => { const why = await promptDlg('수납 기록 정정', '정정 사유', { ok: '정정', lead: [h('p', { class: 'muted' }, '기록은 지워지지 않고 정정 표시와 사유가 남습니다.' + (r.closed ? ' 마감한 날의 접수라 "마감 후 수정"으로 기록됩니다.' : ''))] }); if (!why) return; await post(`payments/${x.id}/void`, { reason: why }); await after(); }, msg), 'small')))))), { key: 'request-payments', cols: ['date', 'text', 'num', 'text', 'text', 'text', 'text', null] })) : null,
+        h('td', {}, x.void_reason ? '' : btn('정정', wrap(async () => { const why = await promptDlg('수납 기록 정정', '정정 사유', { ok: '정정', lead: [h('p', { class: 'muted' }, '기록은 지워지지 않고 정정 표시와 사유가 남습니다. 예정일이나 납부일이 마감한 날이면 "마감 후 수정"으로 기록됩니다.')] }); if (!why) return; await post(`payments/${x.id}/void`, { reason: why }); await after(); }, msg), 'small')))))), { key: 'request-payments', cols: ['date', 'text', 'num', 'text', 'text', 'text', 'text', null] })) : null,
     p.status === 'REFUND_NEEDED' ? h('div', { class: 'notice bad' }, `취소된 접수에 납부 기록 ${won(p.paid)}이 남아 있습니다. `, h('a', { href: '#/refunds' }, '환불 목록'), '에서 신청 → 결재 → 지급 기록을 남기세요.') : null,
     (r.refunds || []).length ? h('div', { class: 'notice info' }, h('strong', {}, '환불 '), ...(r.refunds || []).map((f) => h('span', { class: 'block' }, chip(REFUND_ST[f.status] || f.status, f.status === 'PAID' ? 'ok' : f.status === 'REJECTED' || f.status === 'VOID' ? 'neutral' : 'warn'),
       ` ${REFUND_CAUSE[f.cause] || f.cause} ${won(f.amount)}${f.approved_by ? ' · 결재 ' + f.approved_by : ''}${f.paid_on ? ' · 지급 ' + f.paid_on : ''}`)), ' ', h('a', { href: '#/refunds' }, '환불 목록 →')) : null,
@@ -834,7 +835,7 @@ function paymentCard(r, ctx = {}) {
     canWork() && !openRefund && r.status === 'PARTIAL' && p.partial_due > 0 ? h('div', { class: 'row' }, h('span', { class: 'muted small' }, `실제 수거 금액보다 ${won(p.partial_due)} 더 납부했습니다. 재방문하지 않기로 했으면 `),
       h('a', { href: '#/refunds', class: 'small', onclick: () => { screenRefunds.s = { status: 'OPEN' }; } }, '환불 화면에서 차액 신청 →')) : null,
     canWork() ? h('div', { class: 'row' }, h('span', { class: 'chip' }, '납부'), amount, method, ref, paidOn, note, why, btn('수납 기록', wrap(async () => {
-      await postOnce(`pay:${r.id}`, `requests/${r.id}/payments`, { kind: 'PAY', amount: amount.value, method: method.value, receipt_ref: ref.value, paid_on: paidOn.value, note: note.value, reason: why ? why.value : '' }); toast('수납을 기록했습니다'); await after();
+      await postOnce(`pay:${r.id}`, `requests/${r.id}/payments`, { kind: 'PAY', amount: amount.value, method: method.value, receipt_ref: ref.value, paid_on: paidOn.value, note: note.value, reason: why.value }); toast('수납을 기록했습니다'); await after();
     }, msg), 'primary'), msg) : null,
     h('p', { class: 'muted' }, '수납 상태는 부과 금액(계산 금액 − 감면액)과 비교합니다. 일부 수거로 금액을 자동으로 줄이거나 환불을 확정하지 않습니다. 환불은 환불 목록에서 결재를 거쳐 지급 기록을 남깁니다.'));
 }

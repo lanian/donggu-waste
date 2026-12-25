@@ -680,8 +680,9 @@ def pay_refund(con, cid: str, data: dict) -> dict:
                     (paid_on, method, 1 if checked else 0, last4 or None, C.ACTOR.get(), C.now(), pid, cid))
         if c["cause"] == "PARTIAL" and "settled_visit_id" in c:
             con.execute("UPDATE refund_case SET settled_visit_id=? WHERE id=?", (D.latest_applied_visit(con, c["request_id"]), cid))
-        C.audit(con, "refund", cid, "PAY", {"request": c["request_id"], "amount": c["amount"], "method": method, "account_checked": checked,
-                                            **C._after_close(con, c["request_id"])})  # 마감한 날 접수면 마감 화면 '마감 후 수정'에
+        # 예정일이나 지급일이 마감한 날이면 그날 마감 화면 '마감 후 수정'에
+        PAY.audit_closed(con, "refund", cid, "PAY", {"request": c["request_id"], "amount": c["amount"], "method": method, "account_checked": checked},
+                         PAY.closed_days(con, c["request_id"], paid_on))
     return D.payment_status(con, c["request_id"])
 
 

@@ -73,6 +73,9 @@ class RefundFixture(unittest.TestCase):
         self.assertEqual((r['levied'], r['paid_total'], r['pay_status']), (levied, paid, status))
         totals = reports.stats(self.con, self.day, self.day)['totals']
         self.assertEqual((totals['levied'], totals['paid']), (levied, paid))
+
+    def edits(self, day):
+        return [(e['entity'], e['action'], e['reason']) for e in S.day_summary(self.con, day)['post_close_edits']]
         exported = list(reports._export_rows(self.con, [r]))[0][1]
         self.assertEqual((exported[16], exported[17], exported[19]), (levied, paid, status))
         snapshot = peer_records._snapshot(self.con, self.rid, '가상환불동')
@@ -213,6 +216,39 @@ class RefundIntegrityTests(RefundFixture):
         page = finance.list_refunds(self.con)
         self.assertEqual((page['counts']['PAID'], page['counts']['VOID'], page['counts']['DRAFT']), (0, 1, 1))
         self.assertEqual(S.payment_status(self.con, self.rid)['status'], 'REFUND_NEEDED')
+
+
+class ClosedRevenueDayTests(RefundFixture):
+    """세입은 납부일·지급일로 모은다. 예정일이 열려 있어도 마감한 날로 적으면 그날 세입이 바뀐다."""
+    late = '2026-06-11'
+
+    def test_payment_dated_on_a_closed_day_needs_a_reason_and_marks_each_closed_day(self):
+        self.rid = S.create_request(self.con, {
+            'name': '가상접수', 'phone': '01000009987', 'address': '가상주소', 'dong': '가상환불동',
+            'planned_date': self.day, 'items': [{'fee_rate_id': self.chair, 'qty': 1}]})['id']
+        self.collect()
+        S.close_day(self.con, self.late)
+        entry = {'amount': self.price, 'method': '무통장 입금', 'paid_on': self.late}
+        with self.assertRaisesRegex(C.UserError, '납부일 2026-06-11.*마감 후 수정 사유'):
+            S.add_payment(self.con, self.rid, entry)
+        first = S.add_payment(self.con, self.rid, {**entry, 'reason': '가상 늦은 입금 확인'})['records'][-1]['id']
+        self.assertEqual((self.edits(self.day), self.edits(self.late)), ([], [('payment', 'PAY', '가상 늦은 입금 확인')]))
+        S.void_payment(self.con, first, '가상 중복 기록')
+        self.assertEqual(self.edits(self.late)[1:], [('payment', 'VOID', '가상 중복 기록')])
+        # 예정일과 납부일이 서로 다른 마감한 날이면 양쪽에 남는다.
+        S.close_day(self.con, self.day)
+        again = S.add_payment(self.con, self.rid, {**entry, 'reason': '가상 다시 기록'})['records'][-1]['id']
+        S.void_payment(self.con, again, '가상 정정')
+        self.assertEqual(self.edits(self.day), [('payment', 'PAY', '가상 다시 기록'), ('payment', 'VOID', '가상 정정')])
+        self.assertEqual(self.edits(self.late)[2:], [('payment', 'REVENUE_DATE', '가상 다시 기록'), ('payment', 'REVENUE_DATE', '가상 정정')])
+
+    def test_refund_paid_on_a_closed_day_is_marked_on_that_day(self):
+        self.start()
+        S.close_day(self.con, self.late)
+        self.request()
+        self.approve()
+        finance.pay_refund(self.con, self.case, {'method': '현금', 'paid_on': self.late})
+        self.assertEqual((self.edits(self.day), self.edits(self.late)), ([], [('refund', 'REFUND_PAY', f'{self.due:,}원')]))
 
 
 class OverpaidRefundTests(RefundFixture):
