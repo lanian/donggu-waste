@@ -581,6 +581,69 @@ class TeamRecoveryTest(UsageHTTPCase):
         self.assertEqual(self.upload(DAY, before, *kept)[1]["applied"], 2)
         self.assertEqual((self.upload(DAY, before, *lost)[1]["conflict"], self.state(restored)), (2, ("DONE", 3, 0)))
 
+    def test_old_list_cannot_finish_a_request_whose_items_changed(self):
+        """접수 품목을 바꾼 뒤 옛 목록의 '완료'가 와도, 하나도 싣지 않은 새 품목이 수거 완료가 되지 않는다."""
+        self.receive_collection_stock()
+        crew, phone = self.team("가상 품목 변경 팀")
+        (swapped, a), (added, b), (fewer, c), (split, d) = (self.request(qty=1) for _ in range(4))
+        _, stops, _ = self.send(DAY, self.plan(DAY, crew, swapped, added, fewer, split), phone)
+
+        def edit(r, items):
+            now = S.get_request(self.con, r["id"])
+            S.update_request(self.con, r["id"], {**{k: now[k] for k in ("name", "phone", "address", "dong", "planned_date", "req_ver")}, "items": items}, "가상 품목 변경")
+        new = {"fee_rate_id": self.fee, "qty": 1}
+        for r, line in ((swapped, a), (split, d)):
+            edit(r, [new])
+        edit(added, [{**new, "line_id": b}, new])
+        with C.tx(self.con):  # 두 품목 중 하나만 뺀 접수
+            edit(fewer, [{**new, "line_id": c}, new])
+        gone = next(i["line_id"] for i in S.get_request(self.con, fewer["id"])["items"] if i["line_id"] != c)
+        edit(fewer, [{**new, "line_id": c}])
+        lost = self.item(DAY, phone, stops[2], gone, 1, 1)
+        done = [self.visit(DAY, phone, stop, line, 1, "DONE", confirmed=1) for stop, line in zip(stops, (a, b, c, d))]
+        _, result = self.upload(DAY, phone, *done[0], *done[1], lost, *done[2], done[3][0])
+        self.assertEqual((result["applied"], result["conflict"]), (2, 6))
+        self.assertEqual(self.upload(DAY, phone, done[3][1])[1]["conflict"], 1, "방문 결과가 다른 파일로 나뉘어 와도 같다")
+        self.assertEqual([self.state(r)[0::2] for r in (swapped, added, fewer, split)], [("ASSIGNED", 1), ("IN_PROGRESS", 1), ("IN_PROGRESS", 0), ("ASSIGNED", 1)])
+        # 거부하지 않고 같은 옛 목록에서 다시 저장해도 완료가 되지 않는다
+        again = self.event(DAY, phone, stops[0], at="00:50")
+        self.assertEqual(self.upload(DAY, phone, again)[1]["conflict"], 1)
+        for events, r in ((done[0], swapped), (done[1], added)):
+            with self.assertRaisesRegex(C.UserError, "남은 품목"):
+                S.resolve_conflict(self.con, events[1]["event_id"], "APPLY", "가상 확인")
+            self.assertEqual(self.state(r)[2], 1)
+        bulk = S.resolve_conflicts_bulk(self.con, "APPLY", "가상 확인", request_id=swapped["id"])
+        self.assertEqual((bulk["resolved"], len(bulk["failed"])), (0, 3))
+        S.resolve_conflicts_bulk(self.con, "REJECT", "가상 확인", request_id=swapped["id"])
+        self.assertEqual(self.state(swapped)[0::2], ("ASSIGNED", 1), "거부한 뒤에도 새 품목은 수거할 일로 남음")
+        # 남은 품목이 없는 접수는 담당자가 완료로 반영할 수 있다
+        bulk = S.resolve_conflicts_bulk(self.con, "APPLY", "가상 확인", request_id=fewer["id"])
+        self.assertEqual((bulk["resolved"], len(bulk["failed"]), self.state(fewer)), (1, 1, ("DONE", 1, 0)))
+        # 새 목록을 받은 뒤의 결과는 그대로 반영
+        _, fresh, _ = self.send(DAY, self.plan(DAY, crew, swapped, added, split, at="01:00"), phone, at="01:05")
+        line = next(i["line_id"] for i in S.get_request(self.con, swapped["id"])["items"])
+        stop = next(s for s in fresh if s["request_id"] == swapped["id"])
+        self.assertEqual(self.upload(DAY, phone, *self.visit(DAY, phone, stop, line, 1, "DONE", at="01:10", confirmed=1), stamp=DAY + "T01:20:00Z")[1]["applied"], 2)
+        self.assertEqual(self.state(swapped), ("DONE", 1, 0))
+
+    def test_visit_result_waits_while_its_items_are_in_conflict(self):
+        """끝내지 않은 방문의 품목 결과가 충돌함에 있는데 방문 결과만 반영되지 않게 한다."""
+        self.receive_collection_stock()
+        crew, phone = self.team("가상 나눠 보낸 팀")
+        other, _ = self.team("가상 옮겨 간 팀")
+        r, line = self.request()
+        _, stops, _ = self.send(DAY, self.plan(DAY, crew, r), phone)
+        item, final = self.visit(DAY, phone, stops[0], line, 3, "DONE")
+        S.edit_assignment(self.con, DAY, "move", {"request_id": r["id"], "to_crew_id": other})
+        self.assertEqual(self.upload(DAY, phone, item)[1]["conflict"], 1)
+        S.edit_assignment(self.con, DAY, "move", {"request_id": r["id"], "to_crew_id": crew})
+        self.assertEqual(self.upload(DAY, phone, item, final)[1]["conflict"], 1)
+        self.assertEqual(self.state(r)[0::2], ("ASSIGNED", 3))
+        with self.assertRaisesRegex(C.UserError, "품목 결과"):
+            S.resolve_conflict(self.con, final["event_id"], "APPLY", "가상 확인")
+        self.assertEqual(S.resolve_conflicts_bulk(self.con, "APPLY", "가상 확인", request_id=r["id"]), {"resolved": 2, "failed": []})
+        self.assertEqual(self.state(r), ("DONE", 3, 0))
+
     def test_hold_after_everything_was_collected_goes_to_review(self):
         """다 수거한 접수에 온 보류·미수거: 수량을 함께 고친 정정만 반영하고, 남은 것이 없으면 담당자가 본다."""
         self.receive_collection_stock()

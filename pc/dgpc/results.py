@@ -212,6 +212,8 @@ def import_result(con, data: bytes, channel: str = "MAIL", prepared: dict | None
                 reason = _pc_collection_conflict(con, ev, ev['body'])
             if not reason and ev["kind"] == "ITEM_RESULT":
                 reason = _missing_line(con, ev["request_id"], ev["body"].get("line_id"))
+            if not reason and ev["kind"] == "ATTEMPT":
+                reason = _visit_conflict(con, ev, dev_id)
             if ev["kind"] in ("FIELD_ITEM_ADD", "ITEM_RESULT"):  # 충돌함에 들어가는 것도 정리해서 저장(반영할 때 다시 정리)
                 _sanitize_item_event(con, ev["kind"], ev["body"])
             status = "CONFLICT" if reason else "APPLIED"
@@ -341,6 +343,28 @@ def _late_result(con, rid: str, status: str, events: list, dev_id: str, crew_id:
         after = derive(con, {"id": rid}, {"items": {rid: items}, "events": {rid: applied + incoming}, "links": {}})
         if after["outcome"] in ("NOT_COLLECTED", "ON_HOLD") and not after["remaining_total"] and any(x["qty_collected"] for x in after["lines"]):
             return "이미 모두 수거한 접수 — 남은 품목이 없는데 보류·미수거로 적은 기록"
+    return None
+
+
+def _left_after_done(con, rid: str, dev_id: str, base_req_ver) -> int:
+    """휴대폰은 '완료'로 적었지만 지금 접수에 남은 수량. 휴대폰이 받은 버전(base_req_ver) 뒤에 넣은 품목이 있거나 이 휴대폰의 품목 기록이 반영되지 않았을 때만 센다."""
+    doubt = one(con, """SELECT 1 AS x WHERE EXISTS (SELECT 1 FROM result_event WHERE request_id=?1 AND device_id=?3
+            AND kind IN ('ITEM_RESULT','FIELD_ITEM_ADD') AND apply_status<>'APPLIED')
+        OR EXISTS (SELECT 1 FROM request_version v JOIN request_item i ON i.request_id=v.request_id AND i.removed=0 WHERE v.request_id=?1 AND v.req_ver=?2
+            AND i.line_id NOT IN (SELECT json_extract(o.value,'$.line_id') FROM json_each(v.snapshot_json,'$.items') o))""", (rid, base_req_ver, dev_id))
+    return derive(con, {"id": rid})["remaining_total"] if doubt else 0
+
+
+def _visit_conflict(con, ev: dict, dev_id: str) -> str | None:
+    """방문 결과(ATTEMPT)만 반영하면 싣지 않은 품목이 '완료'가 되는 경우의 충돌 이유. 품목 결과는 다른 파일로 먼저 왔을 수도 있다."""
+    rid, gen, seq = ev["request_id"], P.norm_gen(ev.get("gen")), ev["seq"]
+    if one(con, """SELECT 1 AS x FROM result_event i WHERE i.request_id=?1 AND i.device_id=?2 AND i.gen IS ?3 AND i.device_seq<?4
+            AND i.kind IN ('ITEM_RESULT','FIELD_ITEM_ADD') AND i.apply_status<>'APPLIED'
+            AND NOT EXISTS (SELECT 1 FROM result_event a WHERE a.request_id=?1 AND a.device_id=?2 AND a.gen IS ?3 AND a.kind='ATTEMPT'
+                AND a.device_seq>i.device_seq AND a.device_seq<?4)""", (rid, dev_id, gen, seq)):
+        return "같은 방문의 품목 결과가 반영되지 않음 — 품목 결과를 먼저 처리하세요"
+    if ev["body"].get("outcome") == "DONE" and (left := _left_after_done(con, rid, dev_id, ev.get("base_req_ver"))):
+        return f"휴대폰은 완료로 적었으나 지금 접수에 남은 품목이 있음({left}개)"
     return None
 
 
@@ -504,6 +528,9 @@ def resolve_conflict(con, event_id: str, action: str, reason: str):
                 raise UserError(blocked)
             if e['kind'] == 'ITEM_RESULT' and (missing := _missing_line(con, e['request_id'], body.get('line_id'))):
                 raise UserError(f'{missing}라 반영할 수 없습니다. 실제 수거분은 PC 수거 처리에서 확인한 뒤 이 기록은 거부하세요.')
+            if e["kind"] == "ATTEMPT" and body.get("outcome") == "DONE" and (left := _left_after_done(con, e["request_id"], e["device_id"], e["base_req_ver"])):
+                raise UserError(f"지금 접수에 남은 품목이 {left}개 있어 '수거 완료'로 반영할 수 없습니다. 같은 방문의 품목 결과를 먼저 반영하거나, "
+                                "실제 수거분을 PC 수거 처리에 입력한 뒤 이 기록은 거부하세요.")
         con.execute("UPDATE result_event SET apply_status=?, resolved_reason=?, resolved_at=? WHERE event_id=?",
                     ("APPLIED" if action == "APPLY" else "REJECTED", reason.strip(), now(), event_id))
         if action == "APPLY":
