@@ -64,7 +64,7 @@ def _network_call(fn, *args):
     try:
         return fn(*args)
     except (ValueError, TypeError) as exc:
-        raise UserError("연결 카드의 인증서와 기관망 IPv4 주소·포트를 확인하세요.") from exc
+        raise UserError("연결 카드의 인증서와 기관망 IPv4 주소·포트를 확인하세요. 두 PC의 날짜·시각도 확인하세요.") from exc
 
 
 def _issuer(con):

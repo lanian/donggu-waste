@@ -79,7 +79,7 @@ class FakeApi:
             return 200, {'logged_in': True, 'setup_needed': False}
         if endpoint == 'bootstrap':
             dongs = [d for d in DONGS if self.role != 'DONG' or d['id'] == 'd1']
-            return 200, {'settings': {'contact_info': '가상 안내 000-0000', 'capacity': {}, 'external': {'keys': {}}, 'depot': {'lat': 35.14, 'lon': 126.92, 'label': '가상 차고지'}}, 'crews': [], 'devices': [], 'today': TODAY, 'me': self.me(),
+            return 200, {'settings': {'contact_info': '가상 안내 000-0000', 'capacity': {}, 'external': {'keys': {'juso_search_key': {'set': False}}}, 'depot': {'lat': 35.14, 'lon': 126.92, 'label': '가상 차고지'}}, 'crews': [], 'devices': [], 'today': TODAY, 'me': self.me(),
                          'fee': {'version_id': 'fixture', 'overrides': {}}, 'dongs': dongs, 'channels': ['전화'], 'cancel_codes': {'OTHER': '기타'}, 'postpone_codes': {'OTHER': '기타'},
                          'contact_kinds': {}, 'session_idle_s': 1800, 'roles': ROLE_LABEL, 'audit_entities': {}, 'addr_count': 0, 'version': 'fixture', 'quick_filters': [],
                          'reduction_round_units': [10], 'api': 13, 'peer_sync': self.status['enabled']}
@@ -160,7 +160,7 @@ class FakeApi:
                 if body.get('scope') != '*' and body.get('scope') not in [d['name'] for d in DONGS]:
                     return 400, {'error': '자료를 공유할 본청 또는 행정동을 선택하세요.'}
                 if type(body.get('port')) is not int:
-                    return 400, {'error': '연결 카드의 인증서와 기관망 IPv4 주소·포트를 확인하세요.'}
+                    return 400, {'error': '연결 카드의 인증서와 기관망 IPv4 주소·포트를 확인하세요. 두 PC의 날짜·시각도 확인하세요.'}
                 st.update(enabled=True, **{k: body[k] for k in ('label', 'scope', 'host', 'port')})
                 st['card'] = {'node_id': NODE_SELF, 'cert_pem': CERT, 'host': body['host'], 'port': body['port'], 'label': body['label'], 'issuer': 'SELFSELFSELFSELFSELFSELF22'}
         elif endpoint == 'peer/auto-introduce':

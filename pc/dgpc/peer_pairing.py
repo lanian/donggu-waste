@@ -11,7 +11,8 @@ from .core import ACTOR, UserError, one, tx
 
 WINDOW_SECONDS = 300
 ACTIVE = {"listening", "connecting", "compare", "confirmed"}
-UNAVAILABLE = "상대 PC의 기관망 주소와 포트, 양쪽 PC 버전(0.14.69 이상), 상대의 ‘연결 요청 받기’ 상태를 확인한 뒤 다시 시도하세요."
+UNAVAILABLE = "상대 PC의 기관망 주소와 포트, 양쪽 PC 버전(0.14.69 이상), 상대의 ‘연결 요청 받기’ 상태를 확인한 뒤 다시 시도하세요. 두 PC의 날짜·시각도 확인하세요."
+PEER_LEFT = "상대가 취소했거나 연결이 끊어졌습니다. 상대 PC 화면을 확인하고 새로 요청하세요."  # 취소 통지는 따로 오지 않고 통신만 끊긴다
 UNCONFIRMED_SAVE = "상대 PC에는 이미 승인이 저장됐을 수 있습니다. 양쪽의 ‘상대 PC’ 목록을 확인하고 같은 지점과 번호 연결을 다시 진행하세요."
 
 
@@ -105,7 +106,7 @@ class Session:
     def fail(self):
         with self.manager.lock:
             if self.live_locked():
-                self.end_locked("error", UNAVAILABLE)
+                self.end_locked("error", PEER_LEFT if self.state in ("compare", "confirmed") else UNAVAILABLE)
 
 
 class Pairing:

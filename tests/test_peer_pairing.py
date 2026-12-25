@@ -57,6 +57,18 @@ class PairingStateTests(unittest.TestCase):
         self.assertFalse(self.state().get("code"))
         self.assertEqual(peer_sync.status(self.db)["peers"], [])
 
+    def test_failure_tells_a_cancelled_peer_from_an_unreachable_one_and_mentions_clocks(self):
+        job, _ = self.compare()
+        job.fail()  # 번호를 대조하던 상대가 취소하면 통신이 끊긴다
+        self.assertEqual(self.state()["state"], "error")
+        self.assertIn("상대가 취소했", self.state()["message"])
+        self.assertNotIn("버전", self.state()["message"])
+        self.command("listen")
+        self.pairing.take(self.spec).fail()
+        self.assertIn("두 PC의 날짜·시각도 확인하세요", self.state()["message"])
+        with self.assertRaisesRegex(service.UserError, "두 PC의 날짜·시각도 확인하세요"):
+            peer_sync.approve(self.db, {"card": {**self.remote, "cert_pem": "synthetic"}, "scope": "*"})
+
     def test_admin_session_and_grant_rechecked_before_final_write(self):
         job, handle = self.compare()
         self.command("confirm", id=handle, code="003456", scope="가상A동", matched=True)
