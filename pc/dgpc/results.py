@@ -14,7 +14,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 import dgproto as P
 from dgpc import store as _store, area, collection, label_auto, peer_numbers
-from dgpc.core import (ACTOR, UserError, _after_close, _date_ok, _int_clamp, _num, _sane_ts, audit, close_info, norm_phone, now, one, require_current_crew,
+from dgpc.core import (ACTOR, UserError, _after_close, _date_ok, _int_clamp, _kst_date, _num, _sane_ts, audit, close_info, norm_phone, now, one, require_current_crew,
                        rows, today_kst, tx)
 from dgpc.derive import FINAL, derive, restore_unassigned_status
 from dgpc.devices import _open_from_device, _require_active_device, crew_at_import
@@ -22,18 +22,23 @@ from dgpc.fees import fee_rows, fee_state
 from dgpc.collection import event_order, event_time
 from dgpc.intake import CANCEL_CODES, _cancel, _insert_item, _insert_request, _reason, _resolve_dong, _snapshot, build_items, validate
 
-def _refresh_status(con, rid, new_attempt: bool = True, new_location: bool = False):
+def _refresh_status(con, rid, new_attempt: bool = True, new_location: bool = False, earlier_day: bool = False):
     """현장 결과에 따라 업무 상태를 갱신한다. 최종 결과가 나오면 활성 배정을 풀어 재배정할 수 있게 한다.
     new_attempt=False: 이번에 들어온 기록에 수거 결과(ATTEMPT)가 없음. 재방문으로 다시 배정된 접수라면 지난 방문의 결과로
     되돌리지 않는다(도착·연락 기록만 먼저 와도 배정이 풀리고 '미수거'로 돌아가던 문제).
-    new_location=True일 때만 이번에 반영된 위치를 원본에 쓴다(주소 정정으로 비운 위치를 과거 기록으로 복원하지 않음)."""
+    new_location=True일 때만 이번에 반영된 위치를 원본에 쓴다(주소 정정으로 비운 위치를 과거 기록으로 복원하지 않음).
+    earlier_day=True: 이번 수거 결과가 지금 배정보다 앞선 날의 것(_from_earlier_day). 남은 수량이 있으면 결과를 먼저 넣고 다시 배정한 것과
+    같게 둔다(지금 배정·상태는 그대로, 완료일만 그 결과의 시각). 풀어 버리면 예정일은 그대로인 채 배정과 다음 목록에서 말없이 빠진다."""
     r = one(con, "SELECT * FROM request WHERE id=?", (rid,))
     if not r or r["status"] == "CANCELLED":
         return
     st = derive(con, r)
     new = r["status"]
-    stale_outcome = not new_attempt and bool(one(con, "SELECT 1 AS x FROM active_assignment WHERE request_id=?", (rid,)))
-    if st["outcome"] in FINAL and not stale_outcome:
+    assigned = bool(one(con, "SELECT 1 AS x FROM active_assignment WHERE request_id=?", (rid,)))
+    stale_outcome = not new_attempt and assigned
+    if earlier_day and assigned and st["outcome"] in FINAL - {"DONE"} and st["remaining_total"]:
+        con.execute("UPDATE request SET completed_at=?, updated_at=? WHERE id=?", (_sane_ts(st["outcome_ts"]) or now(), now(), rid))
+    elif st["outcome"] in FINAL and not stale_outcome:
         new = st["outcome"]
     elif st["has_field_records"]:
         new = "IN_PROGRESS"
@@ -120,6 +125,7 @@ def import_result(con, data: bytes, channel: str = "MAIL", prepared: dict | None
     touched, attempted, located = set(), set(), set()  # 이번 파일에서 결과(ATTEMPT)·위치(LOCATION_FIX)가 실제 반영된 접수
     late = {}  # 이미 끝난 접수의 판정(접수마다 한 번): 같은 방문의 기록이 반영과 충돌로 갈리지 않게
     planned, closed = {}, set()  # 예정일의 숫자를 바꾼 접수 → 반영 전 예정일, '마감 후 수정'에 남긴 (접수, 마감한 날)
+    earlier = {}  # 접수별: 이번 파일의 마지막 수거 결과(ATTEMPT)가 지금 배정보다 앞선 날의 것인지
     with tx(con):
         _require_active_device(con, dev_id)
         before = _collected_days(con, {str(ev.get("request_id") or "") for ev in payload.get("events", []) if isinstance(ev, dict)})
@@ -262,6 +268,7 @@ def import_result(con, data: bytes, channel: str = "MAIL", prepared: dict | None
                     planned.setdefault(ev["request_id"], req["planned_date"])
                 if ev["kind"] == "ATTEMPT":
                     attempted.add(ev["request_id"])
+                    earlier[ev["request_id"]] = _from_earlier_day(con, ev, dev_id, payload.get("work_date"))
                 if ev["kind"] == "LOCATION_FIX":
                     located.add(ev["request_id"])
                 if ev["kind"] == "REVISIT_APPT":
@@ -295,7 +302,7 @@ def import_result(con, data: bytes, channel: str = "MAIL", prepared: dict | None
                     # 기록이 충돌함에도 없으면 수신 순번과 회수 코드가 전송된 것으로 남아서는 안 된다.
                     raise UserError("수거 결과를 저장하지 못해 반영 확인 코드를 발급하지 않았습니다. 같은 파일로 다시 시도하세요.") from conflict_error
         for rid in touched:
-            _refresh_status(con, rid, new_attempt=rid in attempted, new_location=rid in located)
+            _refresh_status(con, rid, new_attempt=rid in attempted, new_location=rid in located, earlier_day=earlier.get(rid, False))
         assigned = label_auto.sync(con, touched)
         counts.update(labels_assigned=assigned["new_assigned"], labels_pending=assigned["pending"], labels_voided=assigned["voided"])
         con.execute("UPDATE result_import SET summary_json=? WHERE id=?", (json.dumps(counts), imp))
@@ -377,6 +384,20 @@ def _late_result(con, rid: str, status: str, events: list, dev_id: str, crew_id:
         if after["outcome"] in ("NOT_COLLECTED", "ON_HOLD") and not after["remaining_total"] and any(x["qty_collected"] for x in after["lines"]):
             return "이미 모두 수거한 접수 — 남은 품목이 없는데 보류·미수거로 적은 기록"
     return None
+
+
+def _from_earlier_day(con, ev: dict, dev_id: str, file_date) -> bool:
+    """이 수거 결과가 지금 활성 배정보다 앞선 날의 방문인지. 갱신본 번호는 날마다 1부터라 이 휴대폰으로 보낸 목록에서 찾고,
+    두 날에 같은 번호를 보냈으면 파일 날짜와 기기 시각으로 가린다. 어제 목록으로 오늘 방문했거나 확실하지 않으면 False(지금 배정의 결과로 본다)."""
+    sent = rows(con, """SELECT b.work_date, cur.work_date AS today, MIN(t.displayed_at) AS at FROM active_assignment a
+        JOIN assignment_batch cur ON cur.id=a.batch_id JOIN assignment_stop s ON s.request_id=a.request_id
+        JOIN assignment_batch b ON b.id=s.batch_id AND b.assign_ver=? JOIN transfer_bundle t ON t.batch_id=b.id AND t.device_id=?
+        WHERE a.request_id=? GROUP BY b.work_date""", (ev.get("assign_ver"), dev_id, ev["request_id"]))
+    at = _sane_ts(ev.get("device_ts"))
+    if not any(d["work_date"] < d["today"] for d in sent) or (at and _kst_date(at) >= sent[0]["today"]):
+        return False
+    listed = [d["at"] or "" for d in sent if d["work_date"] >= d["today"]]
+    return not listed or (_date_ok(file_date) and file_date < sent[0]["today"]) or bool(at and at < min(listed))
 
 
 def _left_after_done(con, rid: str, dev_id: str, base_req_ver) -> int:

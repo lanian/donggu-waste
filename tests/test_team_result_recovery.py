@@ -7,6 +7,7 @@ from unittest.mock import patch
 from test_pc import Phone
 from test_label_usage_api import UsageHTTPCase
 from dgpc import core as C, finance, peer_close, peer_sync, service as S
+from dgpc.collection import read_traces
 from dgpc.pc_collection import save as save_pc_collection
 import dgproto as P
 
@@ -686,6 +687,74 @@ class TeamRecoveryTest(UsageHTTPCase):
         stop = next(s for s in fresh if s["request_id"] == swapped["id"])
         self.assertEqual(self.upload(DAY, phone, *self.visit(DAY, phone, stop, line, 1, "DONE", at="01:10", confirmed=1), stamp=DAY + "T01:20:00Z")[1]["applied"], 2)
         self.assertEqual(self.state(swapped), ("DONE", 1, 0))
+
+    def test_late_result_of_an_earlier_day_keeps_todays_assignment(self):
+        """어제 배정의 늦은 일부·미수거 결과는 어제 실적으로만 남고, 오늘 다시 배정한 접수를 배정·목록에서 빼지 않는다."""
+        self.receive_collection_stock()
+        crew, phone = self.team("가상 이틀 팀")
+        (ontime, a), (part, b), (missed, c), (full, d), (today, e), (mixed, f) = (self.request() for _ in range(6))
+        everyone = (ontime, part, missed, full, today, mixed)
+        _, stops, _ = self.send(DAY, self.plan(DAY, crew, *everyone), phone)
+        first = self.visit(DAY, phone, stops[0], a, 1, "PARTIAL")
+        late = [*self.visit(DAY, phone, stops[1], b, 1, "PARTIAL"), *self.visit(DAY, phone, stops[2], c, 0, "NOT_COLLECTED"), *self.visit(DAY, phone, stops[3], d, 3, "DONE")]
+        carried = self.visit(DAY, phone, stops[5], f, 1, "PARTIAL")
+        self.upload(DAY, phone, *first)  # 비교 기준: 결과를 제때 넣고 다시 배정한 접수
+        S.close_day(self.con, DAY)
+        batch = self.plan(NEXT, crew, *everyone)
+        _, listed, _ = self.send(NEXT, batch, phone)
+        self.assertEqual((stops[1]["assign_ver"], listed[1]["assign_ver"]), (1, 1), "갱신본 번호만으로는 어느 날 결과인지 모른다")
+        _, result = self.upload(DAY, phone, *late, stamp=NEXT + "T00:30:00Z")
+        self.assertEqual((result["applied"], result["conflict"], result["labels_assigned"]), (6, 0, 4))
+
+        def kept(r):
+            row = C.one(self.con, "SELECT status, planned_date, completed_at FROM request WHERE id=?", (r["id"],))
+            active = C.one(self.con, "SELECT batch_id FROM active_assignment WHERE request_id=?", (r["id"],))
+            got = {}
+            for s in read_traces(self.con, [r])[r["id"]]["segments"]:
+                got[s["date"]] = got.get(s["date"], 0) + s["qty"]
+            return (*row.values(), active and active["batch_id"], got)
+        self.assertEqual(kept(ontime), ("ASSIGNED", NEXT, DAY + "T00:40:00Z", batch["batch_id"], {DAY: 1}))
+        self.assertEqual(kept(part), kept(ontime), "늦게 넣어도 제때 넣은 것과 같다")
+        self.assertEqual(kept(missed), ("ASSIGNED", NEXT, DAY + "T00:40:00Z", batch["batch_id"], {}))
+        self.assertEqual(kept(full), ("DONE", NEXT, DAY + "T00:40:00Z", None, {DAY: 3}), "남은 것이 없으면 배정을 푼다")
+        self.assertEqual((self.team_row(crew)["applied"], self.team_row(crew, NEXT)["applied"]), (4, 0), "어제 배정의 결과로 센다")
+        # 앞 기록까지 다시 담긴 오늘 날짜의 파일: 기기 시각으로 어제 결과임을 가린다. 오늘 결과는 지금처럼 배정을 푼다
+        self.assertEqual(self.upload(NEXT, phone, *carried, *self.visit(NEXT, phone, listed[4], e, 1, "PARTIAL"))[1]["conflict"], 0)
+        self.assertEqual((kept(mixed)[0], kept(mixed)[3], kept(today)[0], kept(today)[3]), ("ASSIGNED", batch["batch_id"], "PARTIAL", None))
+        # 한 건을 더한 새 갱신본에도 남은 품목으로 실린다
+        extra, _ = self.request()
+        S.edit_assignment(self.con, NEXT, "insert", {"request_id": extra["id"], "crew_id": crew})
+        current = next(x for x in S.current_assignment(self.con, NEXT) if x["crew_id"] == crew)
+        _, again, _ = self.send(NEXT, current, phone, at="01:30")
+        items = {s["request_id"]: [i["qty"] - i["prior_collected"] for i in s["items"]] for s in again}
+        self.assertEqual((items[part["id"]], items[missed["id"]]), ([2], [3]))
+        # 오늘 마저 수거하면 어제 1개, 오늘 2개로 나뉜다
+        stop = next(s for s in again if s["request_id"] == part["id"])
+        self.upload(NEXT, phone, *self.visit(NEXT, phone, stop, b, 3, "DONE", at="01:40"), stamp=NEXT + "T02:00:00Z")
+        self.assertEqual(kept(part), ("DONE", NEXT, NEXT + "T01:40:00Z", None, {DAY: 1, NEXT: 2}))
+
+    def test_final_results_that_still_release_the_assignment(self):
+        """지난 날의 결과가 아니면 지금처럼 배정을 푼다: 같은 날 앞 갱신본, 어제 목록으로 오늘 방문, 충돌함에서 반영한 기록, 현장 접수(갱신본 0)."""
+        crew, phone = self.team("가상 갱신본 팀")
+        other, _ = self.team("가상 넘겨받은 팀")
+        (same, a), (moved, b), (field, c), (visited, d) = (self.request() for _ in range(4))
+        with C.tx(self.con):
+            self.con.execute("UPDATE request SET origin_device=(SELECT device_id FROM crew WHERE id=?) WHERE id=?", (crew, field["id"]))
+        _, stops, _ = self.send(DAY, self.plan(DAY, crew, same, moved, visited), phone)
+        self.send(DAY, self.plan(DAY, crew, same, moved, visited, at="00:20"), phone, at="00:25")
+        self.upload(DAY, phone, *self.visit(DAY, phone, stops[0], a, 1, "PARTIAL", at="00:22"))
+        for r in (moved, visited):
+            S.edit_assignment(self.con, DAY, "remove", {"request_id": r["id"]})
+        S.confirm_plan(self.con, NEXT, {other: [{"request_id": moved["id"]}], crew: [{"request_id": field["id"]}, {"request_id": visited["id"]}]})
+        self.assertEqual(self.upload(DAY, phone, *self.visit(NEXT, phone, stops[2], d, 1, "PARTIAL"), stamp=NEXT + "T01:00:00Z")[1]["applied"], 2)
+        late = self.visit(DAY, phone, stops[1], b, 1, "PARTIAL", at="00:23")
+        self.assertEqual(self.upload(DAY, phone, *late, stamp=NEXT + "T00:30:00Z")[1]["conflict"], 2)
+        S.resolve_conflicts_bulk(self.con, "APPLY", "가상 확인", request_id=moved["id"])
+        own = {"request_id": field["id"], "assign_ver": 0, "req_ver": field["req_ver"]}
+        self.assertEqual(self.upload(DAY, phone, *self.visit(DAY, phone, own, c, 1, "PARTIAL"), stamp=NEXT + "T00:31:00Z")[1]["applied"], 2)
+        for r in (same, moved, field, visited):
+            self.assertEqual(self.state(r), ("PARTIAL", 1, 2))
+            self.assertIsNone(C.one(self.con, "SELECT batch_id FROM active_assignment WHERE request_id=?", (r["id"],)))
 
     def test_visit_result_waits_while_its_items_are_in_conflict(self):
         """끝내지 않은 방문의 품목 결과가 충돌함에 있는데 방문 결과만 반영되지 않게 한다."""
