@@ -763,7 +763,7 @@ print(json.dumps({"bad": [("g" in P.norm_rel({"seq": 1, "g": g})) for g in bad],
   ok(F.showCode('RESULT', 'ABCD2345') === 'D-ABCD 2345', '표시: D-ABCD 2345');
 }
 
-// 25) 결과 반영 뒤 다시 배차한 곳 "ra" (선택 키) -------------------------------------------------------------
+// 25) 결과 반영 뒤 다시 배차한 곳 "ra" · 이 배정에서 끝난 곳 "fd" (선택 키) -------------------------------------------------------------
 {
   const id = (n) => `00000000-0000-4000-8000-0000000000${n}`;
   const p25 = JSON.parse(pyEval(`import json, dgproto as P
@@ -771,18 +771,18 @@ from dgpc import service as S
 it = {"line_id": "${id('a1')}", "fee_rate_id": None, "name": "가상 의자", "spec": "", "unit": "EA", "unit_label": "개", "qty": 3, "qty_received": 3, "prior_collected": 1, "unit_price": None, "amount": None, "price_status": "PENDING"}
 base = {"receipt_no": "DG-1", "req_ver": 1, "name": "가상 주민", "phone": "01000000001", "address": "가상로 1", "lat": 35.1, "lon": 126.9, "revisit": True}
 p = {"work_date": "2026-11-05", "crew": "가상팀", "assign_ver": 2, "fee_table": {"version_id": S.FEE_TABLE["version_id"]},
-     "stops": [{**base, "seq": 1, "request_id": "${id('01')}", "items": [it], "redispatched": "1a2b3c4d"}, {**base, "seq": 2, "request_id": "${id('02')}", "items": []},
+     "stops": [{**base, "seq": 1, "request_id": "${id('01')}", "items": [it], "redispatched": "1a2b3c4d"}, {**base, "seq": 2, "request_id": "${id('02')}", "items": [], "finished": True},
                {**base, "seq": 3, "request_id": "${id('03')}", "items": [it]}]}
 c = P.compact_daylist(p, S.FEE_ROWS)
-print(json.dumps({"c": c, "py": [[s.get("redispatched"), None] for s in P.expand_daylist(c, S.FEE_ROWS)["stops"]]}, ensure_ascii=False))`));
-  const c = p25.c, plain = { ...c, s: c.s.map(({ ra, ...x }) => x) };
-  ok(c.schema === 'dg.daylist/2' && c.s[0].ra === '1a2b3c4d' && !('ra' in c.s[1]) && !('ra' in c.s[2]),
-     'PC 압축: 다시 배차한 곳만 "ra"(앞 결과 기록 ID 앞 8자리), 나머지는 이전 형식 그대로');
+print(json.dumps({"c": c, "py": [[s.get("redispatched"), s.get("finished")] for s in P.expand_daylist(c, S.FEE_ROWS)["stops"]]}, ensure_ascii=False))`));
+  const c = p25.c, plain = { ...c, s: c.s.map(({ ra, fd, ...x }) => x) };
+  ok(c.schema === 'dg.daylist/2' && c.s[0].ra === '1a2b3c4d' && c.s[1].fd === 1 && !('fd' in c.s[0]) && !('ra' in c.s[1]) && !('ra' in c.s[2]) && !('fd' in c.s[2]),
+     'PC 압축: 다시 배차한 곳만 "ra"(앞 결과 기록 ID 앞 8자리), 끝난 곳만 "fd", 나머지는 이전 형식 그대로');
   const read = (x) => P.expandDaylist(x, BUILTIN_FEES).stops, e25 = read(c);
-  ok(JSON.stringify(e25.map((s) => [s.redispatched ?? null, null])) === JSON.stringify([['1a2b3c4d', null], [null, null], [null, null]]) && JSON.stringify(p25.py) === JSON.stringify([['1a2b3c4d', null], [null, null], [null, null]]),
+  ok(JSON.stringify(e25.map((s) => [s.redispatched ?? null, s.finished ?? null])) === JSON.stringify([['1a2b3c4d', null], [null, true], [null, null]]) && JSON.stringify(p25.py) === JSON.stringify([['1a2b3c4d', null], [null, true], [null, null]]),
      '휴대폰·PC(Python)가 같은 뜻으로 읽음');
-  ok(read(plain).every((s) => !('redispatched' in s)) && JSON.stringify(e25.map(({ redispatched, ...s }) => s)) === JSON.stringify(read(plain)),
-     '이전 PC의 목록(키 없음)은 지금처럼 읽고, 나머지 값은 키가 있든 없든 같음');
+  ok(read(plain).every((s) => !('redispatched' in s) && !('finished' in s)) && JSON.stringify(e25.map(({ redispatched, finished, ...s }) => s)) === JSON.stringify(read(plain)),
+     '이전 PC의 목록(두 키 없음)은 지금처럼 읽고, 나머지 값은 키가 있든 없든 같음');
   ok(read({ ...c, s: [{ ...c.s[0], ra: 'x' }] })[0].redispatched === undefined && read({ ...c, s: [{ ...c.s[0], ra: 5 }] })[0].redispatched === undefined, '형식이 틀린 "ra"는 없는 것으로 봄');
 
   const it = (line, qty, prior = 0) => ({ line_id: line, line_kind: 'RECEIVED', name: '의자', spec: '', unit: 'EA', unit_label: '개', qty, qty_received: qty, prior_collected: prior, unit_price: 2000, amount: 2000 * qty, price_status: 'CONFIRMED' });
@@ -814,6 +814,14 @@ print(json.dumps({"c": c, "py": [[s.get("redispatched"), None] for s in P.expand
   ok(!F.visitAgain(unknown.stops[0], r1, 5) && deriveStop(unknown.stops[0], r1).outcome === 'PARTIAL', '이 휴대폰에 없는 결과를 가리키면 지금처럼(기록 그대로)');
   const fromField = day2(); F.carryOver({ work_date: '2026-11-05', stops: [] }, fromField, r1, { releasedSeq: 5, fieldStops: day1().stops });
   ok(fromField.stops[0].since_seq === 5 && fromField.stops[0].day.items.length === 2, '이 휴대폰에서 접수한 곳이 처음으로 목록에 실려 다시 배차된 경우도 같음');
+
+  const list = { stops: [{ request_id: 'A', seq: 1, revisit: true, finished: true, items: [] }, { request_id: 'B', seq: 2, revisit: true, finished: true, items: [], unload_after: { label: '가상 반입지', lat: 35.1, lon: 126.9 } },
+    { request_id: 'C', seq: 3, revisit: true, items: [] }, { request_id: 'D', seq: 4, items: [] }] };
+  const kept = structuredClone(list), n25 = F.dropFinished(kept, r1);
+  ok(n25 === 1 && kept.stops.map((s) => s.request_id).join() === 'A,C,D' && kept.stops[0].unload_after.label === '가상 반입지' && kept.stops[2].seq === 4,
+     '끝난 곳 빼기: 기록이 없는 끝난 곳만 뺌(기록 있는 곳, 표시 없이 품목만 빈 곳은 그대로), 그 뒤 하차는 앞 지점으로, 순번은 그대로');
+  const onlyDone = { stops: [{ ...structuredClone(list.stops[1]), unload_after: { final: true, label: '가상 반입지', depot: { lat: 35, lon: 126 }, stop_count: 2 } }] };
+  ok(F.dropFinished(onlyDone, []) === 1 && !onlyDone.stops.length && !onlyDone.final_unload, '모두 끝났으면 빈 목록');
 }
 
 console.log(`\n통과 ${passed}개`);

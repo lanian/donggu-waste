@@ -232,7 +232,7 @@ def share_cancel_keeps_editable(browser, url):
         ctx.close()
 
 
-# ------------------------------------------------------------ 4. 결과 반영 뒤 다시 배차한 곳
+# ------------------------------------------------------------ 4. 결과 반영 뒤 다시 배차한 곳 · 정리한 휴대폰
 def rid(number):
     return f"00000000-0000-4000-8000-00000000000{number}"
 
@@ -380,8 +380,39 @@ def redispatched_visit_shows_address_again(browser, url):
         ctx.close()
 
 
+def finished_visit_is_not_saved_on_a_cleaned_phone(browser, url):
+    print("\n— [오늘 자료 정리] 뒤 다시 받은 목록의 끝난 곳 —")
+    ctx, page = open_mobile(browser, url)
+    try:
+        today, again, _, waiting = first_result(page)
+        finished = visit(2, today, revisit=True, finished=True, items=[])
+        empty = visit(4, today, revisit=True, items=[])
+        scan_list(page, today, [finished, waiting], 1)
+        ok(names(page) == {"1": "", "2": "", "3": "가상 주민 3"}, "기록이 남은 휴대폰은 끝난 곳을 지운 채로 그대로 둠")
+        seed(page, {"daylist": None, "events": []})
+        scan_list(page, today, [again, finished, waiting, empty], 2)
+        ok(names(page) == {"1": "가상 주민 1", "3": "가상 주민 3", "4": "가상 주민 4"} and "가상 주민 2" not in str(disk_state(page)),
+           "정리한 휴대폰은 끝난 곳을 저장하지 않음(다시 배차한 곳, 끝났다는 표시가 없는 곳은 받음)")
+        card = page.locator(".center-card")
+        expect(card).to_contain_text("3건 · 목록 갱신본 2")
+        expect(card).to_contain_text("이미 끝난 1곳은 빼고 받았습니다")
+        page.screenshot(path=str(SHOTS / "finished-skipped.png"))
+        page.evaluate("async () => { (await import('./core.js')).ui.receipt = null; }")
+        route(page, "#/received")
+        expect(page.locator(".center-card")).to_contain_text("이미 끝난 1곳은 빼고 받았습니다")
+        home(page)
+        action(page, "1번 수거 이어가기")
+        expect(page.locator(".stop")).to_have_count(3)
+        ok([x.split()[0] for x in page.locator(".stop .seq").all_inner_texts()] == ["1", "3", "4"], "순번은 PC 순번 그대로, 수신 화면은 다시 열어도 같은 안내")
+        scan_list(page, today, [finished], 3)
+        expect(page.locator(".center-card")).to_contain_text("이미 끝난 1곳은 빼고 받았습니다")
+        ok(names(page) == {}, "모두 끝난 목록이면 빈 목록")
+    finally:
+        ctx.close()
+
+
 CASES = (release_save_failure, release_double_tap, right_code_clears_the_wrong_code_alert, share_cancel_keeps_editable,
-         redispatched_visit_shows_address_again)
+         redispatched_visit_shows_address_again, finished_visit_is_not_saved_on_a_cleaned_phone)
 
 
 def main():

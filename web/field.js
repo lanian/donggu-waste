@@ -409,6 +409,18 @@ const redispatchedAt = (s, events) => s.redispatched && events.find((e) => e.req
 /** 다시 배차됐고 새 방문의 결과는 아직 반영되지 않은 곳: 지운 이름·주소를 다시 보인다. carryOver로 새 방문이 시작한 번호를 정한 뒤에 본다. */
 export const visitAgain = (s, events, releasedSeq = 0) => redispatchedAt(s, events) > 0
   && !events.some((e) => e.request_id === s.request_id && e.kind === 'ATTEMPT' && e.seq > (s.since_seq || 0) && e.seq <= releasedSeq);
+/** PC가 이 배정에서 끝났다고 알린 곳(finished) 가운데 이번 방문 기록이 이 휴대폰에 없는 곳을 목록에서 뺀다([오늘 자료 정리] 뒤 다시 받은 경우 등).
+ *  두면 할 일이 없는 집이 '방문 전'으로 보이고 이름·주소도 다시 남는다. 그 뒤의 하차는 앞 지점으로 옮긴다(PC와 같음). 뺀 곳 수를 돌려준다. */
+export function dropFinished(pl, events) {
+  const stops = [];
+  for (const s of pl.stops) {
+    if (!s.finished || events.some((e) => e.request_id === s.request_id && !(e.seq <= (s.since_seq || 0)))) stops.push(s);
+    else if (s.unload_after && stops.length) stops.at(-1).unload_after = s.unload_after;
+  }
+  const n = pl.stops.length - stops.length;
+  pl.stops = stops;
+  return n;
+}
 /** 같은 날짜의 새 목록(pl)에서, 이 휴대폰이 그날 이미 기록한 지점을 PC가 '재방문'처럼 돌려보낸 것(중간 결과 반영 뒤 PC가
  *  수거한 품목을 빼고 prior_collected로 보냄)을 이 휴대폰 기록 기준으로 되돌린다. 그렇게 하지 않으면 같은 날 기록이
  *  재방문으로 표시되고, 다 실은 품목 줄이 사라져 그 기록이 화면 계산에서 빠진다(기록이 '오래된 것'처럼 보임).

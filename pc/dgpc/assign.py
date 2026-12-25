@@ -629,6 +629,8 @@ def _read_daylist(con, batch_id: str):
             extra_u = {}
         if revisit and items and s["active_batch"] and (again := _redispatched(con, b, r["id"])):
             extra_u["redispatched"] = again
+        elif revisit and not items and not s["active_batch"] and r["status"] == "DONE":
+            extra_u["finished"] = True  # 기록이 없는(정리한) 휴대폰은 이 곳을 저장하지 않는다
         # "dong": 행정동 이름(문자열). 휴대폰 목록 형식(dgproto)이 아직 모르면 압축할 때 빠진다.
         # "reduction": 감면율(%)·사유. 휴대폰 목록 압축 형식에는 감면율만 "rd"로 싣는다(사유 이름은 복지 정보라 휴대폰에 보내지 않음).
         # "levy_no": 부과번호 → "lv". 감면액 끝수 단위(접수에 저장된 값, 10원일 때만) → "ru"

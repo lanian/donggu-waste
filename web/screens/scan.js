@@ -173,13 +173,14 @@ async function screenScan() {
         if (old && pl.work_date < old.work_date) throw Object.assign(new Error(''), { code: 'QR_OLD_DATE' });
         if (old && old.work_date !== pl.work_date && unsent().length) throw Object.assign(new Error(''), { code: 'UNSENT_PREVIOUS' });
         // 새 갱신본: 이름·주소·품목·순서만 바꾸고, 현장 기록(이벤트)은 그대로 둔다.
-        let diff = null;
+        let diff = null, skipped = 0;
         if (old && old.work_date === pl.work_date) {
           if (old.printed_since_seq != null) {
             for (const s of pl.stops) s.since_seq = old.printed_since_seq;
           }
           // 같은 날 갱신본: 이 휴대폰이 이미 기록한 지점을 PC가 재방문처럼 돌려보낸 부분은 이 휴대폰 기록 기준으로(기록이 낡은 것으로 보이지 않게)
           F.carryOver(old, pl, st.events, st);
+          skipped = F.dropFinished(pl, st.events);
           diff = F.diffDaylist(old, pl);
           const ids = new Set(pl.stops.map((s) => s.request_id));
           const withEvents = new Set(st.events.map((e) => e.request_id));
@@ -196,7 +197,9 @@ async function screenScan() {
           // 새 날짜 목록: 이전 목록(결과 반영이 확인된 것)의 이름·연락처·주소는 이미 이 목록으로 바뀌어 남지 않는다.
           // 이전 날짜 기록에 남은 메모 글·좌표도 지운다(수량·결과 기록은 사진 회수 때까지 남김).
           beginListDay(pl);
+          skipped = F.dropFinished(pl, st.events);
         }
+        if (skipped) pl.skipped = skipped;
         if (pl.carry_load) {
           // 같은 갱신본을 새 QR로 다시 받아도 그 사이에 기록한 하차를 유지한다.
           const samePlan = old?.work_date === pl.work_date && old.crew === pl.crew && old.assign_ver === pl.assign_ver;
@@ -224,9 +227,9 @@ async function screenScan() {
       if (!await commit()) throw Object.assign(new Error(''), { code: 'QR_LIST_SAVE' });
       if (!stillScanning()) return;
       const rc = opened.receipt;
-      const received = { code: rc.slice(0, 4) + ' ' + rc.slice(4), count: pl.stops.filter((s) => !s.removed).length, ver: pl.assign_ver, diff: ui.diffSummary || '', rel: ui.relDone };
+      const received = { code: rc.slice(0, 4) + ' ' + rc.slice(4), count: pl.stops.filter((s) => !s.removed).length, ver: pl.assign_ver, diff: ui.diffSummary || '', rel: ui.relDone, skipped: st.daylist.skipped };
       // 수신 코드는 PC 담당자가 받아 적을 때까지 첫 화면에 남긴다(다시 보기 단추). [PC에 알렸음]을 누르거나 다음 목록을 받으면 내린다.
-      const receipt = { code: rc, at: new Date().toISOString(), work_date: pl.work_date, ver: pl.assign_ver, count: received.count, diff: received.diff, told: false, bundleHash: hash };
+      const receipt = { code: rc, at: new Date().toISOString(), work_date: pl.work_date, ver: pl.assign_ver, count: received.count, diff: received.diff, skipped: received.skipped, told: false, bundleHash: hash };
       if (!await commitListReceipt(receipt)) throw Object.assign(new Error(''), { code: 'QR_LIST_SAVE' });
       await clearFrames();
       if (stillScanning()) {
@@ -277,7 +280,7 @@ function relNote(rel) {
   return h('p', { class: 'callout ok rel-note', role: 'status' }, 'PC 반영 정보도 함께 받았습니다: ' + [rel.events ? `결과 ${rel.events}건 반영 확인` : '', rel.photos ? `사진 ${rel.photos}장 회수 확인` : '', rel.purged ? `끝난 ${rel.purged}곳 개인정보 정리` : ''].filter(Boolean).join(' · ') + ' (코드 입력 필요 없음)');
 }
 function screenReceived() {
-  const r = ui.receipt || (st.lastReceipt && !st.lastReceipt.told ? { code: st.lastReceipt.code.slice(0, 4) + ' ' + st.lastReceipt.code.slice(4), count: st.lastReceipt.count, ver: st.lastReceipt.ver, diff: '', again: true } : null);
+  const r = ui.receipt || (st.lastReceipt && !st.lastReceipt.told ? { code: st.lastReceipt.code.slice(0, 4) + ' ' + st.lastReceipt.code.slice(4), count: st.lastReceipt.count, ver: st.lastReceipt.ver, diff: '', skipped: st.lastReceipt.skipped, again: true } : null);
   if (!r) { go('#/home'); return h('main'); }
   return h('main', { class: 'with-dock' },
     h('header', { class: 'bar' }, r.again ? backBtn() : null, h('h1', { class: 'bar-title' }, r.again ? '수신 코드 다시 보기' : '목록 받기 완료')),
@@ -285,6 +288,7 @@ function screenReceived() {
     h('section', { class: 'card center-card' },
       h('h2', {}, '목록을 받았습니다'),
       h('p', {}, `${r.count}건 · 목록 갱신본 ${r.ver}`),
+      r.skipped ? h('p', { class: 'small' }, `이미 끝난 ${r.skipped}곳은 빼고 받았습니다.`) : null,
       r.diff ? h('p', { class: 'callout info diff-summary', role: 'status' }, `바뀐 내용: ${r.diff}`) : null,
       relNote(r.rel),
       h('p', {}, 'PC 담당자에게 아래 수신 코드를 알려 주세요. (휴대폰 → PC)'),

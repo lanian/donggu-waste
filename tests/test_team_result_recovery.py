@@ -366,7 +366,7 @@ class TeamRecoveryTest(UsageHTTPCase):
 
         def marks(batch, day=DAY, phone=phone):
             _, stops, _ = self.send(day, batch, phone, confirmed=False, at="03:00")
-            return {s["request_id"]: (s.get("redispatched"), None) for s in stops}
+            return {s["request_id"]: (s.get("redispatched"), s.get("finished")) for s in stops}
 
         def visit(stop, outcome, collected=0, at="00:40", day=DAY):
             line = {"line_id": stop["items"][0]["line_id"], "qty_confirmed": 3, "qty_collected": collected, "reason": ""}
@@ -377,7 +377,7 @@ class TeamRecoveryTest(UsageHTTPCase):
         self.assertEqual(set(marks(batch).values()), {(None, None)})
         first, first_id = visit(stops[0], "PARTIAL", 1)
         self.upload(DAY, phone, *first, *visit(stops[1], "NOT_COLLECTED")[0], *visit(stops[2], "DONE", 3)[0])
-        self.assertEqual(marks(batch), {again["id"]: (None, None), ended["id"]: (None, None), done["id"]: (None, None), fresh["id"]: (None, None)},
+        self.assertEqual(marks(batch), {again["id"]: (None, None), ended["id"]: (None, None), done["id"]: (None, True), fresh["id"]: (None, None)},
                          "이 배정에서 끝난 곳을 그냥 다시 실은 것은 재배차가 아니다")
 
         batch = self.plan(DAY, crew, again, fresh, at="02:10")
