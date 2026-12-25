@@ -181,8 +181,9 @@ async function screenHome() {
     refunds: backlog.filter((x) => x.key === 'refund_approve').reduce((a, x) => a + x.n, 0), results: backlog.filter((x) => ['conflicts', 'no_result_crews'].includes(x.key)).reduce((a, x) => a + x.n, 0) };
   badges.at = Date.now();
   // 예약 작업(자동 파기·사진 정리·무결성 검사·백업)이 이틀 넘게 안 돌았으면 경고 띠
+  const stale = (ops?.items || []).filter((x) => x.stale), keyOnly = stale.length === 1 && stale[0].no_key;  // 고장이 아니라 백업 키를 아직 만들지 않은 것뿐
   const opsWarn = ops && ops.warnings && ops.warnings.length ? h('div', { class: 'notice warn ops-warn', role: 'status' }, h('strong', {}, '예약 작업 확인 필요: '), ops.warnings.join(' · '),
-    ' — 서버가 꺼져 있었거나 작업이 실패했을 수 있습니다. ', role0 === 'ADMIN' ? h('a', { href: '#/users?focus=diag' }, '진단 보기 →') : '운영 관리자에게 알리세요.') : null;
+    keyOnly ? '. ' : ' — 서버가 꺼져 있었거나 작업이 실패했을 수 있습니다. ', role0 === 'ADMIN' ? (keyOnly ? h('a', { href: '#/settings/backup' }, '설정 → 백업에서 키 만들기 →') : h('a', { href: '#/users?focus=diag' }, '진단 보기 →')) : '운영 관리자에게 알리세요.') : null;
   // 주소 위치 자료가 45일 넘음(행안부 매월 갱신): 새 주소를 못 찾으니 새 자료로 바꾸라는 안내
   const addrWarn = ops && ops.addr_warning ? h('div', { class: 'notice warn addr-warn', role: 'status' }, h('strong', {}, '주소 위치 자료 갱신: '), ops.addr_warning, ' ',
     role0 === 'ADMIN' ? h('a', { href: '#/settings/addr' }, '설정 → 주소 위치 자료 →') : '운영 관리자에게 알리세요.') : null;

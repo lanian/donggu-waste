@@ -521,6 +521,25 @@ def close_dates(page, url):
     ok("안 함입니다" not in page.locator("main").inner_text(), "쉬는 날 안내가 자연스러운 문장이다")
 
 
+# ------------------------------------------------------------------ 20. 백업 키가 없어서 뜬 경고뿐이면 할 일을 알린다
+def backup_key_warning(page, lead, url):
+    only = {"warnings": ["백업: 백업 키가 없어 자동 백업을 하지 않음"], "items": [
+        {"key": "daily", "label": "하루 예약 작업", "stale": False}, {"key": "backup", "label": "백업", "stale": True, "no_key": True, "last_at": None}]}
+    patched(page, url, "GET ops-status", only, "#/home")
+    band = page.locator(".ops-warn")
+    expect(band).to_contain_text("백업 키가 없어")
+    text = band.inner_text()
+    ok("꺼져 있었거나" not in text and band.get_by_role("link").get_attribute("href") == "#/settings/backup", f"백업 키만 없으면 서버 고장으로 말하지 않고 [설정 → 백업]으로 보낸다: {text}")
+    shot(page, "ops-no-key")
+    patched(lead, url, "GET ops-status", only, "#/home")
+    expect(lead.locator(".ops-warn")).to_contain_text("운영 관리자에게 알리세요")
+    ok("꺼져 있었거나" not in lead.locator(".ops-warn").inner_text() and lead.locator(".ops-warn a").count() == 0, "팀장에게는 관리자에게 알리라고 한다")
+    both = {"warnings": ["하루 예약 작업: 기록 없음", *only["warnings"]], "items": [{**only["items"][0], "stale": True}, only["items"][1]]}
+    patched(page, url, "GET ops-status", both, "#/home")
+    expect(band).to_contain_text("서버가 꺼져 있었거나")
+    ok(True, "다른 예약 작업도 밀렸으면 지금처럼 진단을 보게 한다")
+
+
 # ------------------------------------------------------------------ 21. 수정 이력에 무엇이 바뀌었는지
 def version_history(page, url, rid):
     at = "2026-01-05T01:00:00Z"
@@ -613,6 +632,7 @@ def main():
             section("16 수거팀 접수 등록 주소", no_new_request, field, url)
             api(admin, url, "crews", {"name": "가상 다른팀"})
             section("19 마감 날짜 안내", close_dates, page, url)
+            section("20 백업 키 경고", backup_key_warning, page, lead, url)
             section("21 수정 이력", version_history, page, url, made[0]["id"])
             section("23 통계 금액 대기", stats_pending, page, url)
             section("22 팀장 확인 뒤 백업", lead_approve_backup, lead, url, admin, today)
