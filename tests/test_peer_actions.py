@@ -10,7 +10,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "pc"))
 
-from dgpc import area, core, intake, payments, peer_actions, peer_records, privacy, service, store, users
+from dgpc import area, core, intake, ops, payments, peer_actions, peer_records, privacy, service, store, users
 
 A, B = "가상솔동", "가상별동"
 OWNER, REQUESTER, OTHER = "fixture-owner", "fixture-requester", "fixture-other"
@@ -96,6 +96,11 @@ class PeerActionTests(unittest.TestCase):
     def outgoing(self, action_id):
         return next(x for x in self.pa.list_actions(self.req) if x["direction"] == "out" and x["id"] == action_id)
 
+    def todo(self, con):
+        """첫 화면 '처리할 일'의 받은 요청(건수·가장 오래된 날)."""
+        item = next(i for i in ops.pending(con)["items"] if i["key"] == "peer_requests")
+        return item["count"], item["oldest"]
+
     def as_actor(self, user):
         token = core.ACTOR.set(user["username"])
         self.addCleanup(core.ACTOR.reset, token)
@@ -120,11 +125,14 @@ class PeerActionTests(unittest.TestCase):
         self.assertEqual((row["peer_id"], row["status"], row["label"], row["auto"], row["dong"], row["data"]["planned_date"],
                           row["current"]["planned_date"], row["stale"]), (REQUESTER, "PENDING", "일정 변경", True, A, NEXT, DAY, False))
         self.assertEqual(self.outgoing(queued["id"])["status"], "PENDING")
+        self.assertEqual((row["peer_label"], self.outgoing(queued["id"])["peer_label"]), ("가상 상대", "가상 상대"))
+        self.assertEqual((self.todo(self.owner), self.todo(self.req)), ((1, core.today_kst()), (0, None)))
         self.assertEqual([c["id"] for c in self.pa.outbound(self.req, OWNER)], [queued["id"]])  # 최종 결과를 받을 때까지 다시 묻는다
 
         self.as_actor(self.intake_user)
         done = self.pa.decide(self.owner, queued["id"], self.intake_user, True, "")
         self.assertEqual((done["status"], done["applied"], done["manual"]), ("APPROVED", True, False))
+        self.assertEqual(self.todo(self.owner), (0, None))
         after = self.source(rid)
         self.assertEqual((after["planned_date"], after["req_ver"]), (NEXT, before["req_ver"] + 1))
         version = core.one(self.owner, "SELECT reason FROM request_version WHERE request_id=? AND req_ver=?", (rid, before["req_ver"]))

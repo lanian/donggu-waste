@@ -17,6 +17,9 @@ function pendingTodos(pd) {
   add('close_approve', x('close_approve').count, `마감 확인 대기 ${x('close_approve').count}일${old(by.close_approve)}`, `#/close?date=${x('close_approve').oldest}`, 'warn', 'ADMIN LEAD');
   add('refund_approve', x('refund_approve').count, `환불 결재 대기 ${x('refund_approve').count}건${old(by.refund_approve)}`, '#/refunds?status=REQUESTED', 'warn', 'ADMIN LEAD');
   add('unclosed_days', x('unclosed_days').count, `마감 안 한 지난 날짜 ${x('unclosed_days').count}일${old(by.unclosed_days)}`, `#/close?date=${x('unclosed_days').oldest}`, 'warn', 'ADMIN INTAKE LEAD');
+  add('reclose_days', x('reclose_days').count, `마감 뒤 바뀌어 다시 마감할 날 ${x('reclose_days').count}일${old(by.reclose_days)}`, `#/close?date=${x('reclose_days').oldest}`, 'warn', 'ADMIN INTAKE LEAD');
+  // 받은 요청은 접수 담당·관리자가 승인·반려한다(팀장은 처리하지 못하고, 지정 동은 첫 화면이 없음)
+  add('peer_requests', x('peer_requests').count, `다른 PC에서 받은 업무 요청 ${x('peer_requests').count}건${old(by.peer_requests)}`, '#/peer/inbox', 'warn', 'ADMIN INTAKE');
   add('overdue', x('overdue').count, `지난 예정일 미처리 ${x('overdue').count}건${old(by.overdue)}`, '#/requests?quick=OVERDUE', 'bad', 'ADMIN INTAKE LEAD');
   add('nodate', x('nodate').count, `예정일 없음 ${x('nodate').count}건`, '#/requests?quick=NODATE', 'warn', 'ADMIN INTAKE LEAD');
   // 결과 가져오기 화면을 못 여는 역할(팀장)은 가장 오래된 날짜의 일일 마감(결과 미회수 팀 안내가 있는 곳)으로 보낸다.
@@ -35,7 +38,7 @@ async function refreshBadges(force) {
   try {
     const t = pendingTodos(await api('pending'));
     const n = (...ks) => t.filter((x) => ks.includes(x.key)).reduce((a, x) => a + x.n, 0);
-    badges.counts = { close: n('close_approve', 'unclosed_days'), refunds: n('refund_approve'), results: n('conflicts', 'no_result_crews') };
+    badges.counts = { close: n('close_approve', 'unclosed_days', 'reclose_days'), refunds: n('refund_approve'), results: n('conflicts', 'no_result_crews') };
   } catch { /* 숫자는 보조 정보 */ }
   paintBadges();
 }
@@ -174,7 +177,7 @@ async function screenHome() {
     [bkSt && bkSt.stale ? 1 : 0, bkSt && bkSt.last_at ? `백업이 ${Math.floor(bkSt.age_hours)}시간 지났습니다` : '백업 기록이 없습니다', '#/settings/backup', 'bad', 'ADMIN LEAD'],
   ].filter(([n, , , , r]) => n && r.split(' ').includes(role));
   const backlog = pendingTodos(pd);
-  badges.counts = { close: backlog.filter((x) => ['close_approve', 'unclosed_days'].includes(x.key)).reduce((a, x) => a + x.n, 0),
+  badges.counts = { close: backlog.filter((x) => ['close_approve', 'unclosed_days', 'reclose_days'].includes(x.key)).reduce((a, x) => a + x.n, 0),
     refunds: backlog.filter((x) => x.key === 'refund_approve').reduce((a, x) => a + x.n, 0), results: backlog.filter((x) => ['conflicts', 'no_result_crews'].includes(x.key)).reduce((a, x) => a + x.n, 0) };
   badges.at = Date.now();
   // 예약 작업(자동 파기·사진 정리·무결성 검사·백업)이 이틀 넘게 안 돌았으면 경고 띠

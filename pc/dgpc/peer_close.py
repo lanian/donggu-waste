@@ -673,6 +673,40 @@ def _judge(partner, src, day, work_date: str) -> str:
     return "MISSING"
 
 
+def _reference(scope, day, transfers):
+    """본청이 확인한 동 집계의 지문. 기간 안의 빈 날짜와 명시적으로 수신한 빈 날짜는 같은 값이다."""
+    return {"scope": scope, "digest": day["digest"] if day and (day["state"] != "NONE" or transfers) else None}
+
+
+def changed_closes(con, since: str, until: str) -> set[str]:
+    """이 PC가 마감한 뒤 상대에게서 받은 집계(동 PC는 이관받은 접수)가 달라진 날. 마감 화면의 changed 와 같은 지문을 견준다.
+    연결 해제·30일 넘은 상대처럼 지난 마감을 다시 확인할 수 없는 변화와, 마감한 뒤 새로 연결한 상대는 세지 않는다."""
+    me = local(con)
+    if not me:
+        return set()
+    sources = {r["peer_id"]: r for r in rows(con, "SELECT * FROM peer_close_source")}
+    known = [(p["node_id"], sources[p["node_id"]]) for p in _partners(con)
+             if p["state"] != "REVOKED" and not p["expired"] and p["node_id"] in sources and sources[p["node_id"]]["scope"]]
+    days = {(r["peer_id"], r["work_date"]): r for r in rows(con, "SELECT * FROM peer_close_day WHERE work_date BETWEEN ? AND ?", (since, until))}
+    out = set()
+    for kept in rows(con, """SELECT d.work_date, f.refs_json FROM day_close_log d JOIN peer_close_frozen f ON f.work_date=d.work_date AND f.seq=d.seq
+            WHERE d.work_date BETWEEN ?1 AND ?2 AND d.seq=(SELECT MAX(x.seq) FROM day_close_log x
+                WHERE x.work_date=d.work_date AND (x.office_scope IS NULL OR x.office_scope=?3))""", (since, until, me["scope"])):
+        date, refs = kept["work_date"], json.loads(kept["refs_json"] or "{}")
+        for node, src in known:
+            day = days.get((node, date))
+            if not day and not (src["window_from"] and src["window_from"] <= date <= src["window_to"]):
+                continue
+            transfers = _day_details(day)["transfers"]
+            if me["scope"] != "*":
+                changed = transfers.get(me["scope"]) != refs.get("reviewed", {}).get(src["lineage"])
+            else:
+                changed = node in refs and refs[node] != _reference(src["scope"], day, transfers)
+            if changed:
+                out.add(date)
+    return out
+
+
 def _note_want(con, work_date: str):
     if one(con, "SELECT 1 AS x FROM peer_close_want WHERE work_date=?", (work_date,)):
         return
@@ -754,10 +788,8 @@ def overview(con, work_date: str, *, duplicates: int = 0) -> dict | None:
         if work_date <= today_kst() and not covered and (not day or day["source_seq"] < src["source_seq"]):
             ask = True
         checked = day["received_at"] if day else src["checked_at"] if covered else None
-        # 기간 안의 빈 날짜와 명시적으로 수신한 빈 날짜에 같은 지문을 쓴다.
-        digest = day["digest"] if day and (day["state"] != "NONE" or details["transfers"]) else None
         if scope:
-            current_refs[node] = {"scope": scope, "digest": digest}
+            current_refs[node] = _reference(scope, day, details["transfers"])
         source_reason = REASON[status]
         # 서명의 확인 대상과 이 집계가 같은 동·연결·날짜인 경우에만 마감을 보류한다.
         # 이미 복원 누락으로 확인한 이전 회차는 최신 집계의 유효성을 바꾸지 않는다.

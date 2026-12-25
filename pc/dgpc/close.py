@@ -70,6 +70,18 @@ def _post_close_edits(con, work_date: str, dong=None) -> list[dict]:
     return out
 
 
+def reclose_days(con, since: str, until: str) -> list[str]:
+    """마감한 뒤 접수·수납·환불·수거 결과나 공유받은 집계가 바뀌었는데 아직 다시 마감하지 않은 날(오래된 순)."""
+    office = _peer.local(con)
+    dong = office["scope"] if office and office["scope"] != "*" else None
+    edited = {r["d"] for r in rows(con, """SELECT DISTINCT a.after_close AS d FROM audit_log a
+        WHERE a.after_close BETWEEN ? AND ? AND a.entity IN ('request','payment','refund')
+        AND a.id>COALESCE((SELECT MAX(c.id) FROM audit_log c WHERE c.entity='day' AND c.entity_id=a.after_close AND c.action='CLOSE'),0)
+        AND (? IS NULL OR EXISTS (SELECT 1 FROM request r WHERE r.dong=? AND r.id=CASE WHEN a.entity='request' THEN a.entity_id
+            ELSE json_extract(a.detail,'$.request') END))""", (since, until, dong, dong))}
+    return sorted(edited | _peer.changed_closes(con, since, until))
+
+
 def _recovery_visits(con, batch_ids, dong=None):
     """전송 이력으로 확인되는 최종 결과와 PC 직접 수거를 접수·회차에 연결한다."""
     return rows(con, """WITH visits AS (

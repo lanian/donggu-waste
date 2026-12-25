@@ -599,7 +599,7 @@ def decide(con, action_id, user, approve, reason) -> dict:
 def list_actions(con, dong=None) -> list:
     """보낸 요청(out)과 받은 요청(in). dong 을 주면 그 동의 접수만(받은 요청은 원본 접수의 현재 동 기준).
     보낸 요청은 지금 그 상대에게서 받은 사본이 있는 접수만 보여 준다. 받은 요청에는 원본의 현재 값(current)과 요청 뒤 변경 여부(stale)를 붙인다."""
-    found = rows(con, f"""SELECT a.*, r.id AS cur_id, r.dong AS cur_dong, r.planned_date AS cur_date, r.status AS cur_status,
+    found = rows(con, f"""SELECT a.*, p.label AS peer_label, r.id AS cur_id, r.dong AS cur_dong, r.planned_date AS cur_date, r.status AS cur_status,
                                 r.req_ver AS cur_ver, r.paid_total AS cur_paid, r.pay_status AS cur_pay,
                                 {_ORIGIN_CONFLICT} AS origin_conflict
                          FROM peer_action a JOIN peer_partner p ON p.node_id=a.peer_id
@@ -627,7 +627,7 @@ def list_actions(con, dong=None) -> list:
         spec = ACTIONS.get(r["action"], {"label": r["action"], "auto": False, "roles": frozenset()})
         req = {"req_ver": r["cur_ver"]} if r["cur_id"] else None
         out.append({
-            "id": r["id"], "peer_id": r["peer_id"], "direction": r["direction"], "request_id": r["request_id"], "receipt_no": r["receipt_no"],
+            "id": r["id"], "peer_id": r["peer_id"], "peer_label": r["peer_label"], "direction": r["direction"], "request_id": r["request_id"], "receipt_no": r["receipt_no"],
             "dong": r["cur_dong"] if incoming and r["cur_id"] else r["dong"], "action": r["action"], "label": spec["label"], "auto": spec["auto"],
             "roles": sorted(spec["roles"]), "data": json.loads(r["data_json"]), "actor": r["actor"], "status": r["status"],
             "origin_conflict": bool(r["origin_conflict"]),

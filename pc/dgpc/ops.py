@@ -17,7 +17,7 @@ import uuid
 from contextlib import nullcontext
 from pathlib import Path
 
-from dgpc import area as A, backup as BK, finance as FN, privacy as PV, service as S, store
+from dgpc import area as A, backup as BK, close as CLOSE, finance as FN, peer_actions, privacy as PV, service as S, store
 from dgpc.devices import crew_at_import
 
 # ------------------------------------------------------------------ 백그라운드 작업 실행기 (작업자 1개)
@@ -273,7 +273,8 @@ def ops_status(con) -> dict:
 
 # ------------------------------------------------------------------ 처리할 일 (대시보드)
 def pending(con, today: str | None = None) -> dict:
-    """처리할 일 건수와 가장 오래된 것: 마감 확인 대기·환불 결재 대기·마감 안 한 지난 날짜·지난 예정일 미처리·예정일 없음·결과 미회수 팀."""
+    """처리할 일 건수와 가장 오래된 것: 마감 확인 대기·환불 결재 대기·마감 안 한 지난 날짜·마감 뒤 바뀐 날·다른 PC에서 받은 요청·
+    지난 예정일 미처리·예정일 없음·결과 미회수 팀·충돌함."""
     t = today or S.today_kst()
     out = []
     r = S.one(con, """SELECT COUNT(*) AS n, MIN(work_date) AS oldest FROM day_close_log d WHERE status='RECORDED'
@@ -286,6 +287,11 @@ def pending(con, today: str | None = None) -> dict:
     r = S.one(con, """SELECT COUNT(*) AS n, MIN(planned_date) AS oldest FROM (SELECT DISTINCT planned_date FROM request
         WHERE planned_date >= ? AND planned_date < ? AND status!='CANCELLED' AND planned_date NOT IN (SELECT work_date FROM day_close_log))""", (since, t))
     out.append({"key": "unclosed_days", "label": "마감 안 한 지난 날짜(90일)", "count": r["n"], "oldest": r["oldest"], "link": "close"})
+    changed = CLOSE.reclose_days(con, since, t)
+    out.append({"key": "reclose_days", "label": "마감 뒤 바뀌어 다시 마감할 날(90일)", "count": len(changed), "oldest": changed[0] if changed else None,
+                "link": "close"})
+    asked = [S._kst_date(a["created_at"]) for a in peer_actions.list_actions(con) if a["direction"] == "in" and a["status"] == "PENDING"]
+    out.append({"key": "peer_requests", "label": "다른 PC에서 받은 업무 요청", "count": len(asked), "oldest": min(asked, default=None), "link": "peer/inbox"})
     qs, qa = S._quick_sql("OVERDUE")
     r = S.one(con, f"SELECT COUNT(*) AS n, MIN(planned_date) AS oldest FROM request WHERE {qs}", qa)
     out.append({"key": "overdue", "label": "지난 예정일 미처리", "count": r["n"], "oldest": r["oldest"], "link": "requests?quick=OVERDUE"})

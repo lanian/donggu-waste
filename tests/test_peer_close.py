@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 import test_peer_sync as fixture
-from dgpc import area, close, core, finance, intake, payments, peer_close, peer_records, peer_sync, service, store
+from dgpc import area, close, core, finance, intake, ops, payments, peer_close, peer_records, peer_sync, service, store
 
 
 A, B = "가상A동", "가상B동"
@@ -270,16 +270,26 @@ class PeerCloseTests(unittest.TestCase):
         pull_b()
         self.assertEqual(self.view()["blockers"], [])
         close.close_day(self.hq, DAY)
+
+        def reclose(con):  # 첫 화면 '처리할 일'
+            item = next(i for i in ops.pending(con)["items"] if i["key"] == "reclose_days")
+            return item["count"], item["oldest"]
+        self.assertEqual((reclose(self.hq), reclose(b)), ((0, None), (0, None)))
         service.add_payment(self.dong, rid, {"amount": 7000, "method": "현장 현금", "paid_on": DAY})
         self.receive()
         pull_b()  # B는 아직 정정 전 숫자만 확인했다.
+        self.assertEqual((reclose(self.hq), reclose(b)), ((1, DAY), (0, None)))
         self.assertEqual(self.view()["by_dong"][B]["paid"], 7000)
         with self.assertRaisesRegex(core.UserError, B):
             close.close_day(self.hq, DAY)
         accept_at_b()
+        self.assertEqual(reclose(b), (1, DAY))
         close.close_day(b, DAY)
         pull_b()
         self.assertEqual((self.view()["combined"]["total"], self.view()["blockers"]), (1, []))
+        self.assertEqual((reclose(self.hq), reclose(b)), ((1, DAY), (0, None)))
+        close.close_day(self.hq, DAY)
+        self.assertEqual(reclose(self.hq), (0, None))
 
     def overrefunded(self, con):
         """납부 → 취소 → 환불 지급 → 원래 납부 기록 정정: 납부 합계가 0보다 작은 '환불 초과 확인 필요' 접수 한 건."""

@@ -72,6 +72,21 @@ class SoloCloseTests(unittest.TestCase):
                          [False, True])
         self.assertEqual(self.pending()["count"], 1)
 
+    def test_day_changed_after_close_waits_until_closed_again(self):
+        def reclose():
+            item = next(i for i in ops.pending(self.con, "2020-01-10")["items"] if i["key"] == "reclose_days")
+            return item["count"], item["oldest"], item["link"]
+        rid = S.create_request(self.con, {"name": "가상주민", "phone": "01000000001", "address": "가상도로 1", "planned_date": self.next_day,
+                                          "items": [{"name": "가상 의자", "qty": 1}]})["id"]
+        for day in ("2019-01-07", self.day):
+            S.close_day(self.con, day)
+        self.assertEqual(reclose(), (0, None, "close"))
+        for day in ("2019-01-07", self.day):  # 90일보다 오래된 날은 세지 않는다
+            S.add_payment(self.con, rid, {"amount": 1000, "method": "무통장 입금", "paid_on": day, "reason": "가상 늦은 입금"})
+        self.assertEqual(reclose(), (1, self.day, "close"))
+        S.close_day(self.con, self.day)
+        self.assertEqual(reclose(), (0, None, "close"))
+
     def test_same_solo_request_after_settings_change_reuses_backup_and_round(self):
         self.setting(False)
         results = []
