@@ -840,7 +840,7 @@ def grab_file(page, click) -> Path:
 
 def pc_sync(pw, url):
     """v0.13: 백업 복원 뒤 기록 번호 이어 쓰기 → PC 충돌 없음, 목록에 실린 결과 반영 정보(rel)로 코드 없이 반영 확인,
-    같은 날 갱신본에서 이 휴대폰 기록이 '재방문'으로 바뀌지 않음, 지난 목록 띠·목록 받기 전 미전송 알림, 도움말."""
+    같은 날 갱신본에서 이 휴대폰 기록이 '재방문'으로 바뀌지 않음(다시 배차한 곳만 재방문), 지난 목록 띠·목록 받기 전 미전송 알림, 도움말."""
     print("[PC 연결 방식 동기화 (v0.13)]")
     ctx, page = browser(pw, WORK / "list2.y4m")
     errors = []
@@ -941,10 +941,12 @@ def pc_sync(pw, url):
     expect(page.locator(".stop").first).to_be_visible()
     flagged = [page.locator(".stop").nth(i).inner_text().replace("\n", " ")[:120] for i in range(page.locator(".stop").count())
                if page.locator(".stop").nth(i).locator(".badge.warn", has_text="재방문").count() or page.locator(".stop").nth(i).locator(".badge.new", has_text="정보 변경").count()]
-    if flagged:
-        print("  · 표시된 곳:", flagged, page.evaluate("JSON.stringify(window.__dgDebug || null)"))
-    ok(not flagged,
-       "같은 날 갱신본: PC가 반영한 이 휴대폰 기록이 있는 곳도 '재방문'·'정보 변경'으로 바뀌지 않음")
+    # 1번은 일부 수거가 반영된 뒤 하루 중 배정(midday_update)에 다시 넣었다 → 그 곳만 이름·주소와 함께 재방문으로 보인다
+    again = page.evaluate("async () => (await import('./core.js')).st.daylist.stops.filter(s => s.redispatched && s.name && s.address).map(s => String(s.seq))")
+    if [x.split()[0] for x in flagged] != again:
+        print("  · 표시된 곳:", flagged, again, page.evaluate("JSON.stringify(window.__dgDebug || null)"))
+    ok(again == ["1"] and [x.split()[0] for x in flagged] == again,
+       "같은 날 갱신본: PC가 반영한 이 휴대폰 기록이 있는 곳도 '재방문'·'정보 변경'으로 바뀌지 않음(결과 뒤 다시 배차한 1번만 재방문)")
     page.goto(url + "#/export")
     ok("보낼 기록 1건" in page.locator("h2", has_text="결과 보내기").inner_text() and page.get_by_text("미회수 0장").is_visible()
        and page.get_by_text("반영 확인됨(새 목록)").count() >= 1,
