@@ -8,7 +8,7 @@ import logging
 import uuid
 
 from dgpc import area, backup as _bk, close_receipt_store, close_receipt_view, label_auto, peer_close as _peer, peer_records, privacy as _pv
-from dgpc.assign import list_unloads
+from dgpc.assign import finished_elsewhere, list_unloads
 from dgpc.auditlog import _with_note
 from dgpc.core import ACTOR, KST, LABELS, UserError, _date_ok, _secs, audit, close_info, get_setting, idempotent, now, one, rows, today_kst, tx
 from dgpc.derive import collected_amount, derive, payment_core, payment_status, prefetch, restore_unassigned_status, settled_partial_ids
@@ -86,7 +86,7 @@ def _recovery_visits(con, batch_ids, dong=None):
     """전송 이력으로 확인되는 최종 결과와 PC 직접 수거를 접수·회차에 연결한다."""
     return rows(con, """WITH visits AS (
         SELECT s.request_id, b.id AS batch_id, b.crew_id, b.work_date, b.created_at,
-            r.planned_date, r.receipt_no, r.name, a.batch_id AS active_batch_id
+            r.planned_date, r.receipt_no, r.name, r.status, a.batch_id AS active_batch_id
         FROM assignment_batch b JOIN assignment_stop s ON s.batch_id=b.id
         JOIN request r ON r.id=s.request_id LEFT JOIN active_assignment a ON a.request_id=r.id
         WHERE b.id IN (SELECT value FROM json_each(?)) AND r.status<>'CANCELLED' AND (? IS NULL OR r.dong=?)
@@ -148,7 +148,7 @@ def _recovery_visits(con, batch_ids, dong=None):
             )
         ) GROUP BY v.request_id,v.batch_id
     )
-    SELECT v.request_id,v.batch_id,v.receipt_no,v.name,
+    SELECT v.request_id,v.batch_id,v.receipt_no,v.name,v.status='DONE' AND v.active_batch_id IS NULL AS finished,
         CASE WHEN p.guest_at IS NOT NULL AND (m.at IS NULL OR p.guest_at>m.at) THEN p.guest_at ELSE m.at END AS mobile_at,
         p.at AS pc_at,m.uncertain,x.at AS earlier_at
     FROM visits v LEFT JOIN mobile m ON m.request_id=v.request_id AND m.batch_id=v.batch_id
@@ -183,6 +183,10 @@ def _team_recovery(con, work_date, crew_id=None, dong=None):
     for b in batches:
         visits = grouped[b["batch_id"]]
         waiting = [v for v in visits if not v["mobile_at"] and not v["pc_at"] and not v["earlier_at"]]
+        # 전날 목록의 늦은 결과처럼 이 배정 밖에서 이미 끝난 접수는 휴대폰 목록에서도 빠지므로, 받을 결과로 세지 않는다
+        elsewhere = finished_elsewhere(con, b, [v["request_id"] for v in waiting if v["finished"]])
+        visits = [v for v in visits if v["request_id"] not in elsewhere]
+        waiting = [v for v in waiting if v["request_id"] not in elsewhere]
         applied = sum(bool(v["mobile_at"]) for v in visits)
         pc = sum(bool(v["pc_at"]) and not v["mobile_at"] for v in visits)
         earlier = sum(bool(v["earlier_at"]) and not v["mobile_at"] and not v["pc_at"] for v in visits)

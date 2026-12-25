@@ -284,9 +284,13 @@ class TeamRecoveryTest(UsageHTTPCase):
         return next(b for b in batches if b["id"] == batch["batch_id"])
 
     def test_pickup_finished_on_another_day_leaves_the_new_list(self):
-        """전날 결과가 늦게 와 이미 끝난 접수를 오늘 목록에 '방문 전'으로 다시 싣지 않는다."""
-        _, phone, late, stay, stop, current = self.late_visit()
+        """전날 결과가 늦게 와 이미 끝난 접수를 오늘 목록에 '방문 전'으로 다시 싣지 않고, 오늘 미회수로도 세지 않는다."""
+        crew, phone, late, stay, stop, current = self.late_visit()
+        self.assertEqual(self.team_row(crew, NEXT)["missing"], 2)
         self.upload(DAY, phone, self.event(DAY, phone, stop), stamp=NEXT + "T00:30:00Z")
+        row = self.team_row(crew, NEXT)
+        self.assertEqual((row["total"], row["missing"], self.team_row(crew)["applied"]), (1, 1, 1))
+        self.assertEqual([x["id"] for x in self.summary(NEXT)["no_result"]], [stay["id"]])
         self.assertEqual(S.get_request(self.con, late["id"])["status"], "DONE")
         self.assertEqual([s["request_id"] for s in self.next_card(current)["stops"]], [stay["id"]])
         self.assertEqual([s["request_id"] for s in S.dispatch_sheet(self.con, current["batch_id"])["stops"]], [stay["id"]])
