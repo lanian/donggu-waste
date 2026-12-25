@@ -258,7 +258,7 @@ input[type=search] { padding-left: 44px !important; background: var(--card) no-r
 
 /* ---- 방문 카드 ---- */
 .stops { list-style: none; margin: 0; padding: 0; }
-#collection-list { scroll-margin-top: calc(var(--bar-h) + var(--safe-top) + 12px); }
+.settings .card, #collection-list { scroll-margin-top: calc(var(--bar-h) + var(--safe-top) + 12px); }
 .stop { display: flex; gap: 12px; align-items: flex-start; padding: 16px; margin: 10px 0; background: var(--card); border: 0; border-radius: var(--r-card);
   color: inherit; text-decoration: none; box-shadow: var(--shadow); position: relative; }
 .seq { flex: none; width: 44px; height: 44px; border-radius: 50%; background: var(--brand); color: var(--brand-ink); display: grid; place-items: center; font-weight: 800; font-size: var(--t-md); }

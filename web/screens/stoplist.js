@@ -54,11 +54,14 @@ function daySummary(items) {
   const n = active.length, done = active.filter((x) => isStopDone(x.s, x.d)).length;
   // 재방문·보류 수는 거르기 탭에 있으므로 여기서는 되풀이하지 않는다
   const pend = active.filter((x) => x.d.fee.pendingCount).length;
+  // PC 반영을 확인해 개인정보를 정리한 곳은 '남음' 탭에 없다. 완료 + 남음 + 이 수 = 전체
+  const settled = isSolo() ? 0 : active.filter((x) => x.s.pii_purged && !isStopDone(x.s, x.d)).length;
   return h('section', { class: 'summary', 'aria-label': '오늘 진행' },
     h('div', { class: 'sum-top', 'aria-hidden': 'true' }, h('span', {}, '오늘 진행'), h('span', { class: 'sum-pct' }, `${n ? Math.round((done / n) * 100) : 0}%`)),
     h('div', { class: 'sum-main' }, h('b', {}, done), h('span', {}, ` / ${n}곳 완료`)),
     h('div', { class: 'progress track', role: 'progressbar', 'aria-label': `완료 ${done}/${n}`, 'aria-valuemin': 0, 'aria-valuemax': n, 'aria-valuenow': done }, h('div', { class: 'fill', style: `width:${n ? (done / n) * 100 : 0}%` })),
-    h('div', { class: 'sum-sub' }, pend ? h('span', { class: 'badge warn' }, `금액 확인 대기 ${pend}`) : null));
+    h('div', { class: 'sum-sub' }, settled ? h('span', { class: 'badge neutral' }, `PC 반영 끝 ${settled}곳(일부·미수거)`) : null,
+      pend ? h('span', { class: 'badge warn' }, `금액 확인 대기 ${pend}`) : null));
 }
 // 지금 할 일이 다음 지점이면 큰 단추 아래 [N번 길안내][N번 전화]. 위치가 없으면 길안내를, 연락처가 없거나 정리됐으면 전화를 끈다.
 function nextQuick(s) {
@@ -217,7 +220,7 @@ function setupCard() {
     h('h2', {}, `처음 설정 ${done}/${steps.length}`),
     h('ul', { class: 'setup-list' }, ...steps.map(([k, t, hint, ok, href]) => h('li', { class: 'setup-' + k + (ok ? ' done' : '') },
       h('span', { class: 'tick', 'aria-hidden': 'true' }, ok ? '✓' : '○'),
-      h('a', { href, 'aria-label': `${t}${ok ? ' (끝남)' : ''}` }, h('strong', {}, t), h('span', { class: 'small' }, ' ' + hint))))),
+      h('a', { href, 'aria-label': `${t}${ok ? ' (끝남)' : ''}`, onclick: () => { ui.settingsTo = k; } }, h('strong', {}, t), h('span', { class: 'small' }, ' ' + hint))))),
     btn('나중에 (닫기)', async () => { st.setupHidden = true; await commit(); render(); }, 'ghost link'));
 }
 // 홈 위 알림(지금 할 일 아래): 저장 대기 사진, 자료 보존 거절, 설치 안내, 보낼 기록(PC), 배터리, 보관 기간(단독).

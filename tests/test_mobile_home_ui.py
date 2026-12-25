@@ -1,5 +1,6 @@
 """모바일 홈 도구·설정 우선순위: 실제 PIN/IndexedDB, 가상 접수만 사용."""
 import os
+import re
 from pathlib import Path
 import tempfile
 
@@ -81,6 +82,22 @@ def main():
             expect(toggle).to_be_enabled()
             expect(page.get_by_label('작업자 이름', exact=True)).to_have_value('가상 임시수정')
             page.screenshot(path=str(shots / 'settings-common-first.png'), full_page=True)
+            # 처음 설정 카드의 세 줄은 각각 그 설정이 보이는 자리로 간다(지도는 접힌 관리자 설정을 펼침)
+            page.set_viewport_size({'width': 360, 'height': 640})
+            for step, title, target in (('작업자', '작업자', page.get_by_label('작업자 이름', exact=True)),
+                                        ('길안내 앱', '길안내 앱', page.get_by_role('group', name='길안내 앱', exact=True)),
+                                        ('지도 받기', '지도', page.get_by_role('button', name='동구 지도 미리 받기', exact=True))):
+                seed(page, {'daylist': daylist(today, [record]), 'setupHidden': False, 'mapEnabled': True, 'worker': ''})
+                page.get_by_role('region', name='처음 설정', exact=True).get_by_role('link', name=step, exact=True).click()
+                expect(page).to_have_url(url + '#/settings')
+                expect(page.locator('main .card > h3', has_text=re.compile(f'^{title}$'))).to_be_focused()
+                expect(target).to_be_in_viewport()
+            page.screenshot(path=str(shots / 'settings-map-from-setup.png'))
+            page.goto(url + '#/home')
+            page.goto(url + '#/settings')
+            expect(page.locator('.settings')).to_be_visible()
+            page.wait_for_timeout(100)
+            assert page.evaluate('scrollY') == 0, '그 뒤 설정을 그냥 열면 맨 위에서 시작한다'
             assert not errors, errors
             print('모바일 홈/UI: PC·단독 360/390/430px 보통·아주큰글씨 도구2열/동작/유일한주행동·설정화면/잠금/작업자우선·설정초안보존 통과')
         finally:

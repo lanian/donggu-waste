@@ -77,6 +77,9 @@ def card_contract(page):
     # 2단계: 재방문·보류 수는 진행 요약 칩이 아니라 거르기 탭에만 둔다(중복 제거)
     expect(page.locator('.summary .sum-sub')).not_to_contain_text('재방문·보류')
     expect(page.get_by_role('button', name='재방문·보류 3', exact=True)).to_have_count(1)
+    # 완료 2 + 남음 4 + PC 반영 끝(개인정보 정리, 완료 아님) 1 = 7곳
+    expect(page.get_by_role('button', name='남음 4', exact=True)).to_have_count(1)
+    expect(page.locator('.summary .sum-sub')).to_contain_text('PC 반영 끝 1곳(일부·미수거)')
 
 
 def search_contract(page):

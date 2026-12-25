@@ -85,6 +85,10 @@ async function screenSettings() {
   try { const e = await navigator.storage.estimate(); quota = `${(e.usage / 1048576).toFixed(1)}MB 사용`; } catch {}
   const set = async (patch, msg) => { Object.assign(st, patch); if ('lockMin' in patch) setLockMs(patch.lockMin * 60000); await commit(); if (msg) toast(msg); render(); };
   const solo = isSolo();
+  // 처음 설정 카드에서 왔으면 그 설정 카드로 내린다(지도는 접힌 관리자 설정 안에 있어 먼저 펼침)
+  const jump = ui.settingsTo;
+  ui.settingsTo = null;
+  if (jump === 'map') ui.adminOpen = true;
 
   // ---- 화면: 밝기·글자 크기·고대비 (자주 바꾸고, '자동'이 휴대폰의 어두운 화면을 따라가 어둡게만 보이는 경우가 있어 위쪽에)
   const screenGroup = group('screen', '화면',
@@ -142,7 +146,8 @@ async function screenSettings() {
   const navCard = card('길안내 앱',
     seg('길안내 앱', Object.entries(NAV.NAV_APPS), st.navApp || NAV.DEFAULT_NAV_APP, (k) => set({ navApp: k, navAppSet: true }, `길안내는 ${NAV.NAV_APPS[k]}로 엽니다`), 'cols2'),
     h('p', { class: 'small' }, "지도 앱에는 목적지 좌표와 'N번 수거지'(반입지는 '반입지') 표시만 전달됩니다. 이름·연락처·주소는 넘기지 않습니다. 앱이 없으면 카카오맵·네이버지도는 웹 지도로, T맵은 기본 지도 앱으로 엽니다."));
-  const meGroup = group('me', '나와 이 휴대폰', workerControls(), bioCard, navCard, await installCard());
+  const workerCard = workerControls();
+  const meGroup = group('me', '나와 이 휴대폰', workerCard, bioCard, navCard, await installCard());
 
   // ---- 기록 지키기: 백업(별도 카드) · 보낼 기록 알림 · 위치 남기기 · (단독) 보관 기간
   const backupCard = h('section', { class: 'card backup-card' }, h('h3', {}, solo ? '백업·복원' : '안전용 백업'),
@@ -255,6 +260,12 @@ async function screenSettings() {
       btn('현장 처리 순서', () => go('#/help'), 'big'),
       h('p', { class: 'small' }, '설치·지문·주소 검색·길안내·카메라가 이 휴대폰에서 되는지 눌러 보고, 결과를 담당자에게 보냅니다.'),
       btn(`현장 점검${checked}`, () => go('#/check'), 'big')));
+  const target = { worker: workerCard, nav: navCard, map: mapCard }[jump];
+  if (target) setTimeout(() => {
+    if (!target.isConnected) return;
+    target.scrollIntoView({ block: 'start' });
+    const title = target.querySelector('h3'); title.tabIndex = -1; title.focus({ preventScroll: true });
+  }, 0);
   return h('main', { class: 'with-tabs settings' },
     h('header', { class: 'bar' }, h('h1', { class: 'bar-title' }, '설정')),
     helpGroup, screenGroup, meGroup, keepGroup, admin, infoGroup, danger,
