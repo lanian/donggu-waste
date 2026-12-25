@@ -30,6 +30,23 @@ class ItemLoadRoutingTest(unittest.TestCase):
         self.assertEqual(routing.weight_of(other, weights), routing.weight_of(other))
         self.assertEqual(routing.weight_of({**chair, "qty": 0}, weights), 0)
 
+    def test_request_larger_than_a_vehicle_says_what_to_do(self):
+        """한 접수가 차량 1대보다 크면 팀을 더하거나 미뤄도 들어가지 않는다. 나눠 접수하거나 큰 차에 배정하라고 알린다."""
+        big, small = self.jobs(["큰", "작은"])
+        options = {"volume_overrides": {"큰": 3, "작은": .2}, "weight_overrides": {"큰": .1, "작은": .1}}
+        heavy = {"volume_overrides": {"큰": .3, "작은": .2}, "weight_overrides": {"큰": 5, "작은": .1}}
+        for name, load, must in (("부피", options, False), ("무게", heavy, False), ("오늘 필수", options, True)):
+            with self.subTest(name=name):
+                out, = self.plan([{**big, "must_today": must}, small], **load)["unassigned"]
+                self.assertEqual(out["request_id"], big["id"])
+                self.assertIn("보다 큼", out["reason"])
+                self.assertIn("새 접수로 나누거나", out["reason"])
+                self.assertIn("더 큰 팀", out["reason"])
+                self.assertNotIn("팀을 더하거나", out["reason"], "팀을 더해도 들어가지 않는다")
+        # 차에는 들어가는데 자리가 모자란 접수에는 이 안내를 붙이지 않는다.
+        crowded, = self.plan(self.jobs(["중간", "중간"]), volume_overrides={"중간": .8}, weight_overrides={"중간": .1})["unassigned"]
+        self.assertNotIn("새 접수로 나누거나", crowded["reason"])
+
     def test_request_totals_round_once_after_adding_lines(self):
         items = [{"fee_rate_id": "가", "qty": 2}, {"fee_rate_id": "나", "qty": 1}]
         self.assertEqual(routing.load_totals(items, {"가": .1004, "나": .1004}, {"가": .101, "나": .103}),

@@ -1394,6 +1394,7 @@ def plan(requests: list[dict], crews: list[dict], depot: dict, *, osrm_url: str 
             max_m3 = Decimal(str(vehicle.get('capacity_m3', 8) if vehicle else cap_max))
             max_kg = float(vehicle.get('capacity_kg') or 0) if vehicle else kcap_max
             disconnected = has_unreachable and r['id'] not in road_reachable
+            oversize = vol > max_m3 or bool(max_kg and wkg > max_kg)  # 팀을 더하거나 미뤄도 들어가지 않아 날마다 이월된다
             reason = (f"적재 추정치({_load_text(vol)}m³)가 차량 1대 용량({_load_text(max_m3)}m³)보다 큼" if vol > max_m3
                       else f"무게 추정치({_load_text(wkg)}kg)가 차량 최대 적재 중량({_load_text(max_kg)}kg)보다 큼" if max_kg and wkg > max_kg
                       else ("도로 연결 불가: 마지막 수거 뒤 반입지 하차와 차고지 복귀를 마칠 수 없음" if final_nodes else
@@ -1403,8 +1404,10 @@ def plan(requests: list[dict], crews: list[dict], depot: dict, *, osrm_url: str 
                       else "근무시간·방문 약속 시간 안에 들어가지 않음 (우선순위가 낮아 제외)")
             if r.get("must_today"):
                 reason = "오늘 필수였지만 넣지 못함: " + reason.replace(" (우선순위가 낮아 제외)", "")
-                if not disconnected:
+                if not disconnected and not oversize:
                     reason += " — 팀을 더하거나 다른 건을 미루세요"
+            if oversize:
+                reason += " — 이대로 두면 날마다 미배정으로 남습니다. 수량을 줄이고 나머지는 새 접수로 나누거나, 적재 용량이 더 큰 팀에 배정하세요"
             unassigned.append({"request_id": r["id"], "reason": reason, **({"must_today": True} if r.get("must_today") else {})})
     relaxed = not must_hard and any(v['must'] and v['members'][0][0]['id'] not in visited for v in visits)
     return {"routes": routes, "unassigned": unassigned, "matrix_source": source, "must_relaxed": relaxed,
