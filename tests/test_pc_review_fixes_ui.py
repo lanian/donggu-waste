@@ -7,6 +7,7 @@ DG_REVIEW_KEEP_GOING=1 이면 실패한 절을 기록하고 다음 절을 이어
 from __future__ import annotations
 
 import base64
+import datetime as dt
 import hashlib
 import os
 import sys
@@ -519,6 +520,16 @@ def no_new_request(page, url):
     ok(True, "수거팀이 접수 등록 주소를 열면 오늘 현황이 나온다")
 
 
+# ------------------------------------------------------------------ 18. QR 실측 표의 시각은 한국 시각
+def qr_test_time(page, url, admin_ctx, dev):
+    api(admin_ctx, url, "qrtest", {"device_id": dev, "count": 20, "chunk": 800})
+    at = dt.datetime.fromisoformat(api(admin_ctx, url, "qrtests")[0]["created_at"].replace("Z", "+00:00")).astimezone(dt.timezone(dt.timedelta(hours=9)))
+    fresh(page, url, "#/qrtest")
+    shown = page.locator("tbody tr td").first
+    expect(shown).not_to_be_empty()
+    ok(shown.inner_text() == f"{at:%m}. {at:%d}. {at:%H}:{at:%M}", f"QR 실측 표의 시각이 한국 시각이다({shown.inner_text()})")
+
+
 # ------------------------------------------------------------------ 19. 일일 마감: 날짜를 지운 때·쉬는 날 안내
 def close_dates(page, url):
     fresh(page, url, "#/close")
@@ -642,6 +653,7 @@ def main():
             section("16 취소된 접수 조회 전용", read_only_request, page, url, made[1]["id"], "취소된 접수")
             section("16 수거팀 접수 등록 주소", no_new_request, field, url)
             api(admin, url, "crews", {"name": "가상 다른팀"})
+            section("18 QR 실측 시각", qr_test_time, page, url, admin, dev)
             section("19 마감 날짜 안내", close_dates, page, url)
             section("20 백업 키 경고", backup_key_warning, page, lead, url)
             section("21 수정 이력", version_history, page, url, made[0]["id"])
