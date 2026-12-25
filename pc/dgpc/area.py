@@ -106,12 +106,14 @@ def list_holidays(con, start: str = "", end: str = "") -> list[dict]:
     return C.rows(con, sql + " ORDER BY day", args)
 
 
-def add_holiday(con, day: str, label: str = ""):
+def add_holiday(con, day: str, label: str = "") -> int:
+    """휴무일을 넣고 그날 이미 배정되어 있는 접수 수를 돌려준다. 배정은 풀지 않으므로 담당자가 보고 정한다."""
     _date(day)
     label = (label or "").strip()[:30]
     with C.tx(con):
         con.execute("INSERT INTO holiday (day, label, created_at) VALUES (?,?,?) ON CONFLICT(day) DO UPDATE SET label=excluded.label", (day, label, C.now()))
         C.audit(con, "holiday", day, "SAVE", {"label": label})
+        return C.one(con, "SELECT COUNT(*) AS n FROM active_assignment a JOIN assignment_batch b ON b.id=a.batch_id WHERE b.work_date=?", (day,))["n"]
 
 
 def delete_holiday(con, day: str):

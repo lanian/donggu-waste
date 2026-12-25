@@ -458,6 +458,14 @@ class DongWorkHTTPTest(SessionHTTPTestCase):
         self.assertEqual(status, 200, updated)
         self.assertIn(f"{self.day}은(는) 수거일이 아닙니다 · 휴무일(가상 휴무)", updated["warnings"], "예약 달력과 같은 문장")
 
+    def test_adding_a_holiday_tells_how_many_visits_are_already_assigned(self):
+        """배정한 날을 휴무일로 넣으면 몇 건인지 알린다. 배정은 풀지 않는다."""
+        S.confirm_plan(self.con, self.day, {self.crew: [{"request_id": self.ra}, {"request_id": self.rb}], self.other_crew: [{"request_id": self.rc}]})
+        status, body, _ = self.post("holidays", {"day": self.day, "label": "가상 휴무"}, self.admin_cookie)
+        self.assertEqual((status, body), (200, {"ok": True, "assigned": 3}))
+        self.assertEqual(self.con.execute("SELECT COUNT(*) FROM active_assignment").fetchone()[0], 3)
+        self.assertEqual(self.post("holidays", {"day": "2026-11-10", "label": ""}, self.admin_cookie)[1], {"ok": True, "assigned": 0})
+
     def test_read_check_and_detail_form_a_single_authorized_snapshot(self):
         _, cookie = self.account()
         ready, release, changed = threading.Event(), threading.Event(), threading.Event()

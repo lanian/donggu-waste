@@ -96,6 +96,22 @@ def main(exe=None):
                     if reason:
                         expect(page.get_by_text(reason, exact=True)).to_be_visible()
                 expect(page.get_by_text('휴무일 · 일요일 수거 안 함', exact=True)).to_have_count(0)
+            # 이미 배정한 날을 휴무일로 넣으면 몇 건인지 알린다. 배정이 없는 날은 추가했다고만 한다.
+            crew = api('crews', {'name': '가상 휴무팀'})['id']
+            api('assign', {'date': today, 'plan': {crew: [{'request_id': records[1]['id']}]}})
+            page.goto(url + '#/settings/holidays')
+            notice = page.locator('[data-holiday-assigned]')
+            for day, shown in ((today, True), ('2027-02-01', False)):
+                page.get_by_label('휴무일', exact=True).fill(day)
+                page.get_by_role('button', name='휴무일 추가', exact=True).click()
+                expect(page.get_by_role('cell', name=day, exact=True)).to_be_visible()
+                if shown:
+                    expect(notice).to_contain_text(f'{day}에 이미 배정된 접수가 1건 있습니다')
+                    expect(notice).to_contain_text('배정은 그대로 둡니다')
+                    page.screenshot(path=str(output/'holiday-assigned.png'),full_page=True)
+                else:
+                    expect(notice).to_have_count(0)
+            assert api('requests/' + records[1]['id'])['status'] == 'ASSIGNED'
             assert not errors, errors
             print('PC 날짜 조회: 과거 완료 찾기·날짜/상태 해제·검색어/동 보존·오늘 프리셋·동별 전체기간·배차 날짜 분리·이전날/오늘 통과')
         except Exception:

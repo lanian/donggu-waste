@@ -279,7 +279,7 @@ function capacityCard() {
 }
 function holidayCard() {
   const msg = h('p', { class: 'msg' });
-  const list = h('tbody');
+  const list = h('tbody'), found = h('div', { role: 'status' });
   const hd = h('input', { type: 'date', 'aria-label': '휴무일' }), hl = h('input', { placeholder: '이름 (예: 개교기념일, 시설 점검)', class: 'w-m', 'aria-label': '휴무일 이름' });
   const load = wrap(async () => {
     const hs = await api(`holidays?start=${boot.today.slice(0, 4)}-01-01`);
@@ -289,7 +289,14 @@ function holidayCard() {
   load();
   return h('div', { class: 'card' }, h('h2', {}, '휴무일·공휴일'), h('div', { class: 'tablewrap' }, sortable(h('table', { class: 'grid' }, h('thead', {}, h('tr', {}, ...['날짜', '이름', ''].map((t) => h('th', {}, t)))), list),
       { key: 'holidays', cols: ['date', 'text', null] })),
-    h('div', { class: 'row' }, hd, hl, btn('휴무일 추가', wrap(async () => { await post('holidays', { day: hd.value, label: hl.value }); hd.value = ''; hl.value = ''; toast('추가했습니다'); load(); }, msg), 'small primary')), msg);
+    h('div', { class: 'row' }, hd, hl, btn('휴무일 추가', wrap(async () => {
+      const day = hd.value;
+      found.replaceChildren();
+      const { assigned } = await post('holidays', { day, label: hl.value });
+      hd.value = ''; hl.value = ''; toast('추가했습니다'); load();
+      if (assigned) found.append(h('p', { class: 'notice warn', 'data-holiday-assigned': true },
+        `${day}에 이미 배정된 접수가 ${assigned}건 있습니다. 배정은 그대로 둡니다. 그날 수거하지 않으면 [배정·노선]에서 배정을 풀거나 예정일을 바꾸세요.`));
+    }, msg), 'small primary')), found, msg);
 }
 // 접수 시 안내: 품목 낱말이 맞으면 접수 화면에 안내문 (예: 폐가전 무상수거)
 function noticeCard() {

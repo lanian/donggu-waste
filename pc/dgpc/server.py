@@ -2016,8 +2016,7 @@ class Handler(BaseHTTPRequestHandler):
     def ep_holiday_add(self, qs):
         """휴무일 추가."""
         d = self.json_body()
-        A.add_holiday(self.c, d.get("day", ""), d.get("label", ""))
-        return {"ok": True}
+        return {"ok": True, "assigned": A.add_holiday(self.c, d.get("day", ""), d.get("label", ""))}
 
     @endpoint("POST", "holidays/{id}/delete", ADMIN)
     def ep_holiday_delete(self, qs, day):
