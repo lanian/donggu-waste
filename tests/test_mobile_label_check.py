@@ -267,7 +267,8 @@ def close_check_lists_what_pc_will_hold(browser, url):
         done.click()
         expect(page.get_by_text("저장된 결과: 수거 완료", exact=False)).to_be_visible()
         ok(trace_unchecked(page) == 2 and "배출표 확인 안 함 1곳" in close_text(page), "확인 없이 저장한 곳을 알려 준다(PC도 보류)")
-        page.locator(".close-check summary").click()
+        if page.locator(".close-check").get_attribute("open") is None:  # 17시가 지나면 처음부터 펼쳐져 있다
+            page.locator(".close-check summary").click()
         page.get_by_role("button", name="1번 배출표 확인하러 가기", exact=True).click()
         check.click()
         expect(check).to_be_disabled()
