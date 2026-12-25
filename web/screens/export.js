@@ -379,6 +379,8 @@ async function screenExport() {
     h('header', { class: 'bar' }, backBtn(), h('h1', { class: 'bar-title' }, '결과 보내기')),
     hasLocalIntakes ? btn('배차 없는 현장 접수 보내기', () => openGuestRecords(), 'big') : null,
     closeCheckBox(),
+    waitingCode && ob.toSend ? h('p', { class: 'callout warn resend-note', role: 'status' }, h('strong', {}, `보낸 뒤 적거나 고친 기록 ${ob.toSend}건`),
+      ` — ${unresolved.length ? '수거 결과를 재확인한 뒤 ' : ''}결과 파일을 한 번 더 보내세요.`) : null,
     flowSteps(['결과 파일', '결과 반영 코드', '사진 파일', '사진 회수 코드', '정리'], cur),
     msg,  // 결과 파일을 만든 뒤 다음 단계(②)로 넘어가 ① 카드가 접혀도 안내가 보이게 카드 밖에 둔다
     sendCard, codeCard, photoCard, photoCodeCard, cleanCard,

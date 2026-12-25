@@ -550,6 +550,17 @@ def export_steps(browser, url):
            and cards.nth(0).locator(".step-state").inner_text().strip() == "✓ 완료"
            and cards.nth(1).get_by_label("결과 반영 코드 (D-)", exact=True).is_visible(), "D-코드 대기: ②만 펼침, ①은 '✓ 완료'")
         ok("primary" not in page.locator(".footbar .btn").get_attribute("class").split(), "① 단계가 아니면 하단 결과 파일 단추는 주 단추가 아님")
+        ok(page.locator(".resend-note").count() == 0, "보낸 뒤 바뀐 것이 없으면 다시 보내라고 하지 않음")
+
+        # 보낸 뒤 결과를 고침: 지금 단계(②)는 그대로 두고, 한 번 더 보내라고 단계 위에서 알림
+        fixed = evs + [event(1, "ITEM_RESULT", line_id="line-1", qty_confirmed=1, qty_collected=0, reason="OTHER"), event(1, "ATTEMPT", outcome="NOT_COLLECTED")]
+        seed(page, {"daylist": daylist(today, [stop(1, today)]), "events": fixed, "exports": exp})
+        route(page, "#/export")
+        note = page.locator(".resend-note")
+        expect(note).to_have_text("보낸 뒤 적거나 고친 기록 2건 — 결과 파일을 한 번 더 보내세요.")
+        ok(before(page, ".resend-note", "details.step-card") and page.locator("details.step-card").evaluate_all("els => els.map(e => e.open)") == [False, True, False, False, False]
+           and page.locator(".footbar .btn").is_enabled(), "보낸 뒤 고친 기록: 단계 위에서 다시 보내라고 알림, 지금 단계는 그대로")
+        page.screenshot(path=str(SHOTS / "phase3-resend-note.png"))
 
         # 모두 반영·사진 없음: ⑤ 정리만 펼치고, 조건을 채우면 [오늘 자료 정리]가 주 단추
         seed(page, {"daylist": daylist(today, [stop(1, today)]), "events": [event(1, "ATTEMPT", outcome="DONE")], "releasedSeq": 1,
