@@ -606,6 +606,101 @@ def get_request(con, rid: str) -> dict:
     return r
 
 
+# 옛 값을 새로 내보내지 않고 "바뀜"만 알리는 칸. 지금 값은 접수 화면에 있다
+_CHANGE_FLAGS = (("name", "이름"), ("phone", "연락처"), ("address", "주소"), ("spot_note", "상세 위치"), ("memo", "메모"))
+_CHANGE_VALUES = (("planned_date", "수거 예정일"), ("dong", "행정동"), ("channel", "접수 경로"))
+
+
+def version_changes(con, rid: str) -> dict[int, list[dict]]:
+    """수정 이력의 버전마다 무엇이 바뀌었는지: 보존한 앞뒤 스냅샷(마지막은 지금 값)을 읽을 때 비교만 하고 아무것도 저장하지 않는다.
+    품목·날짜처럼 업무에 쓰는 칸은 전후 값을, 개인정보 칸은 바뀐 사실만 준다. 두 쪽에 다 있고 아는 모양인 칸만 비교하므로
+    파기로 비운 칸이나 단독 휴대폰에서 옮긴 옛 모양은 건너뛴다."""
+    versions = rows(con, "SELECT req_ver, snapshot_json FROM request_version WHERE request_id=? ORDER BY req_ver", (rid,))
+    if not versions:
+        return {}
+    current = _snapshot(con, rid)
+    states = []
+    for v in versions:
+        try:
+            state = json.loads(v["snapshot_json"])
+        except ValueError:
+            state = None
+        states.append(state if isinstance(state, dict) else {})
+    states.append(current)
+    purged = bool(current["pii_purged_at"])
+    return {v["req_ver"]: _state_changes(a, b, purged) for v, a, b in zip(versions, states, states[1:])}
+
+
+def _state_changes(old: dict, new: dict, purged: bool) -> list[dict]:
+    out = _item_changes(old.get("items"), new.get("items"), purged)
+
+    def value(field, label, before, after):
+        if before != after:
+            out.append({"field": field, "label": label, "before": before or "없음", "after": after or "없음"})
+
+    def known(*fields):
+        return all(k in side and (side[k] is None or isinstance(side[k], str)) for side in (old, new) for k in fields)
+
+    for field, label in _CHANGE_VALUES:
+        if known(field):
+            value(field, label, old[field] or "", new[field] or "")
+    if known("appt_start", "appt_end"):
+        value("appt", "약속 시간", *(f"{side['appt_start'] or ''}~{side['appt_end'] or ''}" if side["appt_start"] or side["appt_end"] else ""
+                                 for side in (old, new)))
+    if purged:  # 파기한 접수는 개인정보 칸이 바뀐 사실도 남기지 않는다
+        return out
+    out.extend({"field": field, "label": label, "changed": True} for field, label in _CHANGE_FLAGS
+               if known(field) and (old[field] or "") != (new[field] or ""))
+    # 현장에서 보정한 위치는 접수 수정이 아니다
+    if all(k in side for side in (old, new) for k in ("lat", "lon")) and new.get("geo_source") != "FIELD" \
+            and (old["lat"], old["lon"]) != (new["lat"], new["lon"]):
+        out.append({"field": "location", "label": "좌표", "changed": True})
+    return out
+
+
+def _item_changes(old, new, purged: bool) -> list[dict]:
+    """품목 줄의 추가·삭제·수량·품목 바꿈과 접수 금액. 줄 ID가 새로 매겨진 옛 자료는 같은 품목끼리 맞춘다."""
+    def known(items):
+        return isinstance(items, list) and all(isinstance(i, dict) and isinstance(i.get("name"), str) and type(i.get("qty")) is int for i in items)
+    if not known(old) or not known(new):
+        return []
+
+    def name(item):
+        if purged and not item.get("fee_rate_id"):  # 직접 적은 품목 이름에는 사람 이름 등이 섞였을 수 있다
+            return "직접 입력 품목"
+        return f"{item['name']} {item.get('spec') or ''}".strip()
+
+    def count(item):
+        return f"{item['qty']}{item.get('unit_label') or '개'}"
+
+    def same(item):
+        return item.get("fee_rate_id"), item["name"], item.get("spec") or ""
+
+    left, pairs = list(old), []
+    for matches in (lambda a, b: a.get("line_id") and a.get("line_id") == b.get("line_id"), lambda a, b: same(a) == same(b)):
+        for item in new:
+            if any(item is b for _, b in pairs):
+                continue
+            if before := next((a for a in left if matches(a, item)), None):
+                left = [a for a in left if a is not before]
+                pairs.append((before, item))
+    out = []
+    for item in new:
+        before = next((a for a, b in pairs if b is item), None)
+        if before is None:
+            out.append({"field": "item", "label": name(item), "before": "없음", "after": count(item)})
+        elif same(before) != same(item):
+            out.append({"field": "item", "label": "품목", "before": f"{name(before)} {count(before)}", "after": f"{name(item)} {count(item)}"})
+        elif before["qty"] != item["qty"]:
+            out.append({"field": "item", "label": name(item), "before": count(before), "after": count(item)})
+    out.extend({"field": "item", "label": name(item), "before": count(item), "after": "없음"} for item in left)
+    if all("amount" in i for i in (*old, *new)):
+        before, after = ("금액 확인 대기" if any(type(i["amount"]) is not int for i in items) else f"{sum(i['amount'] for i in items):,}원" for items in (old, new))
+        if before != after:
+            out.append({"field": "amount", "label": "접수 금액", "before": before, "after": after})
+    return out
+
+
 # ------------------------------------------------------------------ 민원·통화 기록 (접수별)
 def list_contacts(con, rid: str) -> list[dict]:
     return rows(con, "SELECT id, at, kind, content, actor, recorded_at FROM contact_log WHERE request_id=? ORDER BY at DESC, recorded_at DESC", (rid,))

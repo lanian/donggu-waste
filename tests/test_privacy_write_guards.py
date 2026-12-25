@@ -1,6 +1,7 @@
 """파기된 접수의 일반 PC 쓰기·재정리 회귀: 실제 임시 SQLCipher와 HTTP만 사용한다."""
 from __future__ import annotations
 
+import http.client
 import json
 import unittest
 import uuid
@@ -75,6 +76,73 @@ class PrivacyWriteGuardsTest(T.SessionHTTPTestCase):
                 self.assertEqual(self.post("requests/" + rid + path, body, self.worker_cookie)[0], 200)
         self.assertEqual(self.row(rid)["lat"], 35.15)
         self.assertEqual(self.con.execute("SELECT COUNT(*) FROM contact_log WHERE request_id=?", (rid,)).fetchone()[0], 1)
+
+    def changes(self, rid):
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        try:
+            connection.request("GET", "/api/requests/" + rid, headers={"Cookie": self.worker_cookie, "X-DG-CSRF": "1"})
+            response = connection.getresponse()
+            detail = json.loads(response.read())
+            self.assertEqual(response.status, 200, detail)
+        finally:
+            connection.close()
+        return {v["req_ver"]: v["changes"] for v in detail["versions"]}
+
+    def test_history_shows_business_values_but_only_marks_personal_fields_changed(self):
+        rid, editor = self.request()
+        item = editor["items"][0]
+        first = {**editor, "planned_date": "2026-12-01", "appt_start": "10:00", "appt_end": "10:20",
+                 "items": [{**item, "qty": item["qty"] + 1}, {"name": "가상 직접 품목", "spec": "큰 것", "qty": 2}]}
+        self.assertEqual(self.post("requests/" + rid, first, self.worker_cookie)[0], 200)
+        private = {"name": "가상 바뀐이름", "phone": "01000009911", "address": "가상시 동구 바뀐로 9", "spot_note": "가상 뒷문 앞",
+                   "memo": "가상 비공개 메모", "lat": 35.1471, "lon": 126.9211}
+        version = self.row(rid)["req_ver"]
+        self.assertEqual(self.post("requests/" + rid, {**first, **private, "req_ver": version, "items": [
+            {**item, "qty": item["qty"] + 1}]}, self.worker_cookie)[0], 200)
+        before = self.row(rid)
+        audit = self.con.execute("SELECT COUNT(*) FROM audit_log").fetchone()[0]
+        changes = self.changes(rid)
+
+        values = {(c["label"], c["before"], c["after"]) for c in changes[editor["req_ver"]]}
+        fee = T.S.FEE_ROWS[item["fee_rate_id"]]
+        self.assertIn((f"{fee['name']} {fee['spec']}", f"{item['qty']}{fee['unit_label']}", f"{item['qty'] + 1}{fee['unit_label']}"), values)
+        self.assertIn(("가상 직접 품목 큰 것", "없음", "2개"), values)
+        self.assertIn(("접수 금액", f"{fee['price'] * item['qty']:,}원", "금액 확인 대기"), values)
+        self.assertIn(("약속 시간", "없음", "10:00~10:20"), values)
+        self.assertIn("2026-12-01", {c.get("after") for c in changes[editor["req_ver"]] if c["field"] == "planned_date"})
+        latest = {c["field"]: c for c in changes[version]}
+        for field in ("name", "phone", "address", "spot_note", "memo", "location"):
+            self.assertEqual(set(latest[field]), {"field", "label", "changed"}, field)
+        self.assertEqual((latest["item"]["before"], latest["item"]["after"]), ("2개", "없음"))
+        shown = json.dumps(changes, ensure_ascii=False)
+        for value in (*map(str, private.values()), editor["name"], editor["phone"], editor["address"]):
+            self.assertNotIn(value, shown)
+        # 읽을 때 비교만 한다: 접수·버전·변경 이력에 아무것도 더 남기지 않는다.
+        self.assertEqual(self.row(rid), before)
+        self.assertEqual(self.con.execute("SELECT COUNT(*) FROM audit_log").fetchone()[0], audit)
+        with T.SV.LOCK:
+            shared = T.S.get_request(self.con, rid)
+        self.assertNotIn("changes", shared["versions"][0], "동 담당자 화면·인쇄가 함께 쓰는 상세에는 넣지 않는다")
+
+    def test_history_of_purged_or_unfamiliar_snapshot_is_readable_without_personal_fields(self):
+        rid, editor = self.request()
+        edited = {**editor, "name": "가상 바뀐이름", "address": "가상시 동구 바뀐로 9",
+                  "items": [*editor["items"], {"name": "가상 개인이름 포함 품명", "spec": "가상 규격", "qty": 2}]}
+        self.assertEqual(self.post("requests/" + rid, edited, self.worker_cookie)[0], 200)
+        with T.SV.LOCK, T.S.tx(self.con):
+            self.con.execute("UPDATE request SET status='DONE', completed_at='2018-01-01T00:00:00Z', updated_at='2018-01-01T00:00:00Z' WHERE id=?", (rid,))
+        self.assertEqual(self.purge()["count"], 1)
+        change = self.changes(rid)[editor["req_ver"]]
+        self.assertEqual([(c["label"], c["before"], c["after"]) for c in change if c["field"] == "item"], [("직접 입력 품목", "없음", "2개")])
+        self.assertFalse([c for c in change if "changed" in c], "파기를 접수 수정으로 보이지 않는다")
+        self.assertNotIn("개인이름", json.dumps(change, ensure_ascii=False))
+        # 단독 휴대폰에서 옮긴 접수는 스냅샷이 없거나(null) 모양이 다르다.
+        odd = [None, [], {"items": "없음", "planned_date": 3}, {"items": [{"name": "의자"}], "name": ["x"], "dong": None}]
+        with T.SV.LOCK, T.S.tx(self.con):
+            self.con.execute("DELETE FROM request_version WHERE request_id=?", (rid,))
+            for version, snapshot in enumerate(odd, 1):
+                self.con.execute("INSERT INTO request_version VALUES (?,?,?,?,?)", (rid, version, json.dumps(snapshot), "휴대폰 단독 수정", "2018-01-01T00:00:00Z"))
+        self.assertEqual(self.changes(rid), {1: [], 2: [], 3: [], 4: []})
 
     def test_purge_scrubs_personal_correction_reason_as_well_as_fields(self):
         rid, _ = self.request(finished=True)

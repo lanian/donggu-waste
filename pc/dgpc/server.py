@@ -39,7 +39,7 @@ import device_pairing as PAIR
 import contextlib
 import queue
 
-from . import area as A, assign as AS, backup as BK, dong_work as DW, external as X, finance as FN, followups as FU, geo, ops as OPS, osrm, privacy as PV, routing, service as S, store, users as U
+from . import area as A, assign as AS, backup as BK, dong_work as DW, external as X, finance as FN, followups as FU, geo, intake as IN, ops as OPS, osrm, privacy as PV, routing, service as S, store, users as U
 from .paths import resource_root
 from . import dong_performance
 from . import device_approval, field_intake_file, guest_list, guest_work
@@ -1373,7 +1373,11 @@ class Handler(BaseHTTPRequestHandler):
     def ep_request(self, qs, rid):
         """접수 상세."""
         self.require_crew_request(rid)
-        return self.with_collection_stock(S.get_request(self.c, rid), qs)
+        detail = S.get_request(self.c, rid)
+        changes = IN.version_changes(self.c, rid)
+        for version in detail["versions"]:
+            version["changes"] = changes.get(version["req_ver"], [])
+        return self.with_collection_stock(detail, qs)
 
     @endpoint("GET", "requests/{id}/nearby", ALL, lock="write",
               access=("LIST", lambda h, out, qs, rid: (rid, len(out["rows"]), "주변 신청 조회")))
