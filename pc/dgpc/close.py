@@ -145,6 +145,14 @@ def _recovery_visits(con, batch_ids, dong=None):
                 AND json_extract(prior.snapshot_json,'$.planned_date')=v.work_date AND v.created_at<=e.at
                 AND (SELECT COUNT(*) FROM assignment_stop s JOIN assignment_batch b ON b.id=s.batch_id
                     WHERE s.request_id=v.request_id AND b.crew_id=v.crew_id AND b.work_date=v.work_date AND b.created_at<=e.at)=1
+            ) OR (
+                -- 마감으로 이월한 뒤 실제 수거일로 입력했으면 배정이 이미 풀려 있다. 이월하기 직전에 맡았던 팀의 그날 방문으로 본다.
+                COALESCE(json_type(e.detail,'$.batch_id'),'null')='null'
+                AND EXISTS (SELECT 1 FROM audit_log c WHERE c.entity='request' AND c.entity_id=v.request_id AND c.action='CARRY'
+                    AND c.id<e.id AND c.at>=v.created_at AND json_extract(c.detail,'$.from')=v.work_date)
+                AND v.crew_id=(SELECT json_extract(x.snapshot_json,'$.active_crew_id') FROM request_version x
+                    WHERE x.request_id=v.request_id AND x.req_ver<json_extract(e.detail,'$.req_ver')
+                        AND json_extract(x.snapshot_json,'$.planned_date')=v.work_date ORDER BY x.req_ver DESC LIMIT 1)
             )
         ) GROUP BY v.request_id,v.batch_id
     )

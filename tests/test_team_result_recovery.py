@@ -551,6 +551,34 @@ class TeamRecoveryTest(UsageHTTPCase):
         S.create_user(self.con, "recovery_dong", "가상 동 담당", "DONG", pw, dong_ids=[dong])
         self.assertEqual(self.get(f"close?date={DAY}", self.login("recovery_dong", pw))[0], 403)
 
+    def test_entry_for_a_visit_carried_by_the_close_reaches_the_team_that_went(self):
+        """마감으로 이월된 접수를 사무실이 실제 수거일로 입력하면, 그날 배차의 미회수에서 빠진다."""
+        self.receive_collection_stock()
+        crew, phone = self.team("가상 이월 입력 팀")
+        next_crew, _ = self.team("가상 다음 날 팀")
+        entered, partial, silent = (self.request()[0] for _ in range(3))
+        self.plan(DAY, crew, entered, partial)
+        self.send(DAY, self.plan(DAY, crew, entered, partial, silent, at="00:12"), phone)
+        self.assertEqual(len(S.close_day(self.con, DAY)["carried"]), 3)
+        self.assertEqual(self.team_row(crew)["missing"], 3)
+        moved = S.get_request(self.con, partial["id"])["planned_date"]
+        self.plan(moved, next_crew, entered, partial)  # 이월한 날 다른 팀에 다시 배정한 뒤 입력해도 간 팀의 결과다.
+
+        def enter(r, qty):
+            req = S.get_request(self.con, r["id"])
+            save_pc_collection(self.con, r["id"], {"req_ver": req["req_ver"], "basis": req["collection"]["basis"], "labels_checked": True,
+                "collected_on": DAY, "reason": "가상 늦은 입력", "items": [{"line_id": req["items"][0]["line_id"], "qty": qty}],
+                "client_req_id": str(uuid.uuid4())})
+        enter(entered, 3)
+        row = self.team_row(crew)
+        self.assertEqual((row["total"], row["pc"], row["missing"], row["stage"]), (3, 1, 2, "PARTIAL"))
+        enter(partial, 1)
+        row = self.team_row(crew)
+        self.assertEqual((row["pc"], row["missing"]), (2, 1), "일부만 수거했어도 그날 방문의 결과는 들어왔다")
+        self.assertEqual([x["id"] for x in self.summary()["no_result"]], [silent["id"]])
+        # 이월한 날에는 끝난 접수를 기다리지 않고, 남은 수량이 있는 접수만 기다린다.
+        self.assertEqual([x["id"] for x in self.summary(moved)["no_result"]], [partial["id"]])
+
     def test_legacy_evidence_and_reused_date_version_without_separate_proof(self):
         crew, phone = self.team("가상 출처 확인 팀")
         r, _ = self.request()
