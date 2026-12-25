@@ -523,7 +523,49 @@ def screen_reader(browser, url):
         ctx.close()
 
 
-CASES = (home_one_action, outbox_terms, callouts, field_wording, screen_reader)
+def lock_screen(browser, url):
+    print("\n— 잠금 화면: 등록하지 않은 지문·얼굴, 빈 PIN —")
+    ctx, page = open_mobile(browser, url)
+    try:
+        page.evaluate("async () => { await (await import('./core.js')).lockNow(); }")
+        unlock_btn = page.get_by_role("button", name="잠금 해제", exact=True)
+        expect(unlock_btn).to_be_visible()
+        ok(page.get_by_role("button", name="지문·얼굴로 열기", exact=True).count() == 0, "등록하지 않았으면 [지문·얼굴로 열기]가 보이지 않음")
+        for _ in range(6):
+            unlock_btn.click()
+            expect(page.get_by_role("alert").filter(has_text="PIN을 넣어 주세요.")).to_have_count(1)
+        fails = page.evaluate("async () => (await (await import('./store.js')).getRaw('lock')).fails")
+        ok(fails == 0 and unlock_btn.is_enabled(), f"빈 칸으로 6번 눌러도 틀린 횟수로 세지 않음 ({fails})")
+        unlock(page)
+        expect(unlock_btn).to_have_count(0)
+        ok(True, "바로 맞는 PIN으로 열림(기다리는 시간 없음)")
+    finally:
+        ctx.close()
+
+
+def scan_retry(browser, url):
+    print("\n— 목록 받기: [QR 다시 읽기]는 다시 읽어야 할 때만 —")
+    ctx, page = open_mobile(browser, url)
+    try:
+        seed(page)
+        page.evaluate("""() => { window.camCalls = 0;
+            navigator.mediaDevices.getUserMedia = () => { window.camCalls++; return new Promise((_, no) => { window.camFail = no; }); }; }""")
+        route(page, "#/scan")
+        page.wait_for_function("window.camCalls > 0")
+        retry = page.get_by_role("button", name="QR 다시 읽기", exact=True)
+        ok(retry.count() == 0, "카메라를 여는 동안에는 [QR 다시 읽기]가 없음")
+        page.evaluate("() => window.camFail(new DOMException('가상', 'NotAllowedError'))")
+        expect(page.get_by_text("카메라를 열 수 없습니다.", exact=False)).to_be_visible()
+        expect(retry).to_be_visible()
+        calls = page.evaluate("window.camCalls")
+        retry.click()
+        page.wait_for_function("n => window.camCalls > n", arg=calls)
+        ok(True, "카메라를 열지 못하면 [QR 다시 읽기]로 다시 연다")
+    finally:
+        ctx.close()
+
+
+CASES = (home_one_action, outbox_terms, callouts, field_wording, screen_reader, lock_screen, scan_retry)
 
 
 def main():

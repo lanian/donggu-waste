@@ -59,6 +59,14 @@ def main():
             phone.wait_for_function("navigator.serviceWorker.controller !== null")
             mobile.set_offline(True)
             entry.click()
+            # 열쇠보다 먼저 다른 QR·목록 QR을 비추면 열쇠부터 읽으라고만 안내한다
+            expect(phone.locator("video")).to_have_js_property("paused", False)
+            key_first = phone.get_by_text("열쇠 쪽지의 열쇠 QR부터 비춰 주세요.", exact=True)
+            phone.evaluate("() => { window.realQr = window.jsQR; window.jsQR = () => ({ data: '가상 다른 QR' }); }")
+            expect(key_first).to_be_visible()
+            phone.evaluate("() => { window.jsQR = window.realQr; }")
+            send_camera_image(phone, parts.first.screenshot())
+            expect(key_first).to_be_visible()
             for attempt in range(2):
                 expect(phone.locator("video")).to_have_js_property("paused", False)
                 send_camera_image(phone, key.screenshot())

@@ -245,6 +245,7 @@ async function screenScan() {
     if (text.startsWith('DGVIEW1:') || text.startsWith('DGV1.')) {
       stopCamera();
       say(msg, '팀 배차 QR입니다. 배차와 현장 기록에서 열쇠 QR부터 읽으세요.');
+      retry.hidden = false;
       if (!msg.nextElementSibling?.classList.contains('guest-scan-link')) {
         msg.after(btn('배차와 현장 기록 열기', () => go('#/guest-list'), 'primary guest-scan-link'));
       }
@@ -258,7 +259,7 @@ async function screenScan() {
     if (!r.dup) { say(msg, ''); S.saveCollectedBundle(current, col.bundles[current], Date.now() - COLLECT_TTL_MS).catch(() => { if (!finishing && stillScanning()) say(msg, '조각을 임시 저장하지 못했습니다. 이 화면에서 QR을 계속 읽어 주세요.'); }); if (navigator.vibrate) navigator.vibrate(20); }
     show();
     if (col.complete(current)) finish();
-  }).catch((e) => { say(msg, errMsg(e), true); }), 0);
+  }).catch((e) => { say(msg, errMsg(e), true); retry.hidden = false; }), 0);
   return h('main', {},
     h('header', { class: 'bar' }, backBtn(), h('h1', { class: 'bar-title' }, '오늘 목록 받기')),
     flowSteps(['QR 비추기', '조각 모으기', '수신 코드'], current ? 1 : 0),

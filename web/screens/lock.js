@@ -37,15 +37,18 @@ function screenSetup() {
 function screenLock() {
   const msg = msgBox('', { id: 'pin-msg' });
   const pin = h('input', { type: 'password', inputmode: 'numeric', autocomplete: 'current-password', placeholder: 'PIN', class: 'code-in', 'aria-label': 'PIN' });
+  // PIN 오류: 문구는 role=alert, PIN 칸은 aria-invalid + aria-describedby로 문구와 잇는다
+  const bad = (text) => {
+    pin.setAttribute('aria-invalid', 'true'); pin.setAttribute('aria-describedby', msg.id);
+    say(msg, text, true); pin.focus();
+  };
   const ok = btn('잠금 해제', async () => {
+    if (!pin.value) return bad('PIN을 넣어 주세요.');  // 빈 칸은 틀린 횟수로 세지 않는다
     ok.disabled = true; say(msg, '확인 중…');
     try { await S.unlock(pin.value); await afterUnlock(); }
     catch (e) {
       ok.disabled = false; pin.value = '';
-      // PIN 오류: 문구는 role=alert, PIN 칸은 aria-invalid + aria-describedby로 문구와 잇는다
-      pin.setAttribute('aria-invalid', 'true'); pin.setAttribute('aria-describedby', msg.id);
-      say(msg, e.until && e.until > Date.now() ? `여러 번 틀렸습니다. ${Math.ceil((e.until - Date.now()) / 1000)}초 뒤 다시 시도하세요.` : 'PIN이 맞지 않습니다.', true);
-      pin.focus();
+      bad(e.until && e.until > Date.now() ? `여러 번 틀렸습니다. ${Math.ceil((e.until - Date.now()) / 1000)}초 뒤 다시 시도하세요.` : 'PIN이 맞지 않습니다.');
     }
   }, 'primary big');
   pin.addEventListener('input', () => { pin.removeAttribute('aria-invalid'); });

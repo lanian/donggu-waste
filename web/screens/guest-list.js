@@ -437,8 +437,8 @@ export async function screenGuestList({sending = false, mapView = null} = {}) {
       if (!active() || busy || decoded) return;
       try {
         if (paper && !text.startsWith('DGVIEW1:')) {
+          if (!scan.key) throw new Error('열쇠 쪽지의 열쇠 QR부터 비춰 주세요.');
           if (!text.startsWith('DGV1.')) throw new Error('팀 목록 QR이 아닙니다. 건별 보호 QR은 등록폰의 [오늘 목록 받기]에서 읽으세요. 팀 전체를 받으려면 PC에서 [팀 목록 QR 인쇄]를 선택하세요.');
-          if (!scan.key) throw new Error('이 배차표와 함께 발급한 열쇠 쪽지를 먼저 읽으세요.');
         }
         const step = scan.add(text);
         if (step.kind === 'key') {

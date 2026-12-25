@@ -127,6 +127,7 @@ class DevicePairUI(unittest.TestCase):
             send.click()
             number = page.get_by_label("PC에 입력할 등록번호")
             expect(number).to_be_visible()
+            expect(send).to_have_count(0)  # 번호를 받으면 [등록번호 받기]는 사라진다
             self.assertEqual(len(submissions), 2)
             self.assertEqual(submissions[0], submissions[1])
             raw = base64.urlsafe_b64decode(submissions[0] + "===")
