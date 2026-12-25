@@ -482,7 +482,9 @@ def list_batches(con, work_date: str, *, route_map=False, current_road=None, for
         replacements, registered = dispatch_review.replacements(con, b) if active else ([], False)
         b['guest_resend_needed'] = bool(replacements)
         b['guest_replacements'] = replacements
-        b["resend_needed"] = bool(replacements or registered or last and any(s["updated_at"] > last for s in b["stops"]))
+        # 이 목록대로 수거한 결과를 반영한 방문은 접수가 바뀐 것이 아니므로 재전송 까닭으로 세지 않는다(수정·취소는 위 표식으로 따로 잡힘)
+        b["resend_needed"] = bool(replacements or registered or last and any(
+            s["updated_at"] > last and (s["status"] not in FINAL or s["request_id"] in elsewhere) for s in b["stops"]))
         saved_route = b.pop("route_json", None)
         if show_send:
             b['stops'] = [s for s in b['stops'] if _kept_visit(b, s['active_batch'], s['status'], s['planned_date'], s['request_id'] in elsewhere)]

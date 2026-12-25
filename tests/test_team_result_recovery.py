@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 from test_pc import Phone
 from test_label_usage_api import UsageHTTPCase
-from dgpc import core as C, service as S
+from dgpc import core as C, finance, service as S
 from dgpc.pc_collection import save as save_pc_collection
 import dgproto as P
 
@@ -259,6 +259,26 @@ class TeamRecoveryTest(UsageHTTPCase):
             self.assertEqual(self.upload(NEXT, before, result)[1]["conflict"], 1)
             S.resolve_conflict(self.con, result["event_id"], "APPLY", "가상 실제 수거 확인")
             self.assertEqual(self.next_list(phone, current), [stay["id"]])
+
+    def test_resend_is_not_asked_after_this_lists_own_results(self):
+        """목록대로 수거한 결과를 반영한 것은 다시 보낼 까닭이 아니다. 아직 갈 곳이나 다른 날 끝난 곳이 바뀌면 다시 보내야 한다."""
+        crew, phone = self.team("가상 재전송 팀")
+        done, partial, waiting = (self.request()[0] for _ in range(3))
+        batch = self.plan(NEXT, crew, done, partial, waiting)
+        _, stops, _ = self.send(NEXT, batch, phone)
+        with patch("dgpc.derive.now", return_value=NEXT + "T00:16:00Z"):
+            self.upload(NEXT, phone, self.event(NEXT, phone, stops[0]), self.event(NEXT, phone, stops[1], body={"outcome": "PARTIAL"}))
+        self.assertEqual(S.get_request(self.con, done["id"])["status"], "DONE")
+        self.assertFalse(self.next_card(batch)["resend_needed"])
+        finance.set_reduction(self.con, waiting["id"], {"reduction_code": finance.reductions(self.con)[0]["code"], "reduction_proof": "서류 확인", "reduction_checker": "가상 담당"})
+        self.assertTrue(self.next_card(batch)["resend_needed"], "아직 가지 않은 곳의 감면이 바뀜")
+        with self.subTest("목록이 나간 뒤 전날 결과로 끝난 곳"):
+            _, other_phone, _, _, stop, current = self.late_visit()
+            self.assertFalse(self.next_card(current)["resend_needed"])
+            self.upload(DAY, other_phone, self.event(DAY, other_phone, stop), stamp=NEXT + "T00:30:00Z")
+            self.assertTrue(self.next_card(current)["resend_needed"])
+            self.next_list(other_phone, current)
+            self.assertFalse(self.next_card(current)["resend_needed"])
 
     def test_unfinished_late_result_stays_today_unless_it_moved_to_another_day(self):
         later = "2026-01-08"
