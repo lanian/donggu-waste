@@ -444,7 +444,8 @@ export function carryOver(oldList, pl, events, { releasedSeq = 0, fieldStops = [
     if (!o && s.since_seq == null && pl.day_since_seq && !intakeToday.has(s.request_id)) s.since_seq = pl.day_since_seq;
     if (again > (o?.since_seq ?? s.since_seq ?? 0)) {
       const first = o || (fieldStops || []).find((x) => x.request_id === s.request_id);
-      s.day = o?.day || { since_seq: o?.since_seq ?? s.since_seq ?? 0, items: first?.items || [] };
+      s.day = o?.day ? { ...o.day, items: [...o.day.items, ...o.items.filter((it) => !o.day.items.some((x) => x.line_id === it.line_id))] }  // 앞 재배차 때 더한 품목도
+        : { since_seq: o?.since_seq ?? s.since_seq ?? 0, items: first?.items || [] };
       const here = events.filter((e) => e.request_id === s.request_id);
       s.since_seq = Math.max(again, ...here.filter((e) => e.kind === 'ATTEMPT' && e.seq <= releasedSeq).map((e) => e.seq));
       const marks = new Map(here.filter((e) => e.kind === 'STICKER_CHECK' && e.seq > s.day.since_seq && e.seq <= s.since_seq).map((e) => [e.body.line_id, e]));

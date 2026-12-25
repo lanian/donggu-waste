@@ -398,8 +398,9 @@ function purgeReleased(stops = [...(st.daylist ? st.daylist.stops : []), ...(st.
     const mine = st.events.filter((e) => e.request_id === s.request_id), dropped = s.removed && s.day;
     const d = deriveStop(s, st.events);
     if (mine.some((e) => e.seq > st.releasedSeq) || !dropped && (d.resultNeedsConfirmation || !['DONE', 'PARTIAL', 'NOT_COLLECTED'].includes(d.outcome))) continue;
-    // 오늘 다시 가기로 약속했거나 재연락 예정이면 연락처·주소가 아직 필요하다
-    if (!dropped && d.outcome !== 'DONE' && (d.contact === 'CALLBACK' || (d.appt && (!d.appt.date || d.appt.date === todayKST())))) continue;
+    // 오늘 다시 가기로 약속했거나 재연락 예정이면 연락처·주소가 아직 필요하다(앞 방문에서 정해 이번에 지킨 약속은 아님)
+    const promised = mine.some((e) => e.kind === 'REVISIT_APPT' && !(e.seq <= (s.since_seq || 0)));
+    if (!dropped && d.outcome !== 'DONE' && (d.contact === 'CALLBACK' || (promised && d.appt && (!d.appt.date || d.appt.date === todayKST())))) continue;
     F.purgeStopPII(s, at);
     for (const e of mine) F.purgeEventPII(e);
     n++;

@@ -856,6 +856,14 @@ print(json.dumps({"c": c, "py": [[s.get("redispatched"), s.get("finished")] for 
   const more = [...r1, ev(7, 'ITEM_RESULT', { line_id: 'a1', qty_confirmed: 3, qty_collected: 3 }), ev(8, 'ATTEMPT', { outcome: 'DONE' })];
   ok(!loadedSince(back.stops[0], nothing, r1) && loadedSince(back.stops[0], more, r1) && loadedSince(back.stops[0], nothing, []),
      '하차 뒤의 짐: 다른 팀이 실은 수량은 세지 않고, 이 팀이 더 실은 것과 하차하지 않은 앞 방문의 짐은 셈');
+  const entered = day2(); Object.assign(entered.stops[0], { pc_collection_ver: 2, items: [it('a1', 3, 2)] }); F.carryOver(day1(), entered, r1, st);   // 사무실이 1개를 더 입력하고 다시 배차
+  const idle = [...r1, ...[ev(7, 'ITEM_RESULT', { line_id: 'a1', qty_confirmed: 3, qty_collected: 2, pc_collection_ver: 2 }), ev(8, 'ATTEMPT', { outcome: 'PARTIAL', pc_collection_ver: 2 })].map((e) => ({ ...e, base_req_ver: 2 }))];
+  ok(loadedSince(entered.stops[0], idle, []) && !loadedSince(entered.stops[0], idle, r1), '앞 방문에서 실은 짐은 그 뒤 PC 수거 입력이 있어도 하차할 때까지 셈');
+  const added2 = day2(); added2.stops[0].items.push(it('b1', 1)); F.carryOver(day1(), added2, r1, st);   // 하차 뒤 품목을 더해 다시 배차 → 그 품목만 싣고 또 다시 배차
+  const second = [...r1, ev(7, 'ITEM_RESULT', { line_id: 'b1', qty_confirmed: 1, qty_collected: 1 }), ev(8, 'ATTEMPT', { outcome: 'PARTIAL' }, '2b3c4d5e-0000-4000-8000-000000000000')];
+  const thrice = day2('2b3c4d5e'); F.carryOver(added2, thrice, second, { releasedSeq: 8 });
+  const none = [...second, ev(9, 'ITEM_RESULT', { line_id: 'a1', qty_confirmed: 3, qty_collected: 1 }), ev(10, 'ATTEMPT', { outcome: 'PARTIAL' })];
+  ok(thrice.stops[0].since_seq === 8 && loadedSince(thrice.stops[0], none, r1), '두 번 다시 배차한 사이에 더한 품목을 실은 것도 하차할 짐으로 셈');
 }
 
 console.log(`\n통과 ${passed}개`);

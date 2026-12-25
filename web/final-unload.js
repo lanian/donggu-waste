@@ -10,9 +10,10 @@ function beforeUnload(events, today, pendingSeq) {
 
 // before(마지막 하차까지의 기록) 뒤에 실은 짐이 있는가. 같은 날 다시 배차된 곳은 앞 방문에서 실은 짐도 센다.
 // 앞 방문과 이번 방문을 따로 견준다: 그 사이 다른 팀이 실은 수량(prior_collected)은 이 차의 짐이 아니다.
+// 앞 방문의 짐은 그 뒤 PC 수거 입력이 있어도(pc_collection_ver) 이 휴대폰이 적은 그대로 센다.
 export function loadedSince(stop, events, before) {
   const earlier = (list) => list.filter((event) => event.seq <= stop.since_seq);
-  return gained(stop, events, before) || (!!stop.day && gained(dayView(stop), earlier(events), earlier(before)));
+  return gained(stop, events, before) || (!!stop.day && gained({ ...dayView(stop), pc_collection_ver: undefined }, earlier(events), earlier(before)));
 }
 function gained(stop, events, before) {
   const previous = new Map(deriveStop(stop, before).lines.map((line) => [line.line_id, line.qty_collected]));

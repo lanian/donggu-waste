@@ -414,7 +414,35 @@ def finished_visit_is_not_saved_on_a_cleaned_phone(browser, url):
         ctx.close()
 
 
-CASES = (release_save_failure, release_double_tap, right_code_clears_the_wrong_code_alert, share_cancel_keeps_editable,
+def ended_visits_do_not_keep_the_address(browser, url):
+    print("\n— 끝난 곳에 전화 기록·지난 약속만 남은 경우 —")
+    ctx, page = open_mobile(browser, url)
+    add = """async ({ id, events }) => { const C = await import('./core.js'); for (const [kind, body] of events) await C.addEvent(C.findStop(id), kind, body); }"""
+    try:
+        today, again, _, waiting = first_result(page)
+        line = again["items"][0]["line_id"]
+        page.evaluate(add, {"id": rid(3), "events": [["CONTACT", {"result": "NO_ANSWER"}]]})
+        scan_list(page, today, [again, {**waiting, "revisit": True, "finished": True, "items": []}], 2)
+        expect(page.locator(".center-card")).to_contain_text("이미 끝난 1곳은 빼고 받았습니다")
+        ok(names(page) == {"1": "가상 주민 1", "2": "", "3": ""} and "가상 주민 3" not in str(disk_state(page)), "전화한 기록만 있던 끝난 곳은 목록에서 빠지고 이름·주소도 지움")
+
+        def visited(*more):
+            page.evaluate(add, {"id": rid(1), "events": [["ITEM_RESULT", {"line_id": line, "qty_confirmed": 2, "qty_collected": 1, "reason": "NOT_PUT_OUT"}], ["ATTEMPT", {"outcome": "NOT_COLLECTED"}], *more]})
+            return next(e["event_id"][:8] for e in reversed(memory_state(page)["events"]) if e["kind"] == "ATTEMPT")
+        promise = ["REVISIT_APPT", {"date": today, "start": "15:00", "end": None}]
+        mark = visited(promise)
+        listed = {k: v for k, v in again.items() if k != "redispatched"}
+        scan_list(page, today, [listed], 3)
+        ok(names(page)["1"] == "가상 주민 1", "오늘 다시 가기로 약속했으면 결과가 반영돼도 주소를 남김")
+        scan_list(page, today, [{**again, "redispatched": mark}], 4)
+        visited()
+        scan_list(page, today, [listed], 5)
+        ok(names(page)["1"] == "", "약속대로 다시 간 새 결과가 반영되면 지난 약속 때문에 남기지 않음")
+    finally:
+        ctx.close()
+
+
+CASES = (ended_visits_do_not_keep_the_address, release_save_failure, release_double_tap, right_code_clears_the_wrong_code_alert, share_cancel_keeps_editable,
          redispatched_visit_shows_address_again, finished_visit_is_not_saved_on_a_cleaned_phone)
 
 

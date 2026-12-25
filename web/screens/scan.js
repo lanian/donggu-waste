@@ -181,12 +181,14 @@ async function screenScan() {
           }
           // 같은 날 갱신본: 이 휴대폰이 이미 기록한 지점을 PC가 재방문처럼 돌려보낸 부분은 이 휴대폰 기록 기준으로(기록이 낡은 것으로 보이지 않게)
           F.carryOver(old, pl, st.events, st);
+          const ended = new Set(pl.stops.filter((s) => s.finished).map((s) => s.request_id));
           skipped = F.dropFinished(pl, st.events, st.releasedSeq);
           diff = F.diffDaylist(old, pl);
           const ids = new Set(pl.stops.map((s) => s.request_id));
           const withEvents = new Set(st.events.map((e) => e.request_id));
           const gone = old.stops.filter((s) => !ids.has(s.request_id) && withEvents.has(s.request_id)).map((s) => ({ ...s, removed: true }));
           purgeReleased(gone);
+          for (const s of gone) if (ended.has(s.request_id)) F.purgeStopPII(s);  // 다른 휴대폰이 끝낸 곳: 전화한 기록만 남긴다
           pl.stops.push(...gone);
           // 이미 개인정보를 지운 곳은 다시 받아도 지운 채로 둔다(결과 반영 확인 뒤에는 휴대폰에 다시 두지 않음). 그 결과 뒤에 다시 배차한 곳만 다시 보인다
           for (const s of pl.stops) { const o = old.stops.find((x) => x.request_id === s.request_id); if (o && o.pii_purged && !s.pii_purged && !F.visitAgain(s, st.events, st.releasedSeq)) F.purgeStopPII(s, o.pii_purged); }
