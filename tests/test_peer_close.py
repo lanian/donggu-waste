@@ -119,6 +119,51 @@ class PeerCloseTests(unittest.TestCase):
             self.hq.execute("UPDATE peer_partner SET message=?", (message,))
             held("확정 보류")
 
+    def test_office_that_is_on_but_unreachable_one_way_is_not_taken_as_gone(self):
+        """본청에서만 연결이 안 되고 동 PC는 켜져 있으면(주소·방화벽), 마감 뒤에도 고칠 수 있으므로 사유 없이 넘어가지 않는다."""
+        self.request(self.dong)
+        close.close_day(self.dong, DAY)
+        for side in (self.a, self.b):
+            side[1].listen()
+        self.a[1].sync_one(self.node)
+        port = core.one(self.hq, "SELECT port FROM peer_partner")["port"]
+        self.hq.execute("UPDATE peer_partner SET port=?", (fixture.free_port(),))
+        fail = lambda: self.assertRaises(core.UserError, self.a[1].sync_one, self.node)
+        shown = lambda: [(s["status"], s["away"]) for s in self.view()["sources"]]
+        fail()
+        self.assertEqual(shown(), [("CLOSED", True)])  # 아직은 꺼진 PC와 구별되지 않는다
+        self.request(self.dong)
+        self.b[1].sync_one(self.a[2]["node_id"])  # 동 → 본청은 된다
+        for _ in range(2):
+            self.assertEqual(shown(), [("WAITING", False)])
+            self.assertIn("상대 PC는 켜져", peer_sync.status(self.hq)["peers"][0]["message"])
+            with self.assertRaisesRegex(core.UserError, "연결"):
+                close.close_day(self.hq, DAY)
+            fail()  # 다시 걸어도 안 되는 것만으로 꺼진 PC가 되지 않는다
+        # 전처럼 10분 뒤에는 사유를 적고 넘어갈 수 있다.
+        aged = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=11)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.hq.execute("UPDATE peer_partner SET last_ok=?", (aged,))
+        self.assertEqual(self.close_unchecked()["unchecked"]["reason"], "가상 동 PC 고장")
+        # 주소를 고쳐 다시 연결되면 표시가 사라지고 바뀐 숫자가 온다.
+        self.hq.execute("UPDATE peer_partner SET port=?", (port,))
+        self.a[1].sync_one(self.node)
+        self.assertEqual((peer_sync.status(self.hq)["peers"][0]["message"], close.reclose_days(self.hq, OLD, DAY)), ("", [DAY]))
+
+    def test_late_unloads_do_not_push_an_edited_old_day_out_of_the_shared_list(self):
+        """35일보다 오래된 날은 최근 고친 20일만 보낸다. 집계에 없는 하차가 그 자리를 차지하면 안 된다."""
+        back = lambda n: (dt.date.fromisoformat(DAY) - dt.timedelta(days=n)).isoformat()
+        edited, others = back(80), [back(40 + i) for i in range(21)]
+        for day in (edited, *others):
+            close.close_day(self.dong, day)
+        self.dong.execute("UPDATE day_close_log SET closed_at=?", ((dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=38)).strftime("%Y-%m-%dT%H:%M:%SZ"),))
+        service.cancel_request(self.dong, self.request(self.dong, day=edited), "가상 취소")
+        old = lambda: [(d["work_date"], d["state"]) for d in peer_close.outbound(self.dong, "*")["days"] if d["work_date"] < back(35)]
+        self.assertEqual(old(), [(edited, "STALE")])
+        crew = service.save_crew(self.dong, {"name": "가상 하차팀"})
+        for day in others:
+            service.add_unload(self.dong, {"crew_id": crew, "work_date": day, "place": "가상 반입지", "volume_m3": 1})
+        self.assertEqual(old(), [(edited, "STALE")])
+
     def lose(self, minutes=11, node=None):
         """상대 PC가 꺼진 뒤 minutes분 동안 접속이 되지 않은 상태."""
         at = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%SZ")

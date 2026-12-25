@@ -510,6 +510,12 @@ class Runtime:
             self.con.execute(
                 "UPDATE peer_partner SET sent_scope=?,sent_ack=? WHERE node_id=?", (scope, confirmed, node)
             )
+            # 이 PC에서는 연결하지 못하던 상대가 걸어 왔다. 켜져 있다고 적어 두고 바로 다시 걸어 본다.
+            if self.con.execute(
+                "UPDATE peer_partner SET message=? WHERE node_id=? AND state='WAITING' AND message IN ('',?) AND last_ok IS NOT NULL",
+                (peer_close.ONE_WAY, node, peer_close.NO_ANSWER),
+            ).rowcount:
+                self.wake()
             if request.get("request_return") is True:
                 self.wake()
             receipts = (
@@ -672,6 +678,9 @@ class Runtime:
                         message = "연결은 됐지만 상대 PC에서 받은 자료를 반영하지 못했습니다. 두 PC의 프로그램 버전이 같은지 확인하세요."
                     with self.lock:
                         if self._same_connection(local, p):
+                            seen = one(self.con, "SELECT message FROM peer_partner WHERE node_id=?", (node,))["message"]
+                            if (message, seen) == (peer_close.NO_ANSWER, peer_close.ONE_WAY):
+                                message = seen  # 켜져 있는 것을 안 상대는 다시 연결될 때까지 꺼진 PC로 되돌리지 않는다
                             self.con.execute(
                                 "UPDATE peer_partner SET state=?,message=? WHERE node_id=?",
                                 (state, message, node),
