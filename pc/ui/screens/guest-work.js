@@ -17,7 +17,7 @@ function acknowledgment(result) {
       })));
 }
 
-const closedNotice = date => h('p', {class:'notice warn'}, '이미 마감한 날('+date+')의 결과입니다. 수거 결과는 마감 후 수정으로 표시됩니다. 반영한 뒤 ',
+const closedNotice = date => h('p', {class:'notice warn'}, '이미 마감한 날('+date+')의 결과입니다. 수거 결과와 하차는 마감 후 수정으로 표시됩니다. 반영한 뒤 ',
   h('a', {href:'#/close?date='+date}, '일일 마감'), '에서 다시 [마감 기록]을 누르세요.');
 
 // 파일을 읽고 미리보는 동안 새 파일을 고르거나 취소할 수 있다. 반영 중에는 같은 선택을 유지한다.

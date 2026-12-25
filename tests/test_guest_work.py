@@ -597,7 +597,8 @@ class GuestWorkTests(fixtures.UsageHTTPCase):
         self.batch = self.assign(self.req, carried)
         entries = [self.visit(1), self.visit(2),
                    self.entry("intake", name="가상 접수인", phone="01012345678", address="가상로 17", dong="",
-                              items=[{"name": "가상 물건", "qty": 2}])]
+                              items=[{"name": "가상 물건", "qty": 2}]),
+                   self.entry("unload", site="가상 반입지", weight_kg=22)]
         body = self.file(self.work_list(), entries)
         before = self.post_ok("guest-work-preview", body)
         self.assertNotIn("closed", before)
@@ -610,11 +611,12 @@ class GuestWorkTests(fixtures.UsageHTTPCase):
         self.assign(self.req)
         preview = self.post_ok("guest-work-preview", body)
         self.assertTrue(preview["closed"])
-        self.assertEqual([bool(r.get("held")) for r in preview["rows"]], [False, True, False])
+        self.assertEqual([bool(r.get("held")) for r in preview["rows"]], [False, True, False, False])
         self.assertIn(service.get_request(self.con, carried["id"])["planned_date"], preview["rows"][1]["held"])
         result = self.post_ok("guest-work-apply", {**body, "preview_token": preview["preview_token"]})
-        self.assertEqual(result, {"applied": 2, "duplicates": 0, "held": 1})
+        self.assertEqual(result, {"applied": 3, "duplicates": 0, "held": 1})
         edits = close.day_summary(self.con, self.day)["post_close_edits"]
+        self.assertEqual([e["reason"] for e in edits if e["entity"] == "unload"], ["가상 현장팀 · 22kg"])
         self.assertIn((self.req["id"], "PC_COLLECTION"), {(e["request_id"], e["action"]) for e in edits})
         intake = core.one(self.con, "SELECT id FROM request WHERE address='가상로 17'")["id"]
         self.assertEqual([(e["action"], e["reason"]) for e in edits if e["request_id"] == intake], [("RESULT_LATE", "출처 현장 업무 QR 결과")])

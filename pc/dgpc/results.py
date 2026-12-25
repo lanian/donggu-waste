@@ -1105,6 +1105,7 @@ def import_solo(con, raw: bytes, password: str, crew_id: str | None = None, prev
         newids = {c["r"]["request_id"] for c in new}
         purgedids = {c["r"]["request_id"] for c in new if c["purged"]}
         located = set()
+        closed: set[tuple[str, str]] = set()  # 이미 마감한 날에 들어간 하차
         line_map: dict[tuple[str, str], str] = {}
         counts = {"requests": 0, "events": 0, "photos_recovered": 0, "unloads_applied": 0, "skipped": 0, "renamed": 0}
         if crew_id:
@@ -1175,7 +1176,7 @@ def import_solo(con, raw: bytes, password: str, crew_id: str | None = None, prev
                              "APPLIED" if ok_ else "REJECTED", None if ok_ else "수거팀을 고르지 않아 하차 기록을 붙일 곳이 없음", e.get("ts")))
                 if ok_:
                     day = body.get("work_date") if _date_ok(str(body.get("work_date") or "")) else today_kst()
-                    _add_phone_unload(con, e["event_id"], crew_id, {**body, "work_date": day}, set(), "휴대폰 단독 기록")
+                    _add_phone_unload(con, e["event_id"], crew_id, {**body, "work_date": day}, closed, "휴대폰 단독 기록")
                     counts["unloads_applied"] += 1
                 continue
             if e.get("request_id") not in newids:  # 이미 PC에 있던 접수의 기록은 덮어쓰지 않음
@@ -1232,4 +1233,4 @@ def import_solo(con, raw: bytes, password: str, crew_id: str | None = None, prev
         counts.update(labels_assigned=assigned["new_assigned"], labels_pending=assigned["pending"], labels_voided=assigned["voided"])
         con.execute("UPDATE result_import SET summary_json=? WHERE id=?", (json.dumps({"source": "SOLO", **counts, "invalid": len(errors)}), imp))
         audit(con, "import", imp, "SOLO", {**counts, "invalid": len(errors)})
-    return {**info, **counts}
+    return {**info, **counts, **({"closed_dates": sorted({day for _, day in closed})} if closed else {})}

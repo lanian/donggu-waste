@@ -293,6 +293,7 @@ function soloCard() {
         if (mine !== generation) throw new Error('파일이나 비밀번호가 바뀌었습니다. 다시 미리보기한 뒤 옮기세요.');
         const r = await send(snap, false);
         toast(r.duplicate_file ? '이미 가져온 파일입니다' : `접수 ${r.requests}건 · 기록 ${r.events}건 · 사진 ${r.photos_recovered}장 · 하차 ${r.unloads_applied}회 옮김${r.renamed ? ` · 접수번호 S 표시 ${r.renamed}건` : ''}${r.invalid ? ` · 못 옮김 ${r.invalid}건` : ''}`);
+        closedToast(r.closed_dates);
         if (mine === generation) {
           invalidate();
           if (r.labels_pending) out.append(h('p', { class: 'notice warn', role: 'status' },

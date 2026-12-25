@@ -165,7 +165,7 @@ function carriedRound(c, open) {
         h('td', {}, x.dong || '-'), h('td', {}, x.kind || '-'), h('td', { class: 'code' }, x.to))))), { key: `close-carried-${c.seq}`, cols: ['text', 'text', 'text', 'date'] }));
 }
 
-const CLOSE_HINT = '미처리 건이 있어도 마감할 수 있습니다. 위 이월 대상은 마감 기록 때 다음 업무일로 옮겨집니다. 마감한 날의 접수·수납을 고치면 사유와 함께 "마감 후 수정"으로 남습니다.';
+const CLOSE_HINT = '미처리 건이 있어도 마감할 수 있습니다. 위 이월 대상은 마감 기록 때 다음 업무일로 옮겨집니다. 마감한 날의 접수·수납을 고치거나 하차를 넣으면 "마감 후 수정"으로 남습니다.';
 async function screenClose() {
   const s = (screenClose.s ||= { date: boot.today });
   const date = h('input', { type: 'date', value: s.date });

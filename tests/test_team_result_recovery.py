@@ -1332,6 +1332,10 @@ class TeamRecoveryTest(TeamResults, UsageHTTPCase):
         self.link(crew, "가상 하차팀", dev)
         self.assertEqual(S.resolve_conflict(self.con, event["event_id"], "APPLY", "가상 확인"), [DAY])
         late("가상 하차팀 · 5m³")
+        # 단독 방식 휴대폰의 백업
+        solo = {"state": {"mode": "SOLO", "requests": [], "events": [unload(volume_m3=6)]}}
+        self.assertEqual(S.import_solo(self.con, b"solo", "", crew, opened=solo)["closed_dates"], [DAY])
+        late("가상 하차팀 · 6m³")
         add(volume_m3=1, work_date=NEXT)
         self.assertEqual(close.reclose_days(self.con, DAY, NEXT), [])
 
