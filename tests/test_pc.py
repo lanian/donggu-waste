@@ -2363,6 +2363,27 @@ def v13():
     rd2 = {x["key"]: x for x in OPS.readiness(con)["items"]}
     ok(rd2["depot"]["ok"] and rd2["contact"]["ok"] and rd2["depot"]["fix"] == "settings/route", "설정하면 그 항목 통과")
 
+    from dgpc import area as AR
+    dongs_ready = lambda: next(x for x in OPS.readiness(con)["items"] if x["key"] == "dongs")
+    ok(rd2["dongs"]["ok"] and "석 달 안에 등록한 휴무일이 없습니다" in rd2["dongs"]["note"] and "담당 팀" not in rd2["dongs"]["note"], f"운영 준비: 휴무일을 넣지 않았으면 안내 → {rd2['dongs']['note']}")
+    AR.add_holiday(con, S.today_kst(), "가상 휴무")
+    ok(dongs_ready()["ok"] and dongs_ready()["note"] == "", "휴무일을 넣으면 안내가 사라짐")
+    off_crew = S.save_crew(con, {"name": "가상 쉬는 팀", "capacity_m3": 6})
+    for name, crew_ in (("가상미연결동", None), ("가상쉬는팀동", off_crew)):
+        AR.save_dong(con, {"name": name, "crew_id": crew_})
+    ok(not dongs_ready()["ok"] and dongs_ready()["note"] == "담당 팀 없는 동 1곳 — 노선 계산에서 미배정됩니다", "담당 팀 없는 동은 고칠 곳으로 표시")
+    con.execute("UPDATE crew SET active=0 WHERE id=?", (off_crew,))
+    ok(dongs_ready()["note"] == "담당 팀 없는 동 2곳(사용 중지한 팀에 연결된 1곳 포함) — 노선 계산에서 미배정됩니다", f"사용 중지한 팀만 있는 동도 배정되지 않음 → {dongs_ready()['note']}")
+    cap_ = AR.capacity_settings(con)
+    with S.tx(con):
+        AR.save_capacity(con, {**cap_, "prefer_dong_crew": False})
+    ok(dongs_ready()["ok"], "담당 팀을 따르지 않는 설정이면 담당 팀 없는 동도 배정되므로 통과")
+    with S.tx(con):
+        AR.save_capacity(con, cap_)
+    con.execute("DELETE FROM dong WHERE name IN ('가상미연결동','가상쉬는팀동')")
+    con.execute("DELETE FROM crew WHERE id=?", (off_crew,))
+    AR.delete_holiday(con, S.today_kst())
+
     # 25. 주민 안내 문구
     nt = S.notice_text(con, rb)
     ok(S.one(con, "SELECT receipt_no FROM request WHERE id=?", (rb,))["receipt_no"] in nt and "부과 금액" in nt and "납부 방법" in nt and "가상 청소과" in nt
@@ -2419,6 +2440,7 @@ def v13():
 
     # 15. 예약 작업: 개인정보 자동 파기(묶음)·사진 정리·상태
     st0 = {x["key"]: x for x in OPS.ops_status(con)["items"]}
+    ok(st0["backup"]["no_key"] and "백업: 백업 키가 없어 자동 백업을 하지 않음" in OPS.ops_status(con)["warnings"], "백업 키가 없으면 실패가 아니라 키가 없다고 알림")
     ok(st0["pii_purge"]["stale"] and st0["photo_purge"]["stale"] and OPS.ops_status(con)["warnings"], "예약 작업이 돈 적 없으면 대시보드 경고")
     olds = [mk(f"오래된{i}", phone=f"010-0000-94{i:02d}") for i in range(3)]
     for o in olds:

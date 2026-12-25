@@ -254,13 +254,19 @@ def ops_status(con) -> dict:
                       "stale": age is None or age > limit, **({"ok": v.get("ok")} if "ok" in v else {}), **({"count": v.get("count")} if "count" in v else {})})
     b = BK.status(con)
     items.append({"key": "backup", "label": "백업", "last_at": b["last_at"], "age_days": round(b["age_hours"] / 24, 1) if b["age_hours"] is not None else None,
-                  "stale": b["stale"]})
+                  "stale": b["stale"], "no_key": b["key"] is None})
     ast = S.addr_stats(con)
     addr = {"count": ast["count"], "imported_at": ast["imported_at"], "age_days": ast["age_days"], "stale": ast["stale"], "stale_days": ast["stale_days"]}
     # 주소 위치 자료가 오래됨(행안부는 매월 갱신): 새 주소는 찾지 못하므로 갱신 안내 (자료가 없으면 운영 준비 점검이 알림)
     addr_warn = ("주소 위치 자료를 " + (f"{int(ast['age_days'])}일 전에 가져왔습니다" if ast["age_days"] is not None else "가져온 날짜를 모릅니다")
                  + f"({ast['stale_days']}일 넘음). 새로 생긴 주소는 찾지 못하니 행안부 위치정보요약DB를 새로 받아 가져오세요.") if ast["stale"] else ""
-    return {"items": items, "warnings": [f"{x['label']}: " + ("기록 없음" if x["last_at"] is None else f"{x['age_days']}일 전") for x in items if x["stale"]],
+
+    def warning(x):
+        last = None if x["last_at"] is None else f"{x['age_days']}일 전"
+        if x.get("no_key"):  # 작업이 실패한 것이 아니라 아직 켜지 않은 것
+            return f"{x['label']}: 백업 키가 없어 자동 백업을 하지 않음" + (f" (마지막 백업 {last})" if last else "")
+        return f"{x['label']}: " + (last or "기록 없음")
+    return {"items": items, "warnings": [warning(x) for x in items if x["stale"]],
             "addr": addr, "addr_warning": addr_warn}
 
 
@@ -317,7 +323,16 @@ def readiness(con) -> dict:
     # 기본값을 None 으로 주어 읽는다 → 담당자가 저장한 적이 있는지(등록표 기본값은 동구청 부근)
     add("depot", "차고지 위치(기본값 아님)", S.get_setting(con, "depot", None) is not None, "settings/route")
     add("unload_site", "반입지 위치", S.get_setting(con, "unload_site") is not None, "settings/route")
-    add("dongs", "행정동 등록", bool(A.list_dongs(con, active_only=True)), "settings/dongs")
+    dongs, notes = A.list_dongs(con, active_only=True), []
+    # 노선 계산은 동의 담당 팀만 따른다(설정에서 끄면 아무 팀이나). 팀이 없거나 사용 중지한 팀이면 그 동의 접수는 미배정으로 남는다
+    adrift = [d for d in dongs if d["crew_id"] not in {c["id"] for c in crews}] if A.capacity_settings(con)["prefer_dong_crew"] else []
+    if adrift:
+        off = sum(bool(d["crew_id"]) for d in adrift)
+        notes.append(f"담당 팀 없는 동 {len(adrift)}곳" + (f"(사용 중지한 팀에 연결된 {off}곳 포함)" if off else "") + " — 노선 계산에서 미배정됩니다")
+    today = dt.date.fromisoformat(S.today_kst())
+    if not A.list_holidays(con, today.isoformat(), (today + dt.timedelta(days=90)).isoformat()):
+        notes.append("앞으로 석 달 안에 등록한 휴무일이 없습니다. 공휴일은 설정 → 휴무일에서 넣으세요")  # 통과 여부에는 넣지 않는다
+    add("dongs", "행정동 등록", dongs and not adrift, "settings/dongs", " · ".join(notes))
     ast = S.addr_stats(con)
     addr, key = ast["count"], bool(S.secret(con, "juso_search_key"))
     # 주소 위치 자료(이 PC)가 있으면 됨: 주소 찾기·행안부 결과의 좌표를 모두 이 PC에서 채운다(좌표 승인키는 선택)
