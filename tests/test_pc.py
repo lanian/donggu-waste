@@ -240,7 +240,7 @@ def main():
 
     # 분실 기기
     S.set_device_status(con, dev, "LOST")
-    raises(lambda: S.import_result(con, phone.seal({"schema": "dg.result/1", "events": []}, P.TYPE_RESULT)), "LOST", "분실 처리된 기기의 파일 거부")
+    raises(lambda: S.import_result(con, phone.seal({"schema": "dg.result/1", "events": []}, P.TYPE_RESULT)), "상태가 '분실'입니다", "분실 처리된 기기의 파일 거부(상태는 우리말로)")
     raises(lambda: S.make_bundle(con, out2[0]["batch_id"]), "사용 중지", "분실 기기로는 목록 전송 안 됨")
     S.set_device_status(con, dev, "ACTIVE")
 

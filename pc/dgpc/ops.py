@@ -18,6 +18,7 @@ from contextlib import nullcontext
 from pathlib import Path
 
 from dgpc import area as A, backup as BK, finance as FN, privacy as PV, service as S, store
+from dgpc.devices import crew_at_import
 
 # ------------------------------------------------------------------ 백그라운드 작업 실행기 (작업자 1개)
 JOB_KINDS = {"backup": "수동 백업", "backup_auto": "자동 백업(지금)", "backup_retention": "백업 보관 정리", "pii_purge": "개인정보 파기",
@@ -460,7 +461,8 @@ def recent_imports(con, limit: int = 30, crew_id: str | None = None) -> list[dic
             left = S.one(con, """SELECT COUNT(*) AS n FROM photo WHERE device_id=? AND recovery_status='RECOVERED' AND rel_acked_at IS NULL AND recovered_at <= ?""",
                          (r["device_id"], r["imported_at"]))["n"]
             auto = {"t": "목록으로 알림"} if left == 0 and counts.get("recovered") else None
-        out.append({**r, "counts": counts, "crew": crews.get(r["device_id"]), "device_label": labels.get(r["device_id"]),
+        then = crew_at_import(con, r["device_id"], r["id"])  # 휴대폰을 교체해도 가져온 때의 팀으로
+        out.append({**r, "counts": counts, "crew": then["name"] if then else crews.get(r["device_id"]), "device_label": labels.get(r["device_id"]),
                     "release_code": r["release_code"], "photo_code": r["release_code"] if r["kind"] == "PHOTO" else None,
                     "phone_confirmed": bool(r["phone_confirmed_at"] or auto), "phone_confirmed_by": "MANUAL" if r["phone_confirmed_at"] else ("DAYLIST" if auto else None)})
     return sorted(out, key=lambda x: x["imported_at"], reverse=True)[:limit]

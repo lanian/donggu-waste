@@ -223,7 +223,8 @@ def _require_active_device(con, dev_id: str) -> dict:
     if not dev:
         raise UserError("등록되지 않은 휴대폰의 파일입니다. 반영하지 않았습니다.")
     if dev["status"] != "ACTIVE":
-        raise UserError(f"휴대폰 상태가 {dev['status']}입니다. 분실·중지 기기의 파일은 반영하지 않습니다.")
+        state = {"LOST": "분실", "RETIRED": "중지"}.get(dev["status"], "확인 필요")
+        raise UserError(f"휴대폰 상태가 '{state}'입니다. 분실·중지 기기의 파일은 반영하지 않습니다.")
     if not dev["confirmed_at"]:
         raise UserError("지문 확인 전인 휴대폰의 파일입니다. 설정 → 기기에서 지문을 확인한 뒤 다시 가져오세요.")
     return dev

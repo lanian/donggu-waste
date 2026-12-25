@@ -706,6 +706,18 @@ class TeamRecoveryTest(UsageHTTPCase):
         self.assertEqual([(u["crew_id"], u["weight_kg"]) for u in S.list_unloads(self.con, DAY) if u["weight_kg"]], [(first, 300)])
         self.assertEqual((len(S.list_unloads(self.con, DAY)), S.list_unloads(self.con, NEXT), S.list_conflicts(self.con)), (2, [], []))
 
+    def test_recent_import_keeps_the_team_the_phone_had_then(self):
+        crew, phone = self.team("가상 지난 연결 팀")
+        _, stops, _ = self.send(DAY, self.plan(DAY, crew, self.request()[0]), phone)
+        _, linked = self.upload(DAY, phone, self.event(DAY, phone, stops[0], "ARRIVE", {}))
+        S.import_photos(self.con, phone.seal({"schema": "dg.photos/1", "photos": []}, S.TYPE_PHOTOS))
+        self.link(crew, "가상 지난 연결 팀", None)
+        _, unlinked = self.upload(DAY, phone, self.event(DAY, phone, stops[0], "ARRIVE", {}), stamp=DAY + "T02:00:00Z")
+        code, recent = self.get("imports/recent", self.admin_cookie)
+        self.assertEqual(code, 200)
+        self.assertEqual({x["id"]: x["crew"] for x in recent if x["kind"] == "RESULT"}, {linked["import_id"]: "가상 지난 연결 팀", unlinked["import_id"]: None})
+        self.assertEqual([x["crew"] for x in recent if x["kind"] == "PHOTO"], ["가상 지난 연결 팀"])
+
     def test_display_must_precede_import_and_include_the_stop(self):
         crew, phone = self.team("가상 발송 제외 팀")
         a, _ = self.request()
