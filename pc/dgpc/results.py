@@ -176,7 +176,7 @@ def import_result(con, data: bytes, channel: str = "MAIL", prepared: dict | None
                 insert_event(ev, "", ev.get("assign_ver") or 0, None, "UNLOAD", b, status, why)
                 counts[count] = counts.get(count, 0) + 1
                 if status == "APPLIED":
-                    _add_phone_unload(con, ev["event_id"], crew["id"], b)
+                    _add_phone_unload(con, ev["event_id"], crew["id"], b, closed)
                 return
             ev.setdefault("request_id", "")
             if not isinstance(ev.get("body"), dict):
@@ -583,11 +583,16 @@ def _visit_conflict(con, ev: dict, dev_id: str) -> str | None:
     return None
 
 
-def _add_phone_unload(con, event_id: str, crew_id: str, b: dict):
-    con.execute("""INSERT OR IGNORE INTO unload_log (id, crew_id, work_date, at_time, place, volume_m3, weight_kg, note, recorded_at)
-        VALUES (?,?,?,?,?,?,?,?,?)""", (event_id, crew_id, b.get("work_date") or today_kst(), str(b.get("at_time") or "")[:5], str(b.get("place") or "반입지")[:60],
+def _add_phone_unload(con, event_id: str, crew_id: str, b: dict, closed: set, note=None):
+    """휴대폰의 하차 한 건. 이미 마감한 날이면 그날 '마감 후 수정'에 남기고 closed에 (기록, 날짜)를 더한다."""
+    day = b.get("work_date") or today_kst()
+    added = con.execute("""INSERT OR IGNORE INTO unload_log (id, crew_id, work_date, at_time, place, volume_m3, weight_kg, note, recorded_at)
+        VALUES (?,?,?,?,?,?,?,?,?)""", (event_id, crew_id, day, str(b.get("at_time") or "")[:5], str(b.get("place") or "반입지")[:60],
                                          _num(b.get("volume_m3")) or None, _num(b.get("weight_kg")) or None,
-                                         ("휴대폰 기록 " + str(b.get("note") or "")).strip()[:200], now()))
+                                         note or ("휴대폰 기록 " + str(b.get("note") or "")).strip()[:200], now())).rowcount
+    if added and close_info(con, day):
+        closed.add((event_id, day))
+        audit(con, "unload", event_id, "RESULT_LATE", {"crew": crew_id, "after_close": day})
 
 
 def _unload_crew(con, e: dict, b: dict) -> dict | None:
@@ -784,7 +789,7 @@ def resolve_conflict(con, event_id: str, action: str, reason: str, closed: set |
             crew = _unload_crew(con, e, body)
             if not crew:
                 raise UserError("어느 팀의 하차인지 확인할 수 없어 반영할 수 없습니다. [일일 마감]의 하차 기록에 팀을 골라 직접 입력한 뒤 이 기록은 거부하세요.")
-            _add_phone_unload(con, event_id, crew["id"], body)
+            _add_phone_unload(con, event_id, crew["id"], body, closed)
         con.execute("UPDATE result_event SET apply_status=?, resolved_reason=?, resolved_at=? WHERE event_id=?",
                     ("APPLIED" if action == "APPLY" else "REJECTED", reason.strip(), now(), event_id))
         if action == "APPLY":
@@ -1169,10 +1174,8 @@ def import_solo(con, raw: bytes, password: str, crew_id: str | None = None, prev
                             (e["event_id"], imp, solo_dev, seq, "", 0, None, "UNLOAD", json.dumps(body, ensure_ascii=False),
                              "APPLIED" if ok_ else "REJECTED", None if ok_ else "수거팀을 고르지 않아 하차 기록을 붙일 곳이 없음", e.get("ts")))
                 if ok_:
-                    con.execute("""INSERT OR IGNORE INTO unload_log (id, crew_id, work_date, at_time, place, volume_m3, weight_kg, note, recorded_at)
-                        VALUES (?,?,?,?,?,?,?,?,?)""", (e["event_id"], crew_id, body.get("work_date") if _date_ok(str(body.get("work_date") or "")) else today_kst(),
-                                                         str(body.get("at_time") or "")[:5], str(body.get("place") or "반입지")[:60],
-                                                         _num(body.get("volume_m3")) or None, _num(body.get("weight_kg")) or None, "휴대폰 단독 기록", now()))
+                    day = body.get("work_date") if _date_ok(str(body.get("work_date") or "")) else today_kst()
+                    _add_phone_unload(con, e["event_id"], crew_id, {**body, "work_date": day}, set(), "휴대폰 단독 기록")
                     counts["unloads_applied"] += 1
                 continue
             if e.get("request_id") not in newids:  # 이미 PC에 있던 접수의 기록은 덮어쓰지 않음

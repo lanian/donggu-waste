@@ -52,11 +52,20 @@ def _carry(con, c: dict, work_date: str):
     audit(con, "request", r["id"], "CARRY", {"reason": "마감 이월", "from": work_date, "to": c["to"], "kind": c["kind"], **({"released": True} if released else {})})
 
 
+def _unload_text(con, uid: str) -> str:
+    u = one(con, "SELECT c.name, u.volume_m3, u.weight_kg FROM unload_log u JOIN crew c ON c.id=u.crew_id WHERE u.id=?", (uid,))
+    return " · ".join([u["name"], *([f"{u['volume_m3']:g}m³"] if u["volume_m3"] else []), *([f"{u['weight_kg']:,.10g}kg"] if u["weight_kg"] else [])]) if u else ""
+
+
 def _post_close_edits(con, work_date: str, dong=None) -> list[dict]:
-    """마감한 뒤 그날 접수·수납·환불 지급을 고친 기록(변경 이력의 '마감 후 수정' 표시)."""
+    """마감한 뒤 그날 접수·수납·환불 지급을 고쳤거나 하차를 넣은 기록(변경 이력의 '마감 후 수정' 표시)."""
     out = []
     for a in rows(con, """SELECT id, entity, entity_id, action, detail, at, actor FROM audit_log
-            WHERE after_close=? AND entity IN ('request','payment','refund') ORDER BY id""", (work_date,)):
+            WHERE after_close=? AND entity IN ('request','payment','refund','unload') ORDER BY id""", (work_date,)):
+        if a["entity"] == "unload":  # 접수가 아니라 팀의 기록이라 담당 동으로 거르지 않는다
+            out.append({"at": a["at"], "actor": a["actor"], "entity": "unload", "request_id": None, "receipt_no": "", "action": a["action"],
+                        "reason": _unload_text(con, a["entity_id"])})
+            continue
         d = json.loads(_with_note(con, a)["detail"] or "{}")
         rid = a["entity_id"] if a["entity"] == "request" else d.get("request")
         rq = one(con, "SELECT receipt_no, dong FROM request WHERE id=?", (rid,)) if rid else None
@@ -71,13 +80,13 @@ def _post_close_edits(con, work_date: str, dong=None) -> list[dict]:
 
 
 def reclose_days(con, since: str, until: str) -> list[str]:
-    """마감한 뒤 접수·수납·환불·수거 결과나 공유받은 집계가 바뀌었는데 아직 다시 마감하지 않은 날(오래된 순)."""
+    """마감한 뒤 접수·수납·환불·수거 결과·하차나 공유받은 집계가 바뀌었는데 아직 다시 마감하지 않은 날(오래된 순)."""
     office = _peer.local(con)
     dong = office["scope"] if office and office["scope"] != "*" else None
     edited = {r["d"] for r in rows(con, """SELECT DISTINCT a.after_close AS d FROM audit_log a
-        WHERE a.after_close BETWEEN ? AND ? AND +a.entity IN ('request','payment','refund')  -- +: 종류 색인 대신 '마감 후 수정' 색인으로 찾는다
+        WHERE a.after_close BETWEEN ? AND ? AND +a.entity IN ('request','payment','refund','unload')  -- +: 종류 색인 대신 '마감 후 수정' 색인으로 찾는다
         AND a.id>COALESCE((SELECT MAX(c.id) FROM audit_log c WHERE c.entity='day' AND c.entity_id=a.after_close AND c.action='CLOSE'),0)
-        AND (? IS NULL OR EXISTS (SELECT 1 FROM request r WHERE r.dong=? AND r.id=CASE WHEN a.entity='request' THEN a.entity_id
+        AND (? IS NULL OR a.entity='unload' OR EXISTS (SELECT 1 FROM request r WHERE r.dong=? AND r.id=CASE WHEN a.entity='request' THEN a.entity_id
             ELSE json_extract(a.detail,'$.request') END))""", (since, until, dong, dong))}
     return sorted(edited | _peer.changed_closes(con, since, until))
 

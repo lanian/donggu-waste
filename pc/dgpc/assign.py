@@ -11,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import dgproto as P
 from dgpc import dispatch_review, peer_numbers, privacy as _pv, route_depots as DP
-from dgpc.core import KST, StaleError, UserError, _chunks, _date_ok, _int_clamp, _num, audit, get_setting, now, one, require_current_crew, rows, today_kst, tx
+from dgpc.core import KST, StaleError, UserError, _chunks, _date_ok, _int_clamp, _num, audit, close_info, get_setting, now, one, require_current_crew, rows, today_kst, tx
 from dgpc.derive import FINAL, derive, request_round_unit, restore_unassigned_status
 from dgpc.devices import device_ready, list_crews, pc_key
 from dgpc.fees import FEE_ROWS, fee_table_for_phone, volume_overrides, weight_overrides
@@ -793,13 +793,12 @@ def add_unload(con, data: dict) -> str:
     kg = float(data["weight_kg"]) if data.get("weight_kg") not in (None, "") else None
     if vol is None and kg is None:
         raise UserError("부피나 중량 중 하나는 적어 주세요.")
-    uid = str(uuid.uuid4())
+    uid, day = str(uuid.uuid4()), data.get("work_date") or today_kst()
     with tx(con):
         require_current_crew(con, data["crew_id"])
         con.execute("INSERT INTO unload_log (id, crew_id, work_date, at_time, place, volume_m3, weight_kg, note, recorded_at) VALUES (?,?,?,?,?,?,?,?,?)",
-                    (uid, data["crew_id"], data.get("work_date") or today_kst(), data.get("at_time") or None, place, vol, kg,
-                     (data.get("note") or "").strip(), now()))
-        audit(con, "unload", uid, "ADD", {"crew": data["crew_id"]})
+                    (uid, data["crew_id"], day, data.get("at_time") or None, place, vol, kg, (data.get("note") or "").strip(), now()))
+        audit(con, "unload", uid, "ADD", {"crew": data["crew_id"], **({"after_close": day} if close_info(con, day) else {})})
     return uid
 
 

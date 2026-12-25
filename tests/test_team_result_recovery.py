@@ -1297,6 +1297,44 @@ class TeamRecoveryTest(TeamResults, UsageHTTPCase):
         self.assertEqual([(u["crew_id"], u["weight_kg"]) for u in S.list_unloads(self.con, DAY) if u["weight_kg"]], [(first, 300)])
         self.assertEqual((len(S.list_unloads(self.con, DAY)), S.list_unloads(self.con, NEXT), S.list_conflicts(self.con)), (2, [], []))
 
+    def test_late_unloads_are_edits_after_the_close_by_every_route(self):
+        """마감한 날에 하차를 PC에 넣거나, 휴대폰 결과로 받거나, 충돌함에서 반영하면 '마감 후 수정'과 '다시 마감할 날'에 나온다."""
+        crew, phone = self.team("가상 하차팀")
+        dev = str(uuid.UUID(bytes=phone.id))
+
+        def unload(**body):
+            return self.event(DAY, phone, {"request_id": "", "assign_ver": 1, "req_ver": None}, "UNLOAD",
+                              {"place": "가상 반입지", "at_time": "11:40", "work_date": DAY, **body})
+        def edits():
+            return [(e["entity"], e["request_id"], e["receipt_no"], e["reason"]) for e in S.day_summary(self.con, DAY)["post_close_edits"]]
+        def late(text):
+            self.assertEqual((edits()[-1], close.reclose_days(self.con, DAY, NEXT)), (("unload", None, "", text), [DAY]))
+            S.close_day(self.con, DAY)
+            self.assertEqual(close.reclose_days(self.con, DAY, NEXT), [])
+        add = lambda **body: S.add_unload(self.con, {"crew_id": crew, "work_date": DAY, "place": "가상 반입지", **body})
+        add(volume_m3=1)
+        self.upload(DAY, phone, unload(volume_m3=2))
+        S.close_day(self.con, DAY)
+        self.assertEqual((edits(), close.reclose_days(self.con, DAY, NEXT)), ([], []))  # 마감 전 하차는 마감에 들어 있다
+        add(volume_m3=3.2, weight_kg=450)
+        late("가상 하차팀 · 3.2m³ · 450kg")
+        event = unload(weight_kg=1200)
+        data, result = self.upload(DAY, phone, event)
+        self.assertEqual((result["unloads"], result["closed_dates"]), (1, [DAY]))
+        late("가상 하차팀 · 1,200kg")
+        self.upload(DAY, phone, event)  # 같은 기록이 다시 와도 한 번만
+        self.assertEqual((len(edits()), close.reclose_days(self.con, DAY, NEXT)), (2, []))
+        # 팀 연결이 풀린 휴대폰 → 충돌함 → 반영
+        self.link(crew, "가상 하차팀", None)
+        event = unload(volume_m3=5)
+        self.assertEqual(self.upload(DAY, phone, event)[1]["conflict"], 1)
+        self.assertEqual((len(edits()), close.reclose_days(self.con, DAY, NEXT)), (2, []))
+        self.link(crew, "가상 하차팀", dev)
+        self.assertEqual(S.resolve_conflict(self.con, event["event_id"], "APPLY", "가상 확인"), [DAY])
+        late("가상 하차팀 · 5m³")
+        add(volume_m3=1, work_date=NEXT)
+        self.assertEqual(close.reclose_days(self.con, DAY, NEXT), [])
+
     def test_recent_import_keeps_the_team_the_phone_had_then(self):
         crew, phone = self.team("가상 지난 연결 팀")
         _, stops, _ = self.send(DAY, self.plan(DAY, crew, self.request()[0]), phone)
