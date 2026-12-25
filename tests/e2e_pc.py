@@ -693,6 +693,9 @@ def run():
         hold = page.get_by_role("region", name="배출표 마감 보류")
         expect(hold).to_contain_text("실물 확인 대기")
         expect(page.get_by_role("button", name="마감 기록")).to_be_disabled()
+        held = page.locator("main").inner_text()
+        ok("지금은 마감할 수 없습니다 · 배출표" in held and "미처리 건이 있어도 마감할 수 있습니다" not in held, "막힌 [마감 기록] 옆에 막힌 까닭만 보임")
+        page.screenshot(path=SHOTS / "pc_06a_close_hold.png", full_page=True)
         rid = s1["request_id"]
         current = S.get_request(con, rid)
         if not current["dong"]:
@@ -718,6 +721,7 @@ def run():
         page.get_by_label("수거일").fill(today)
         expect(page.get_by_role("button", name="마감 기록")).to_be_enabled()
         expect(hold).to_have_count(0)
+        ok("미처리 건이 있어도 마감할 수 있습니다" in page.locator("main").inner_text(), "보류가 풀리면 원래 안내로 돌아옴")
         ok(S.day_summary(con, today)["labels_pending"] == 0, "번호 불일치 수거분은 동 재고와 실물 대조를 마쳐야 마감 가능")
         carry_ids = [r["id"] for r in S.rows(store.connect(), "SELECT id FROM request WHERE planned_date=? AND status NOT IN ('DONE','CANCELLED')", (today,))]
         page.get_by_role("button", name="마감 기록").click()

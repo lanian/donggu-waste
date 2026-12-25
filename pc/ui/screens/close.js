@@ -148,6 +148,7 @@ function carriedRound(c, open) {
         h('td', {}, x.dong || '-'), h('td', {}, x.kind || '-'), h('td', { class: 'code' }, x.to))))), { key: `close-carried-${c.seq}`, cols: ['text', 'text', 'text', 'date'] }));
 }
 
+const CLOSE_HINT = '미처리 건이 있어도 마감할 수 있습니다. 위 이월 대상은 마감 기록 때 다음 업무일로 옮겨집니다. 마감한 날의 접수·수납을 고치면 사유와 함께 "마감 후 수정"으로 남습니다.';
 async function screenClose() {
   const s = (screenClose.s ||= { date: boot.today });
   const date = h('input', { type: 'date', value: s.date });
@@ -155,6 +156,7 @@ async function screenClose() {
   let lastWant = null, seq = 0;
   const load = wrap(async (force) => {
     const want = date.value;
+    if (!want) { seq++; lastWant = null; body.replaceChildren(h('p', { class: 'empty' }, '날짜를 골라 주세요.')); return; }
     if (!closeT0[want] || Date.now() - (closeSeen[want] || 0) > IDLE_RESET_MS) closeT0[want] = Date.now();
     closeSeen[want] = Date.now();
     if (force !== true && want === lastWant) return;  // 같은 날짜로 두 번 불러와 입력 중인 칸을 덮지 않게
@@ -170,7 +172,10 @@ async function screenClose() {
     const awaitsReview = (c) => approvalRequired && c.approval_required !== false && c.status === 'RECORDED';
     const peerSlot = h('div');
     const updatePeer = (peer, archive) => {
-      const hold = Boolean(d.labels_pending || (peer?.hq && (peer.blockers.length || peer.duplicates)));
+      const reasons = [d.labels_pending && `배출표 ${d.labels_pending}장 미확정`, peer?.hq && (peer.blockers.length || peer.duplicates) && '본청 마감 확정 보류'].filter(Boolean);
+      const hold = reasons.length > 0;
+      const hint = body.querySelector('[data-close-hint]');
+      if (hint) hint.textContent = hold ? `지금은 마감할 수 없습니다 · ${reasons.join(' · ')}. 위 안내를 먼저 처리하세요.` : CLOSE_HINT;
       const record = body.querySelector('[data-close-record]');
       const approve = body.querySelector('[data-close-approve]');
       if (record) record.disabled = hold;
@@ -244,7 +249,7 @@ async function screenClose() {
             ` · ${x.dong || '동 미지정'} · 미배정 ${x.pending}장${x.unchecked ? ' (실물 확인 대기 ' + x.unchecked + '장)' : ''}`)))) : null,
         missing.length ? h('div', { class: 'notice bad' }, h('strong', {}, '결과 미회수 팀 '), missing.map(teamMissing).join(', '),
           afterWork(s.date) ? ' — 수거팀에 [결과 보내기]를 요청하세요. ' : ` — 근무 끝(${workEnd()}) 전이면 아직 수거 중일 수 있습니다. `, canOpen('results') ? h('a', { href: '#/results' }, '결과 가져오기 →') : null) : null,
-        d.working ? h('p', { class: 'notice warn small' }, `${s.date}은(는) ${d.working}입니다.`) : null,
+        d.working ? h('p', { class: 'notice warn small' }, `${s.date}은(는) 수거일이 아닙니다 · ${d.working}`) : null,
         last ? h('p', {}, last.approval_required === false ? null : chip('마감 기록됨', 'ok'), roundStatus(last, true),
           ` ${last.seq}회차 · ${kst(last.closed_at)} · ${last.closed_by || '-'} ${last.note || ''}`) : null,
         backupNotice(last), purgeNotice(last)),
@@ -291,9 +296,14 @@ async function screenClose() {
         ['ADMIN', 'LEAD'].includes(role) && last && awaitsReview(last) ? btn('팀장 확인', wrap(async () => {
           const why = await modal({ title: `${s.date} 마감 확인 (${last.seq}회차)`, ok: '확인 기록', body: [h('p', {}, '담당자가 기록한 마감 내용(이월·수납 확인·마감 후 수정)을 검토했으면 확인을 기록합니다. 기록한 사람은 확인할 수 없습니다.'), h('label', { class: 'f' }, '메모', h('input', { id: 'approve-note', class: 'fill' }))],
             onOk: () => post('close/approve', { date: s.date, note: document.getElementById('approve-note').value }) });
-          if (why) { toast('마감을 확인했습니다'); if (why.pii_purge_error) toast(why.pii_purge_error, true); load(true); }
+          if (why) {
+            toast('마감을 확인했습니다');
+            if (why.backup) toast(why.backup.ok ? '자동 백업을 완료했습니다' : `자동 백업은 완료되지 않았습니다: ${why.backup.error || '사유 확인 필요'}`, !why.backup.ok);
+            if (why.pii_purge_error) toast(why.pii_purge_error, true);
+            load(true);
+          }
         }), 'primary', { 'data-close-approve': true }) : null,
-        h('span', { class: 'muted' }, '미처리 건이 있어도 마감할 수 있습니다. 위 이월 대상은 마감 기록 때 다음 업무일로 옮겨집니다. 마감한 날의 접수·수납을 고치면 사유와 함께 "마감 후 수정"으로 남습니다.'))].filter(Boolean));
+        h('span', { class: 'muted', 'data-close-hint': true }, CLOSE_HINT))].filter(Boolean));
     updatePeer(d.peer, d.receipt_archive);
   });
   date.addEventListener('change', load); load();

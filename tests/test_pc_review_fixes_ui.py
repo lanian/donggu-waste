@@ -1,4 +1,4 @@
-"""PC 화면 검토 결함 11건 회귀: 실제 임시 PC 서버 + Chromium, 가상 자료만.
+"""PC 화면 검토 결함 회귀: 실제 임시 PC 서버 + Chromium, 가상 자료만.
 
 서버 응답 지연(대기 문)·웹캠(가짜 캔버스 영상)·단독 백업 응답만 화면 안 fetch/getUserMedia 대역으로
 제어한다. 권한은 실제 서버 계정(관리자·접수·수거팀·팀장)으로 확인한다.
@@ -459,6 +459,40 @@ def logged_out_notice(page, url, stopped):
         ok("오래 조작하지 않아" in text, "30분 넘게 둔 화면은 오래 조작하지 않아 끊겼다고 알린다")
 
 
+def patched(page, url, key, change, hash_):
+    """key('GET 경로') 응답을 change(JS)로 바꿔 놓고 hash_ 화면을 연다."""
+    fresh(page, url, "#/me")
+    page.evaluate("([k, change]) => { __patch[k] = (d) => Object.assign(d, change); }", [key, change])
+    page.evaluate("(hash) => { location.hash = hash; }", hash_)
+
+
+# ------------------------------------------------------------------ 19. 일일 마감: 날짜를 지운 때·쉬는 날 안내
+def close_dates(page, url):
+    fresh(page, url, "#/close")
+    expect(page.get_by_role("heading", name="팀별 결과 회수")).to_be_visible()
+    page.evaluate("() => { __calls.length = 0; }")
+    page.get_by_label("수거일", exact=True).fill("")
+    expect(page.locator("main")).to_contain_text("날짜를 골라 주세요")
+    ok(page.evaluate("() => __calls.filter((c) => c.key === 'GET close').length") == 0 and page.locator(".toast.bad").count() == 0, "날짜를 지우면 오류 대신 날짜를 고르라고 한다")
+    patched(page, url, "GET close", {"working": "토요일 수거 안 함"}, "#/close")
+    expect(page.locator("main")).to_contain_text("수거일이 아닙니다 · 토요일 수거 안 함")
+    ok("안 함입니다" not in page.locator("main").inner_text(), "쉬는 날 안내가 자연스러운 문장이다")
+
+
+# ------------------------------------------------------------------ 22. [팀장 확인] 뒤의 자동 백업 결과
+def lead_approve_backup(page, url, admin_ctx, day):
+    for backup, text, bad in (({"ok": True, "file": "가상.dgbak"}, "자동 백업을 완료했습니다", False), ({"ok": False, "error": "가상 백업 오류"}, "자동 백업은 완료되지 않았습니다: 가상 백업 오류", True)):
+        api(admin_ctx, url, "close", {"date": day, "note": "가상 마감"})
+        fresh(page, url, "#/close")
+        page.evaluate("(b) => { __patch['POST close/approve'] = (d) => ({ ...d, backup: b }); }", backup)
+        page.get_by_role("button", name="팀장 확인", exact=True).click()
+        page.get_by_role("dialog").get_by_role("button", name="확인 기록", exact=True).click()
+        expect(page.locator(".toast").filter(has_text="마감을 확인했습니다").first).to_be_visible(timeout=60000)  # 실제 자동 백업까지 마친 응답
+        shown = page.locator(".toast.bad" if bad else ".toast").filter(has_text=text)
+        expect(shown).to_have_count(1)
+        ok(True, f"[팀장 확인] 뒤에 자동 백업 {'실패 사유' if bad else '완료'}를 알린다")
+
+
 def role_page(browser, url, admin_ctx, role, crew=None):
     username = "review" + role.lower()
     api(admin_ctx, url, "users", {"username": username, "display_name": "가상 " + role, "role": role, "password": PW, "crew_id": crew})
@@ -516,6 +550,8 @@ def main():
             intake_ctx, intake = role_page(browser, url, admin, "INTAKE")
             section("9·10 접수", intake_checks, intake, url)
             section("13 응답 없는 대화 상자", stuck_modal, admin, url)
+            section("19 마감 날짜 안내", close_dates, page, url)
+            section("22 팀장 확인 뒤 백업", lead_approve_backup, lead, url, admin, today)
             section("15 오래 둔 화면", logged_out_notice, lead, url, None)
             section("14·15 접수 계정 중지", logged_out_notice, intake, url, lambda: user_deactivate(page, url, "reviewintake"))
             ok(not ERRORS, "화면 스크립트 오류 없음: " + "; ".join(ERRORS))
