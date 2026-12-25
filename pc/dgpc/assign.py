@@ -424,8 +424,32 @@ def _team_depot(con, stops, crew):
     return route["depot"] if route["complete"] else None
 
 
-def _kept_visit(batch_id, active_batch, status):
-    return status != 'CANCELLED' and (active_batch == batch_id or active_batch is None and status in FINAL)
+def finished_elsewhere(con, batch, rids) -> set[str]:
+    """방문 결과가 모두 이 배정(같은 팀·같은 날) 밖에서 나온 접수. 전날 목록의 늦은 결과·앞서 맡았던 다른 팀의 결과가 여기에 든다.
+    batch: crew_id·work_date. 이 배정의 휴대폰 기록일 수 있으면 넣지 않는다(목록에서 빼면 그 휴대폰의 기록이 낡은 것이 된다).
+    PC·현장 업무 QR 결과는 실제 수거일로, 휴대폰 결과는 기기, 결과 파일의 목록 날짜, 기록 시각과 이 목록이 나간 때로 가린다."""
+    rids = list(rids)
+    if not rids:
+        return set()
+    return {r[0] for r in con.execute("""SELECT e.request_id FROM result_event e
+        LEFT JOIN audit_log log ON log.entity='import' AND log.entity_id=e.import_id AND log.action='RESULT'
+        WHERE e.request_id IN (SELECT value FROM json_each(:rids)) AND e.kind='ATTEMPT' AND e.apply_status='APPLIED'
+        GROUP BY e.request_id HAVING MAX(CASE WHEN e.device_id='PC-COLLECTION' THEN date(e.device_ts,'+9 hours')=:day
+            ELSE COALESCE(json_extract(log.detail,'$.work_date'),:day)>=:day
+                AND (e.device_id=(SELECT device_id FROM crew WHERE id=:crew) OR EXISTS (SELECT 1 FROM transfer_bundle t
+                    JOIN assignment_batch b ON b.id=t.batch_id WHERE b.crew_id=:crew AND b.work_date=:day AND t.device_id=e.device_id))
+                AND (COALESCE(date(e.device_ts,'+9 hours'),:day)>=:day OR EXISTS (SELECT 1 FROM transfer_bundle t
+                    JOIN assignment_batch b ON b.id=t.batch_id WHERE b.crew_id=:crew AND b.work_date=:day AND t.device_id=e.device_id
+                        AND julianday(t.displayed_at)<=julianday(e.device_ts))) END)=0""",
+        {"rids": json.dumps(rids), "crew": batch["crew_id"], "day": batch["work_date"]})}
+
+
+def _kept_visit(batch, active_batch, status, planned_date, elsewhere):
+    """이 배정에 묶여 있거나 이 배정에서 최종 결과가 나와 배정이 풀린 방문. elsewhere: 결과가 이 배정 밖에서 나온 접수(finished_elsewhere).
+    밖에서 나온 결과면 아직 이날 다시 갈 일부 수거·미수거·보류만 남기고, 수거 완료나 다른 날로 옮긴 접수는 뺀다.
+    이 배정의 결과면 완료·다른 날 약속이라도 남긴다: 빼면 기록을 가진 휴대폰에서 '목록에서 제외됨'이 되고 실은 짐이 최종 하차 안내에서 빠진다."""
+    return status != 'CANCELLED' and (active_batch == batch['id'] or active_batch is None and status in FINAL
+                                      and not (elsewhere and (status == 'DONE' or planned_date != batch['work_date'])))
 
 
 def list_batches(con, work_date: str, *, route_map=False, current_road=None, for_send=False) -> list[dict]:
@@ -441,11 +465,7 @@ def list_batches(con, work_date: str, *, route_map=False, current_road=None, for
     for b in out:
         show_route = route_map and b['status'] == 'ACTIVE'
         show_send = for_send and not route_map and b['status'] == 'ACTIVE'
-        map_columns = ', a.batch_id AS active_batch' if show_route or show_send else ''
-        if show_route:
-            map_columns += ', r.dong'
-        elif show_send:
-            map_columns += ', r.dong, r.planned_date'
+        map_columns = ', a.batch_id AS active_batch, r.dong, r.planned_date' if show_route or show_send else ''
         map_join = 'LEFT JOIN active_assignment a ON a.request_id=s.request_id' if show_route or show_send else ''
         b["stops"] = rows(con, f"""SELECT s.seq, s.eta, r.id AS request_id, r.receipt_no, r.name, r.address, r.status, r.updated_at, r.lat, r.lon{map_columns}
             FROM assignment_stop s JOIN request r ON r.id=s.request_id {map_join} WHERE s.batch_id=? ORDER BY s.seq""", (b["id"],))
@@ -455,6 +475,7 @@ def list_batches(con, work_date: str, *, route_map=False, current_road=None, for
             sent = one(con, """SELECT json_extract(detail, '$.stop_versions') AS versions FROM audit_log
                 WHERE entity='bundle' AND entity_id=? AND action='DISPLAY' ORDER BY rowid DESC LIMIT 1""", (latest["id"],))
             latest["sent_stops"] = bool(json.loads(sent["versions"])) if sent and sent["versions"] is not None else None
+        elsewhere = finished_elsewhere(con, b, [s["request_id"] for s in b["stops"] if s["status"] in FINAL])
         last = b["bundles"][0]["displayed_at"] if b["bundles"] else None
         active = b['status'] == 'ACTIVE'
         b['route_review_needed'] = active and dispatch_review.pending(con, b['id'])
@@ -464,7 +485,7 @@ def list_batches(con, work_date: str, *, route_map=False, current_road=None, for
         b["resend_needed"] = bool(replacements or registered or last and any(s["updated_at"] > last for s in b["stops"]))
         saved_route = b.pop("route_json", None)
         if show_send:
-            b['stops'] = [s for s in b['stops'] if _kept_visit(b['id'], s['active_batch'], s['status'])]
+            b['stops'] = [s for s in b['stops'] if _kept_visit(b, s['active_batch'], s['status'], s['planned_date'], s['request_id'] in elsewhere)]
             for stop in b['stops']:
                 del stop['active_batch']
             if not b['stops']:
@@ -485,9 +506,9 @@ def list_batches(con, work_date: str, *, route_map=False, current_road=None, for
             stops = []
             map_stops = []
             for stop in b['stops']:
-                dong, active_batch = stop.pop('dong'), stop.pop('active_batch')
+                dong, active_batch, planned_on = stop.pop('dong'), stop.pop('active_batch'), stop.pop('planned_date')
                 rid = stop['request_id']
-                if (final or history) and not _kept_visit(b['id'], active_batch, stop['status']):
+                if (final or history) and not _kept_visit(b, active_batch, stop['status'], planned_on, rid in elsewhere):
                     stop['map_skipped'] = True
                     if rid in via and stops:
                         via[stops[-1]['id']] = via[rid]
@@ -566,10 +587,14 @@ def _read_daylist(con, batch_id: str):
             u_.setdefault("lat", us["lat"]); u_.setdefault("lon", us["lon"])
     # 지금 이 배정에 묶인 접수 + 이 배정에서 최종 결과가 나와 배정이 풀린 접수만 싣는다.
     # 일정 변경·다른 팀 배정으로 풀린 접수(지난 배정 기록만 남은 것)는 다시 보내지 않는다(옛 목록으로 엉뚱한 날 수거 방지).
-    for s in rows(con, """SELECT s.request_id, s.seq, s.eta, a.batch_id AS active_batch FROM assignment_stop s
-            LEFT JOIN active_assignment a ON a.request_id=s.request_id WHERE s.batch_id=? ORDER BY s.seq""", (batch_id,)):
+    # 이 배정과 상관없이 이미 수거가 끝난 접수(전날 목록의 늦은 결과 등)도 싣지 않는다(휴대폰에 '방문 전'으로 남아 헛걸음하지 않게).
+    # 이 배정에서 다른 날로 약속한 접수는 싣는다: 약속 기록을 가진 휴대폰이 그 기록대로 보여 준다(web/field.js carryOver).
+    visits = rows(con, """SELECT s.request_id, s.seq, s.eta, a.batch_id AS active_batch FROM assignment_stop s
+            LEFT JOIN active_assignment a ON a.request_id=s.request_id WHERE s.batch_id=? ORDER BY s.seq""", (batch_id,))
+    elsewhere = finished_elsewhere(con, b, [s["request_id"] for s in visits if s["active_batch"] is None])
+    for s in visits:
         r = one(con, "SELECT * FROM request WHERE id=?", (s["request_id"],))
-        if not _kept_visit(batch_id, s["active_batch"], r["status"]):
+        if not _kept_visit(b, s["active_batch"], r["status"], r["planned_date"], r["id"] in elsewhere):
             if unload_by.get(r["id"]) and stops:  # 빠진 지점 뒤의 하차는 앞 지점 뒤로 옮긴다
                 stops[-1]["unload_after"] = unload_by[r["id"]]
             continue

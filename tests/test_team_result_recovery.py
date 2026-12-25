@@ -203,6 +203,99 @@ class TeamRecoveryTest(UsageHTTPCase):
         row = self.team_row(crew)
         self.assertEqual((row["earlier"], row["missing"]), (0, 1), "오전 결과가 오후 재방문의 결과를 대신하지 않는다")
 
+    def late_visit(self, name="가상 늦은 결과 팀"):
+        """전날 목록으로 간 접수를 다음 날 배정에 다시 넣은 상태. 전날 결과는 아직 가져오지 않았다."""
+        crew, phone = self.team(name)
+        late, stay = (self.request()[0] for _ in range(2))
+        _, stops, _ = self.send(DAY, self.plan(DAY, crew, late), phone)
+        S.reschedule_requests(self.con, [late["id"]], NEXT, "OTHER", "가상 다음 날로 옮김")
+        current = self.plan(NEXT, crew, late, stay)
+        self.send(NEXT, current, phone, confirmed=False)
+        return crew, phone, late, stay, stops[0], current
+
+    def next_list(self, phone, batch, at="02:00"):
+        return [s["request_id"] for s in self.send(NEXT, batch, phone, at=at)[1]]
+
+    def next_card(self, batch):
+        code, batches = self.get(f"batches?date={NEXT}&for_send=1", self.admin_cookie)
+        self.assertEqual(code, 200)
+        return next(b for b in batches if b["id"] == batch["batch_id"])
+
+    def test_pickup_finished_on_another_day_leaves_the_new_list(self):
+        """전날 결과가 늦게 와 이미 끝난 접수를 오늘 목록에 '방문 전'으로 다시 싣지 않는다."""
+        _, phone, late, stay, stop, current = self.late_visit()
+        self.upload(DAY, phone, self.event(DAY, phone, stop), stamp=NEXT + "T00:30:00Z")
+        self.assertEqual(S.get_request(self.con, late["id"])["status"], "DONE")
+        self.assertEqual([s["request_id"] for s in self.next_card(current)["stops"]], [stay["id"]])
+        self.assertEqual([s["request_id"] for s in S.dispatch_sheet(self.con, current["batch_id"])["stops"]], [stay["id"]])
+        self.assertEqual(self.next_list(phone, current), [stay["id"]])
+
+    def test_pickup_finished_elsewhere_is_recognized_without_trusting_one_clue(self):
+        with self.subTest("새 목록을 받은 뒤 전날 기록을 다시 보냄"):
+            _, phone, _, stay, stop, current = self.late_visit("가상 다시 보낸 팀")
+            self.upload(NEXT, phone, self.event(DAY, phone, stop), stamp=NEXT + "T00:30:00Z")
+            self.assertEqual(self.next_list(phone, current), [stay["id"]])
+        with self.subTest("전날 목록을 다음 날 아침까지 돌고 보냄"):
+            _, phone, _, stay, stop, current = self.late_visit()
+            self.upload(DAY, phone, self.event(NEXT, phone, stop), stamp=NEXT + "T01:30:00Z")
+            self.assertEqual(self.next_list(phone, current), [stay["id"]])
+        with self.subTest("PC 직접 수거: 실제 수거일이 이날인 것만 이 배정에서 끝난 곳"):
+            self.receive_collection_stock()
+            crew, _ = self.team("가상 직접 입력 팀")
+            before, today = (self.request()[0] for _ in range(2))
+            current = self.plan(NEXT, crew, before, today)
+            for r, day in ((before, DAY), (today, NEXT)):
+                req = S.get_request(self.con, r["id"])
+                save_pc_collection(self.con, r["id"], {"req_ver": req["req_ver"], "basis": req["collection"]["basis"], "labels_checked": True,
+                    "collected_on": day, "items": [{"line_id": req["items"][0]["line_id"], "qty": 3}], "client_req_id": str(uuid.uuid4())})
+            self.assertEqual([s["request_id"] for s in self.next_card(current)["stops"]], [today["id"]])
+        with self.subTest("앞서 맡았던 다른 팀의 결과를 사무실이 반영"):
+            _, before = self.team("가상 앞 팀")
+            crew, phone = self.team("가상 넘겨받은 팀")
+            moved, stay = (self.request()[0] for _ in range(2))
+            current = self.plan(NEXT, crew, moved, stay)
+            _, stops, _ = self.send(NEXT, current, phone)
+            result = self.event(NEXT, before, stops[0])
+            self.assertEqual(self.upload(NEXT, before, result)[1]["conflict"], 1)
+            S.resolve_conflict(self.con, result["event_id"], "APPLY", "가상 실제 수거 확인")
+            self.assertEqual(self.next_list(phone, current), [stay["id"]])
+
+    def test_unfinished_late_result_stays_today_unless_it_moved_to_another_day(self):
+        later = "2026-01-08"
+        crew, phone, late, stay, stop, current = self.late_visit()
+        self.upload(DAY, phone, self.event(DAY, phone, stop, body={"outcome": "NOT_COLLECTED"}), stamp=NEXT + "T00:30:00Z")
+        self.assertEqual(self.next_list(phone, current), [late["id"], stay["id"]], "남은 물건이 있으면 오늘 다시 간다")
+        with self.subTest("전날 휴대폰에서 다른 날로 약속"):
+            self.upload(DAY, phone, self.event(DAY, phone, stop, "REVISIT_APPT", {"date": later}), stamp=NEXT + "T00:40:00Z")
+            self.assertEqual(S.get_request(self.con, late["id"])["planned_date"], later)
+            self.assertEqual(self.next_list(phone, current), [stay["id"]])
+        with self.subTest("재방문으로 다시 배정했다가 사무실이 예정일을 바꿈"):
+            other, _ = self.request()
+            again = self.plan(later, crew, late, other)
+            S.reschedule_requests(self.con, [late["id"]], NEXT, "OTHER", "가상 일정 변경")
+            self.assertEqual(S.get_request(self.con, late["id"])["status"], "NOT_COLLECTED")
+            self.assertEqual([s["request_id"] for s in S.build_daylist(self.con, again["batch_id"])[0]["stops"]], [other["id"]])
+
+    def test_pickup_finished_by_this_list_stays_for_same_day_refresh(self):
+        """이 배정의 기록이 있는 휴대폰에서 끝난 곳이 '목록에서 제외됨'으로 바뀌지 않아야 한다."""
+        crew, phone = self.team("가상 같은 날 갱신 팀")
+        first, second, evening, stay = (self.request()[0] for _ in range(4))
+        batch = self.plan(NEXT, crew, first, second, evening, stay)
+        # 전날 저녁에 받은 목록으로 그날 밤에 바로 수거한 곳도 이 배정의 결과다.
+        with patch("dgpc.assign.now", return_value=DAY + "T09:00:00Z"):
+            _, payload, _ = phone.receive(S.make_bundle(self.con, batch["batch_id"])["frames"])
+        by_id = {s["request_id"]: s for s in payload["stops"]}
+        self.upload(NEXT, phone, self.event(DAY, phone, by_id[evening["id"]], at="10:00"), self.event(NEXT, phone, by_id[first["id"]]))
+        self.assertEqual(self.next_list(phone, batch), [first["id"], second["id"], evening["id"], stay["id"]])
+        # 앞 갱신본으로 끝낸 결과가 새 갱신본 뒤에 들어온 경우
+        latest = self.plan(NEXT, crew, second, stay, at="02:10")
+        self.upload(NEXT, phone, self.event(NEXT, phone, by_id[second["id"]], at="02:05"), stamp=NEXT + "T02:20:00Z")
+        self.assertEqual(self.next_list(phone, latest, at="02:30"), [second["id"], stay["id"]])
+        # 이 목록으로 방문해 다른 날로 약속한 곳도 약속 기록을 가진 휴대폰에 그대로 둔다.
+        self.upload(NEXT, phone, self.event(NEXT, phone, by_id[stay["id"]], at="02:35", body={"outcome": "ON_HOLD"}),
+                    self.event(NEXT, phone, by_id[stay["id"]], "REVISIT_APPT", {"date": "2026-01-08"}, at="02:35"), stamp=NEXT + "T02:40:00Z")
+        self.assertEqual(self.next_list(phone, latest, at="02:50"), [second["id"], stay["id"]])
+
     def test_cancelled_request_collected_by_phone_is_listed_at_closing(self):
         """목록을 보낸 뒤 취소된 접수를 수거해 온 경우: 충돌함에서 반영하면 취소는 그대로 두고 마감 점검에 드러낸다."""
         self.receive_collection_stock()
