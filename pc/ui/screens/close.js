@@ -18,7 +18,14 @@ const receiptStates = {
   LEGACY: ['확인증 발급 전 마감', 'neutral'],
   NO_ROUND: ['확인할 마감 없음', 'neutral'],
   UNSUPPORTED: ['상대 PC 업데이트 필요', 'warn'],
+  UNREACHABLE: ['연결되지 않아 미확인', 'warn'],
 };
+
+// 본청이 연결되지 않은 동 PC를 확인하지 못하고 사유로 마감한 회차의 표시(서버 peer_close.unchecked_text와 같은 글)
+const uncheckedText = (u) => `동 자료 미확인: ${u.peers.map((p) => p.label).join(', ')} · ${u.reason}`;
+const lastSeen = (at) => at ? `마지막 연결 ${kst(at)}` : '최근 30일 안에 연결된 기록 없음';
+const uncheckedList = (peers) => h('ul', {}, ...peers.map((u) => h('li', {}, `${u.label} (${u.group}) · ${lastSeen(u.last_ok)} · `,
+  !u.received ? '받은 자료가 없어 합계에서 빠집니다' : `${u.checked_at ? kst(u.checked_at) + '에 받은 ' : ''}${u.seq ? `${u.seq}회차 마감` : '마감 전'} 숫자를 합계에 씁니다`)));
 
 function roundNumbers(numbers) {
   const rounds = [...new Set(numbers)].sort((a, b) => a - b);
@@ -31,7 +38,7 @@ function roundNumbers(numbers) {
   return ranges.join(', ');
 }
 
-function closeReceiptPanel(peer, archived = false) {
+function closeReceiptPanel(peer, archived = false, last = null) {
   const report = peer.receipt_status;
   if (!report?.entries || (archived && !report.entries.length)) return null;
   const emptyText = !peer.hq && report.local_round > 0 ?
@@ -59,12 +66,13 @@ function closeReceiptPanel(peer, archived = false) {
   return h('section', { class: 'card close-receipts', 'aria-label': '마감 확인증', tabindex: archived ? -1 : null },
     h('h2', {}, '마감 확인증'),
     h('p', {}, `수거일 ${peer.work_date} · ${note}`),
+    peer.hq && last?.unchecked ? h('p', { class: 'notice warn' }, `본청 ${last.seq}회차 · ${uncheckedText(last.unchecked)}`) : null,
     rows.length ? h('div', { class: 'tablewrap' }, h('table', { class: 'grid' },
       h('thead', {}, h('tr', {}, ...[archived ? '확인 지점' : '상대 지점', peer.hq ? '본청이 받은 동 집계' : '동 장부 최근 회차', '본청 수신 서명', '확인 상태'].map((name) => h('th', { scope: 'col' }, name)))),
       h('tbody', {}, ...rows))) : h('p', { class: 'empty' }, emptyText));
 }
 
-function sharedClosePanel(peer, refresh, reviewing) {
+function sharedClosePanel(peer, refresh, reviewing, reasonField) {
   const figures = (f) => f ? h('div', {},
     h('div', {}, `접수 ${f.total}건 · 완료 ${f.done}건 · 미처리 ${f.open}건 · 이월 ${f.carried}건 · 취소 ${f.cancelled}건`),
     h('div', { class: 'muted small' }, `부과 ${won(f.levied)} · 수납 ${won(f.paid)} · 수납 확인 ${f.pay_attention}건`),
@@ -73,12 +81,15 @@ function sharedClosePanel(peer, refresh, reviewing) {
   const rows = peer.sources.map((s) => h('tr', {},
     h('th', { scope: 'row' }, s.label, h('div', { class: 'muted small' }, s.group)),
     h('td', {}, chip(s.reason, ['CLOSED', 'NONE', 'TRANSFERRED'].includes(s.status) ? 'ok' : 'warn'),
+      s.status === 'WAITING' ? h('div', { class: 'small' }, lastSeen(s.last_ok)) : null,
       s.seq ? h('div', { class: 'small' }, `${s.seq}회차 · ${s.confirmed ? '확정 완료' : '담당자 기록'} · ${kst(s.closed_at)}`) : null),
     h('td', {}, s.received_date || '미수신', h('div', { class: 'muted small' },
       s.checked_at ? `최근 확인 ${kst(s.checked_at)}` : s.last_sync_at ? `다른 날짜 최근 확인 ${kst(s.last_sync_at)}` : '확인 전')),
     h('td', {}, figures(s.live || s.figures),
       s.live ? h('details', {}, h('summary', {}, '수정 전 마감 숫자'), figures(s.figures)) : null)));
-  const blocked = peer.hq && (peer.blockers.length > 0 || peer.duplicates > 0);
+  const held = peer.blockers.filter((b) => !b.by.length);
+  const blocked = peer.hq && (held.length > 0 || peer.duplicates > 0);
+  const reasonHint = held.some((b) => b.status === 'WAITING') ? h('p', { class: 'small' }, '연결이 10분 넘게 되지 않으면 사유를 적고 마감할 수 있습니다.') : null;
   return h('section', { class: 'card', 'aria-label': '동별 공유 마감' },
     h('div', { class: 'row' }, h('h2', {}, '동별 공유 마감'),
       btn('수신 상태 새로고침', wrap(refresh), '', { 'data-close-refresh': true })),
@@ -86,8 +97,14 @@ function sharedClosePanel(peer, refresh, reviewing) {
     !peer.hq && peer.has_transfers ? h('p', { class: 'notice' },
       '마감을 기록하면 이관받은 접수의 현재 숫자를 확인한 것으로 남습니다. 일정·배정·수납 정정은 원본 PC에 요청하세요.') : null,
     blocked ? h('div', { class: 'notice warn' }, h('strong', {}, '본청 마감 확정 보류'),
-      h('ul', {}, ...peer.blockers.map((s) => h('li', {}, `${s.label} · ${s.reason}`)),
-        peer.duplicates ? h('li', {}, `같은 접수가 여러 원본에 ${peer.duplicates}건 있습니다. 원본 PC에서 중복 접수를 정리하세요.`) : null)) : null,
+      h('ul', {}, ...held.map((s) => h('li', {}, `${s.label} · ${s.reason}`)),
+        peer.duplicates ? h('li', {}, `같은 접수가 여러 원본에 ${peer.duplicates}건 있습니다. 원본 PC에서 중복 접수를 정리하세요.`) : null), reasonHint) : null,
+    peer.hq && peer.unchecked.length ? h('div', { class: 'notice warn', 'data-close-unchecked': true }, h('strong', {}, '연결되지 않아 확인하지 못한 PC'),
+      uncheckedList(peer.unchecked),
+      h('p', {}, '먼저 그 PC를 켜고 동기화하세요. 켤 수 없으면 사유를 적고 마감합니다. 이 회차는 "동 자료 미확인"으로 남고, PC가 다시 연결되면 처리할 일의 "다시 마감할 날"에 나옵니다.'),
+      reasonField) : null,
+    peer.returned.length ? h('p', { class: 'notice warn' },
+      `${reviewing ? '팀장 확인 보류 · ' : ''}동 자료 미확인으로 마감한 뒤 다시 연결된 PC가 있습니다 (${peer.returned.join(', ')}). 담당자가 마감을 다시 기록하세요.`) : null,
     reviewing && peer.changed.length ? h('p', { class: 'notice warn' },
       `팀장 확인 보류 · 마감 기록 후 ${peer.changed.join(', ')} 자료가 바뀌었습니다. 담당자가 마감을 다시 기록하세요.`) : null,
     h('div', { class: 'tablewrap' }, h('table', { class: 'grid' }, h('thead', {}, h('tr', {},
@@ -171,15 +188,19 @@ async function screenClose() {
     const approvalRequired = (d.close_approval_required ?? boot.settings.close_approval_required) !== false;
     const awaitsReview = (c) => approvalRequired && c.approval_required !== false && c.status === 'RECORDED';
     const peerSlot = h('div');
+    const reason = h('input', { maxlength: 200, class: 'fill', placeholder: '예: 동 PC 고장, 수리 접수함 (이름·연락처·주소는 적지 마세요)' });
+    const reasonField = ['ADMIN', 'INTAKE'].includes(role) ? h('label', { class: 'f' }, '동 자료를 확인하지 못하고 마감하는 사유 (필수)', reason) : null;
+    let peerNow = d.peer;
     const updatePeer = (peer, archive) => {
-      const reasons = [d.labels_pending && `배출표 ${d.labels_pending}장 미확정`, peer?.hq && (peer.blockers.length || peer.duplicates) && '본청 마감 확정 보류'].filter(Boolean);
-      const hold = reasons.length > 0;
+      peerNow = peer;
+      const held = (blocked) => [d.labels_pending && `배출표 ${d.labels_pending}장 미확정`, peer?.hq && (peer.blockers.some(blocked) || peer.duplicates) && '본청 마감 확정 보류'].filter(Boolean);
+      const reasons = held((b) => !b.by.length);
       const hint = body.querySelector('[data-close-hint]');
-      if (hint) hint.textContent = hold ? `지금은 마감할 수 없습니다 · ${reasons.join(' · ')}. 위 안내를 먼저 처리하세요.` : CLOSE_HINT;
+      if (hint) hint.textContent = reasons.length ? `지금은 마감할 수 없습니다 · ${reasons.join(' · ')}. 위 안내를 먼저 처리하세요.` : CLOSE_HINT;
       const record = body.querySelector('[data-close-record]');
       const approve = body.querySelector('[data-close-approve]');
-      if (record) record.disabled = hold;
-      if (approve) approve.disabled = hold || Boolean(peer?.changed.length);
+      if (record) record.disabled = reasons.length > 0;
+      if (approve) approve.disabled = held((b) => !b.accepted).length > 0 || Boolean(peer?.changed.length || peer?.returned.length);
       peerSlot.replaceChildren();
       if (peer) {
         peerSlot.append(sharedClosePanel(peer, async () => {
@@ -188,9 +209,9 @@ async function screenClose() {
           const returnFocus = document.activeElement === document.body;
           updatePeer(latest.peer, latest.receipt_archive);
           if (returnFocus) (peerSlot.querySelector('[data-close-refresh], .close-receipts[tabindex]') || date).focus({ preventScroll: true });
-        }, last && awaitsReview(last)));
+        }, last && awaitsReview(last), reasonField));
       }
-      const receipts = peer || archive ? closeReceiptPanel(peer || archive, !peer) : null;
+      const receipts = peer || archive ? closeReceiptPanel(peer || archive, !peer, last) : null;
       if (receipts) peerSlot.append(receipts);
     };
     const roundStatus = (c, summary = false) => {
@@ -252,6 +273,7 @@ async function screenClose() {
         d.working ? h('p', { class: 'notice warn small' }, `${s.date}은(는) 수거일이 아닙니다 · ${d.working}`) : null,
         last ? h('p', {}, last.approval_required === false ? null : chip('마감 기록됨', 'ok'), roundStatus(last, true),
           ` ${last.seq}회차 · ${kst(last.closed_at)} · ${last.closed_by || '-'} ${last.note || ''}`) : null,
+        last?.unchecked ? h('p', { class: 'notice warn' }, `${last.seq}회차 · ${uncheckedText(last.unchecked)}`) : null,
         backupNotice(last), purgeNotice(last)),
       d.peer || d.receipt_archive ? peerSlot : null,
       h('section', { class: 'card', 'aria-label': '팀별 결과 회수' }, h('h2', {}, '팀별 결과 회수'),
@@ -278,15 +300,20 @@ async function screenClose() {
       unloadCard(d),
       d.closes.length ? h('div', { class: 'card' }, h('h2', {}, '마감 기록 회차'), sortable(h('table', {}, h('thead', {}, h('tr', {}, ...['회차', '기록', '기록자', '이월', '메모', '마감 상태'].map((t) => h('th', {}, t)))),
         h('tbody', {}, ...d.closes.map((c) => h('tr', {}, h('td', {}, `${c.seq}회차`), cell(kst(c.closed_at), c.closed_at, 'nowrap'), h('td', {}, c.closed_by || '-'), h('td', {}, `${c.carried}건`), h('td', {}, c.note || ''),
-          h('td', {}, roundStatus(c), c.approval_required === false && c.backup && !c.backup.ok ? chip('백업 실패', 'bad') : null))))), { key: 'close-log', cols: ['num', 'date', 'text', 'num', 'text', null] })) : null,
+          h('td', {}, roundStatus(c), c.approval_required === false && c.backup && !c.backup.ok ? chip('백업 실패', 'bad') : null,
+            c.unchecked ? h('div', { class: 'small' }, uncheckedText(c.unchecked)) : null))))), { key: 'close-log', cols: ['num', 'date', 'text', 'num', 'text', null] })) : null,
       ...d.closes.filter((c) => c.carried_items?.length).reverse().map((c) => carriedRound(c, c.seq === last.seq)),
       h('div', { class: 'card row' }, ['ADMIN', 'INTAKE'].includes(role) ? [note, btn(last ? '마감 다시 기록' : '마감 기록', wrap(async () => {
+        const skipped = peerNow?.hq ? peerNow.unchecked : [];
+        const why = reason.value.trim();
+        if (skipped.length && !why) { toast('동 자료를 확인하지 못하고 마감하는 사유를 적으세요.', true); reason.focus(); return; }
+        const skipBox = skipped.length ? h('div', { class: 'notice warn' }, h('strong', {}, `동 자료 미확인으로 마감 · 사유: ${why}`), uncheckedList(skipped)) : null;
         const warnBox = missing.length ? h('div', { class: 'notice bad close-warn' }, h('strong', {}, `결과 미회수 팀 ${missing.length}곳`),
           h('ul', {}, ...missing.map((c) => h('li', {}, teamMissing(c)))),
           h('p', { class: 'small' }, '수거팀에 결과를 요청하거나 마감을 계속 기록할 수 있습니다. 이월은 위 마감 이월 대상에 적용됩니다.')) : null;
         if (!(await confirmDlg(last ? '마감 다시 기록' : '마감 기록', `${s.date} 마감을 기록합니다.` + (d.carry.length ? ` 미처리 ${d.carry.length}건(${carry.breakdown})의 예정일이 다음 업무일로 옮겨집니다.` : '') + (approvalRequired ? ' 기록은 회차로 쌓이며 팀장 확인을 받아야 합니다.' : ' 기록하면 이번 회차의 단독 마감이 완료됩니다.'),
-          { ok: missing.length ? '그래도 마감 기록' : '마감 기록', more: [warnBox, outside.length ? h('p', { class: 'notice warn' }, outsideText) : null].filter(Boolean) }))) return;
-        const r = await postOnce(`close:${s.date}`, 'close', { date: s.date, note: note.value, close_secs: closeT0[s.date] ? Math.round((Date.now() - closeT0[s.date]) / 1000) : null }); delete closeT0[s.date];
+          { ok: skipped.length ? '동 자료 미확인으로 마감' : missing.length ? '그래도 마감 기록' : '마감 기록', more: [skipBox, warnBox, outside.length ? h('p', { class: 'notice warn' }, outsideText) : null].filter(Boolean) }))) return;
+        const r = await postOnce(`close:${s.date}`, 'close', { date: s.date, note: note.value, ...(skipped.length ? { unchecked_reason: why, unchecked_nodes: skipped.map((u) => u.node) } : {}), close_secs: closeT0[s.date] ? Math.round((Date.now() - closeT0[s.date]) / 1000) : null }); delete closeT0[s.date];
         const backupFailed = r.approval_required === false && r.backup && !r.backup.ok;
         toast(`${r.approval_required === false ? (backupFailed ? '단독 마감을 기록했습니다' : '단독 마감을 완료했습니다') : '마감을 기록했습니다'} (${r.seq}회차${r.carried.length ? ` · 이월 ${r.carried.length}건` : ''})`);
         if (backupFailed) toast(`자동 백업은 완료되지 않았습니다: ${r.backup.error || '사유 확인 필요'}`, true);
@@ -294,7 +321,7 @@ async function screenClose() {
         (r.warnings || []).forEach((w) => toast(w, true)); load(true); refreshBadges(true);
       }), 'primary', { 'data-close-record': true })] : null,
         ['ADMIN', 'LEAD'].includes(role) && last && awaitsReview(last) ? btn('팀장 확인', wrap(async () => {
-          const why = await modal({ title: `${s.date} 마감 확인 (${last.seq}회차)`, ok: '확인 기록', body: [h('p', {}, '담당자가 기록한 마감 내용(이월·수납 확인·마감 후 수정)을 검토했으면 확인을 기록합니다. 기록한 사람은 확인할 수 없습니다.'), h('label', { class: 'f' }, '메모', h('input', { id: 'approve-note', class: 'fill' }))],
+          const why = await modal({ title: `${s.date} 마감 확인 (${last.seq}회차)`, ok: '확인 기록', body: [last.unchecked ? h('p', { class: 'notice warn' }, uncheckedText(last.unchecked)) : null, h('p', {}, '담당자가 기록한 마감 내용(이월·수납 확인·마감 후 수정)을 검토했으면 확인을 기록합니다. 기록한 사람은 확인할 수 없습니다.'), h('label', { class: 'f' }, '메모', h('input', { id: 'approve-note', class: 'fill' }))],
             onOk: () => post('close/approve', { date: s.date, note: document.getElementById('approve-note').value }) });
           if (why) {
             toast('마감을 확인했습니다');

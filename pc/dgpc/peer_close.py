@@ -32,6 +32,11 @@ MAX_WANT = 31         # 한 번에 따로 요청할 수 있는 더 오래된 날
 MAX_RECENT_OLD = 20   # 기간 밖이지만 최근에 다시 마감·수정된 날짜
 MAX_DAYS = WINDOW_DAYS + 1 + MAX_WANT + MAX_RECENT_OLD
 WANT_KEEP_DAYS = 30
+# 연결 시도가 아무 답 없이 끝났을 때 동기화가 peer_partner.message에 남기는 글(연결됐지만 자료를 반영하지 못한 경우는 다른 글)
+NO_ANSWER = "양쪽 PC의 실행 상태·연결 카드·기관망 주소를 확인하세요."
+# 이만큼 연결되지 않아야 사유를 적고 그 PC 없이 마감할 수 있다. 동기화는 30초마다 다시 시도하고 한 곳에 최대 20초를 쓰므로,
+# 켜져 있는 PC는 여러 곳이 함께 꺼져 있어도 그 안에 다시 연결된다
+UNREACHABLE_MINUTES = 10
 
 STATES = ("CLOSED", "STALE", "OPEN", "NONE")
 REASON = {"CLOSED": "마감됨", "NONE": "업무·마감 없음", "OPEN": "마감 전 · 원본 PC에서 마감을 기록하세요.",
@@ -111,12 +116,15 @@ def local(con) -> dict | None:
 def _partners(con) -> list[dict]:
     """승인한 상대(peer_partner 의 행). grant = 이 PC가 그 상대에게 내주기로 한 범위, synced = 연결에 성공한 적 있음."""
     out = []
-    for p in rows(con, """SELECT node_id, label, scope, state, last_ok,
-            julianday(last_ok)<julianday('now','-30 days') AS expired FROM peer_partner ORDER BY label, node_id"""):
+    for p in rows(con, f"""SELECT node_id, label, scope, state, last_ok, message,
+            julianday(last_ok)<julianday('now','-30 days') AS expired,
+            last_ok IS NULL OR julianday(last_ok)<=julianday('now','-{UNREACHABLE_MINUTES} minutes') AS quiet
+            FROM peer_partner ORDER BY label, node_id"""):
         if isinstance(p["node_id"], str) and isinstance(p["scope"], str) and p["scope"].strip():
             grant = p["scope"].strip()
             out.append({"node_id": p["node_id"], "grant": grant, "synced": bool(p["last_ok"]), "state": p["state"],
-                        "expired": bool(p["expired"]),
+                        "expired": bool(p["expired"]), "last_ok": p["last_ok"],
+                        "unreachable": p["state"] == "WAITING" and p["message"] == NO_ANSWER and bool(p["quiet"]),
                         "label": str(p.get("label") or "").strip()[:50] or _scope_name(grant)})
     return out
 
@@ -352,7 +360,8 @@ def outbound(con, scope: str, *, want=None) -> dict:
             ORDER BY 1 DESC LIMIT ?3""", (start, cutoff, MAX_RECENT_OLD + 1, home))] if show_close else []
         out["more"] = len(asked) > MAX_WANT or len(recent_old) > MAX_RECENT_OLD
         extra = sorted({*asked[:MAX_WANT], *recent_old[:MAX_RECENT_OLD]})
-        closes = {c["work_date"]: c for c in rows(con, """SELECT work_date, seq, closed_at, status, approval_required, carried_json
+        closes = {c["work_date"]: c for c in rows(con, """SELECT work_date, seq, closed_at, status, approval_required, carried_json,
+            CASE WHEN json_valid(summary_json) THEN json_extract(summary_json, '$.unchecked') END IS NOT NULL AS unchecked
             FROM day_close_log d WHERE (work_date BETWEEN ?1 AND ?2 OR work_date IN (SELECT value FROM json_each(?3)))
             AND seq=(SELECT MAX(seq) FROM day_close_log x WHERE x.work_date=d.work_date
                 AND (x.office_scope IS NULL OR x.office_scope=?4))""", (start, today, json.dumps(extra), home))} if show_close else {}
@@ -378,7 +387,8 @@ def outbound(con, scope: str, *, want=None) -> dict:
                 continue
             kept = frozen.get((day, close["seq"]))
             entry = {"work_date": day, "seq": close["seq"], "closed_at": close["closed_at"], "frozen": kept is not None,
-                     "confirmed": close["status"] == "APPROVED" or not close["approval_required"]}
+                     # 동 자료를 확인하지 못하고 사유로 마감한 회차는 팀장이 확인했어도 상대에게 '확정 완료'로 알리지 않는다
+                     "confirmed": not close["unchecked"] and (close["status"] == "APPROVED" or not close["approval_required"])}
             if home != "*":
                 entry["receipt_inventory"] = receipt_view.round_inventory(signed.get(day, ()))
             if kept is not None:
@@ -678,22 +688,37 @@ def _reference(scope, day, transfers):
     return {"scope": scope, "digest": day["digest"] if day and (day["state"] != "NONE" or transfers) else None}
 
 
+def _moved(saved, current) -> bool:
+    """마감 때 적은 지문과 지금 지문이 다른지. 확인하지 못하고 마감한 상대는 받은 자료 없이 표시(unchecked)만 적혀 있을 수 있다."""
+    saved, current = saved or {}, current or {}
+    return any(saved.get(k) != current.get(k) for k in ("scope", "digest"))
+
+
+def _returned(saved, partner, frozen_at) -> bool:
+    """사유를 적고 확인 없이 넘어간 상대가 그 마감 뒤에 다시 연결됐는지. 숫자가 그대로여도 이제 확인할 수 있으므로 다시 마감한다."""
+    return bool(saved and saved.get("unchecked") and partner["last_ok"] and partner["last_ok"] >= frozen_at)
+
+
 def changed_closes(con, since: str, until: str) -> set[str]:
-    """이 PC가 마감한 뒤 상대에게서 받은 집계(동 PC는 이관받은 접수)가 달라진 날. 마감 화면의 changed 와 같은 지문을 견준다.
+    """이 PC가 마감한 뒤 상대에게서 받은 집계(동 PC는 이관받은 접수)가 달라진 날. 마감 화면의 changed·returned 와 같은 기준이다.
     연결 해제·30일 넘은 상대처럼 지난 마감을 다시 확인할 수 없는 변화와, 마감한 뒤 새로 연결한 상대는 세지 않는다."""
     me = local(con)
     if not me:
         return set()
     sources = {r["peer_id"]: r for r in rows(con, "SELECT * FROM peer_close_source")}
-    known = [(p["node_id"], sources[p["node_id"]]) for p in _partners(con)
+    known = [(p, sources[p["node_id"]]) for p in _partners(con)
              if p["state"] != "REVOKED" and not p["expired"] and p["node_id"] in sources and sources[p["node_id"]]["scope"]]
     days = {(r["peer_id"], r["work_date"]): r for r in rows(con, "SELECT * FROM peer_close_day WHERE work_date BETWEEN ? AND ?", (since, until))}
     out = set()
-    for kept in rows(con, """SELECT d.work_date, f.refs_json FROM day_close_log d JOIN peer_close_frozen f ON f.work_date=d.work_date AND f.seq=d.seq
+    for kept in rows(con, """SELECT d.work_date, f.refs_json, f.frozen_at FROM day_close_log d JOIN peer_close_frozen f ON f.work_date=d.work_date AND f.seq=d.seq
             WHERE d.work_date BETWEEN ?1 AND ?2 AND d.seq=(SELECT MAX(x.seq) FROM day_close_log x
                 WHERE x.work_date=d.work_date AND (x.office_scope IS NULL OR x.office_scope=?3))""", (since, until, me["scope"])):
         date, refs = kept["work_date"], json.loads(kept["refs_json"] or "{}")
-        for node, src in known:
+        for p, src in known:
+            node = p["node_id"]
+            if me["scope"] == "*" and _returned(refs.get(node), p, kept["frozen_at"]):
+                out.add(date)
+                continue
             day = days.get((node, date))
             if not day and not (src["window_from"] and src["window_from"] <= date <= src["window_to"]):
                 continue
@@ -701,7 +726,7 @@ def changed_closes(con, since: str, until: str) -> set[str]:
             if me["scope"] != "*":
                 changed = transfers.get(me["scope"]) != refs.get("reviewed", {}).get(src["lineage"])
             else:
-                changed = node in refs and refs[node] != _reference(src["scope"], day, transfers)
+                changed = node in refs and _moved(refs[node], _reference(src["scope"], day, transfers))
             if changed:
                 out.add(date)
     return out
@@ -775,7 +800,7 @@ def overview(con, work_date: str, *, duplicates: int = 0) -> dict | None:
             by_dong[name] = _sum({"prior": by_dong.get(name, {}), "source": f})
         if src and details["transfers"]:
             for name, mark in details["transfers"].items():
-                transferred.append((name, src["lineage"], mark, p["label"]))
+                transferred.append((name, src["lineage"], mark, p["label"], node))
                 if not hq and name == me["scope"] and status in STATES:
                     received_marks[src["lineage"]] = mark
                     received_figures[src["lineage"]] = visible_figures.get(name, _blank())
@@ -805,7 +830,8 @@ def overview(con, work_date: str, *, duplicates: int = 0) -> dict | None:
                                  "본청 PC에서 해당 동과 동기화한 뒤 수신 상태를 새로고침하세요.")
         if status == "NONE" and details["transfers"]:
             status, source_reason = "TRANSFERRED", "담당 동으로 이관한 접수"
-        out.append({"label": p["label"], "scope": scope, "home": src["home"] if src else None, "group": group,
+        out.append({"node": node, "label": p["label"], "scope": scope, "home": src["home"] if src else None, "group": group,
+                    "last_ok": p["last_ok"],
                     "status": status, "reason": source_reason,
                     "blocking": hq and status in BLOCKING and (status != "OPEN" or not src or src["home"] != "*" or scope != "*"),
                     "duplicate": duplicate, "seq": day["seq"] if day else None, "closed_at": day["closed_at"] if day else None,
@@ -816,9 +842,11 @@ def overview(con, work_date: str, *, duplicates: int = 0) -> dict | None:
     if ask:
         _note_want(con, work_date)
     brief = ("label", "group", "status", "reason")
-    changed = []
+    changed, returned = [], []
     if refs is not None:
-        changed = [p["label"] for p in partners if current_refs.get(p["node_id"]) != refs.get(p["node_id"])]
+        returned = [p["label"] for p in partners if _returned(refs.get(p["node_id"]), p, kept["frozen_at"])]
+        changed = [p["label"] for p in partners if not _returned(refs.get(p["node_id"]), p, kept["frozen_at"])
+                   and _moved(refs.get(p["node_id"]), current_refs.get(p["node_id"]))]
         if refs.keys() - {p["node_id"] for p in partners}:
             changed.append("참여 PC 연결 해제")
         if own_changed:
@@ -827,20 +855,37 @@ def overview(con, work_date: str, *, duplicates: int = 0) -> dict | None:
         changed.append("이관 접수")
     if not hq and own_changed:
         changed.append("이 PC")
-    blockers = [{k: s[k] for k in brief} for s in out if s["blocking"]]
+    # by = 지금 연결되지 않아 이 보류를 확인할 수 없게 하는 상대 PC. 비어 있으면 사유를 적어도 넘어갈 수 없다.
+    gone = {p["node_id"] for p in partners if p["unreachable"]}
+    blockers = [{**{k: s[k] for k in brief}, "by": [s["node"]] if s["status"] == "WAITING" and s["node"] in gone else []}
+                for s in out if s["blocking"]]
     pending = [{k: s[k] for k in brief} for s in out if s["status"] in BLOCKING]
     if hq:
-        for name, origin, mark, label in transferred:
+        grants, offices = {p["node_id"]: p["grant"] for p in partners}, {}
+        for s in out:  # 담당 동 → 그 동 PC의 (연결 ID, 상태). 받은 자료가 없는 PC는 승인한 범위로 안다
+            offices.setdefault(s["home"] or grants[s["node"]], []).append((s["node"], s["status"]))
+        for name, origin, mark, label, node in transferred:
             if (name, origin, mark) not in reviewed:
                 group = name or "동 미지정"
                 reason = (f"{group} 마감 전 · {label}의 이관 자료를 {group} PC에서 수신하고 마감을 다시 기록하세요."
                           if name else f"{label}에서 접수의 담당 동을 지정하세요.")
                 hold = {"label": label, "group": group, "status": "TRANSFER_PENDING", "reason": reason}
-                blockers.append(hold)
+                # 담당 동 PC가 꺼졌거나, 담당 동은 이미 마감했는데 원본 PC가 꺼져 더 받을 수 없는 경우만 연결 문제다
+                there = offices.get(name, [])
+                by = [n for n, _ in there] if there and all(n in gone for n, _ in there) else []
+                if not by and node in gone and (not name or (there and all(state == "CLOSED" for _, state in there))):
+                    by = [node]
+                blockers.append({**hold, "by": by})
                 pending.append(hold)
                 for s in out:
                     if s["home"] == name and s["status"] in ("NONE", "CLOSED"):
                         s.update(status=hold["status"], reason=reason, blocking=True)
+    missing = {n for b in blockers for n in b["by"]}
+    unchecked = [{**{k: s[k] for k in ("node", "label", "group", "last_ok", "checked_at", "seq")}, "received": s["figures"] is not None}
+                 for s in out if s["node"] in missing]
+    passed = {n for n, r in (refs or {}).items() if r.get("unchecked")}
+    for b in blockers:  # 담당자가 그 상대를 확인하지 못한다고 이미 사유를 적은 보류. 팀장은 이것만 넘길 수 있다
+        b["accepted"] = bool(b["by"]) and passed.issuperset(b["by"])
     checked = [s["checked_at"] for s in out]
     if not hq:
         current_refs = {"reviewed": received_marks, "reviewed_figures": received_figures}
@@ -850,22 +895,47 @@ def overview(con, work_date: str, *, duplicates: int = 0) -> dict | None:
     return {"work_date": work_date, "scope": me["scope"], "hq": hq, "sources": out,
             "receipt_status": receipts,
             "pending": pending, "blockers": blockers,
+            "unchecked": unchecked, "returned": returned,
             "duplicates": duplicates, "changed": changed, "own": own, "has_transfers": bool(transferred),
             "combined": None if duplicates or conflict else _sum(by_dong), "by_dong": None if duplicates or conflict else by_dong,
             "checked_at": min(checked) if checked and all(checked) else None, "refs": current_refs}
 
 
-def require_ready(view: dict | None, *, approving=False):
+def require_ready(view: dict | None, *, approving=False, reason="", seen=()) -> list[dict]:
+    """본청 마감을 확정할 수 있는지 확인한다. 연결되지 않아 확인할 수 없는 상대는 사유(reason)가 있을 때만 넘어가고, 그 상대를 돌려준다.
+    seen = 담당자가 화면에서 보고 사유를 적은 상대의 연결 ID. 그 뒤 새로 끊긴 상대는 넘어가지 않는다."""
     if not view:
-        return
+        return []
     if not view["hq"]:
         if approving and view["changed"]:
             raise UserError("마감 기록 후 자료가 바뀌었습니다. 담당자가 마감을 다시 기록하세요.")
-        return
-    reasons = [f"{b['label']} ({b['group']}) · {b['reason']}" for b in view["blockers"]]
+        return []
+    held = [b for b in view["blockers"] if not (b["accepted"] if approving else reason and b["by"])]
+    reasons = [f"{b['label']} ({b['group']}) · {b['reason']}" for b in held]
+    if held and all(b["by"] for b in held):
+        reasons.append("연결할 수 없으면 담당자가 사유를 적고 마감을 기록하세요.")
+    skipped = [] if approving or not reason else view["unchecked"]
+    unseen = [u["label"] for u in skipped if u["node"] not in seen]
+    if unseen:
+        reasons.append(f"화면에 없던 연결되지 않은 PC가 있습니다 ({', '.join(unseen)}). 수신 상태를 새로고침한 뒤 다시 확인하세요.")
     if view["duplicates"]:
         reasons.append(f"서로 다른 PC에 같은 접수가 {view['duplicates']}건 있습니다. 원본을 확인하고 중복 접수를 정리하세요.")
     if approving and view["changed"]:
         reasons.append(f"마감 기록 후 자료가 바뀌었습니다 ({', '.join(view['changed'])}). 담당자가 마감을 다시 기록하세요.")
+    if approving and view["returned"]:
+        reasons.append(f"동 자료 미확인으로 마감한 뒤 PC가 다시 연결되었습니다 ({', '.join(view['returned'])}). 담당자가 마감을 다시 기록하세요.")
     if reasons:
         raise UserError("본청 마감 확정 보류. " + " ".join(reasons))
+    return skipped
+
+
+def unchecked_text(unchecked: dict | None, *, reason=True) -> str:
+    """마감 회차 요약의 미확인 표시를 한 줄로. 사유는 사람이 적은 글이므로 넣을 곳을 부르는 쪽이 정한다."""
+    if not unchecked:
+        return ""
+    return f"동 자료 미확인: {', '.join(p['label'] for p in unchecked['peers'])}" + (f" · {unchecked['reason']}" if reason else "")
+
+
+def refs_without(view: dict, skipped: list[dict]) -> dict:
+    """마감 회차에 얼릴 상대 자료의 지문. 확인하지 못한 상대는 표시해 두어 다시 연결되면 그날을 다시 마감하게 한다."""
+    return {**view["refs"], **{u["node"]: {**view["refs"].get(u["node"], {}), "unchecked": True} for u in skipped}}

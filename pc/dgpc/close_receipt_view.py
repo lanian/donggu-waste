@@ -241,6 +241,8 @@ def status(con, work_date, home, partners, sources, days, *, by_node=None):
                 _district(entry, copies, evidence, supported)
         except ValueError:
             entry["state"] = "INVALID"
+        if headquarters and p["state"] == "WAITING" and entry["state"] == "NO_ROUND":
+            entry["state"] = "UNREACHABLE"  # 연결되지 않아 동 PC가 마감했는지 알 수 없다. '확인할 마감 없음'이 아니다
     if not headquarters:
         _history(con, home, work_date, local_round, evidence, entries, active_witnesses)
     return {"local_round": local_round, "entries": entries}

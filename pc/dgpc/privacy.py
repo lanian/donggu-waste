@@ -522,11 +522,13 @@ def _purge_orphan_requests(con, cutoff: str) -> int:
 def _purge_old_notes(con, cutoff: str) -> int:
     """어느 접수에도 묶이지 않은, 사람이 적은 글 중 보유기간 기준일보다 오래된 것을 지운다(트랜잭션은 호출하는 쪽).
     - 변경 이력 사유 글 중 접수를 알 수 없는 것(가져오기 단위 충돌 일괄 처리 등). 해시는 남아 사슬 검사는 그대로.
-    - 마감 기록의 메모·팀장 확인 메모(그날 주민 이름을 적었을 수 있음). 작업일 기준."""
+    - 마감 기록의 메모·팀장 확인 메모·동 자료 미확인 사유(그날 주민 이름을 적었을 수 있음). 작업일 기준."""
     n = con.execute("""UPDATE audit_note SET note=NULL WHERE request_id IS NULL AND note IS NOT NULL
         AND audit_id IN (SELECT id FROM audit_log WHERE at < ?)""", (_utc_start_of(dt.date.fromisoformat(cutoff)),)).rowcount
     n += con.execute("""UPDATE day_close_log SET note=CASE WHEN note IS NULL THEN NULL ELSE ?1 END, approve_note=CASE WHEN approve_note IS NULL THEN NULL ELSE ?1 END
         WHERE work_date < ?2 AND (COALESCE(note, ?1) <> ?1 OR COALESCE(approve_note, ?1) <> ?1)""", (PURGED, cutoff)).rowcount
+    n += con.execute("""UPDATE day_close_log SET summary_json=json_set(summary_json, '$.unchecked.reason', ?1)
+        WHERE work_date < ?2 AND CASE WHEN json_valid(summary_json) THEN json_extract(summary_json, '$.unchecked.reason') END <> ?1""", (PURGED, cutoff)).rowcount
     return n
 
 

@@ -23,7 +23,7 @@ const ROLE = { ADMIN: '운영 관리자', INTAKE: '접수 담당자', DONG: '동
 const KEY = { crew: '팀', date: '날짜', ver: '갱신본', n: '건수', count: '건수', reason: '사유', role: '역할', username: '아이디', status: '상태', source: '출처', adjusted: '조정',
   rev_no: '개정', effective_from: '시행일', rows: '행', price: '단가', fee_rate_id: '품목', confirmed_by: '확인자', file: '파일', bytes: '크기', start: '시작', end: '끝', amount: '금액',
   kind: '구분', method: '방법', applied: '반영', conflict: '충돌', skipped_duplicate: '중복', stops: '지점', open_items: '미처리', retention_days: '보관 일수', line: '품목 행',
-  from: '이전', to: '이후', code: '사유 코드', seq: '회차', carried: '이월', after_close: '마감 후 수정', dong: '동', channel: '경로', pii: '개인정보 포함', refund_needed: '환불 필요', request: '접수', rate: '감면율', proof: '증빙 확인', checker: '확인자', ref: '영수번호', ok: '정상', trigger: '실행',
+  from: '이전', to: '이후', code: '사유 코드', seq: '회차', carried: '이월', unchecked: '동 자료 미확인', after_close: '마감 후 수정', dong: '동', channel: '경로', pii: '개인정보 포함', refund_needed: '환불 필요', request: '접수', rate: '감면율', proof: '증빙 확인', checker: '확인자', ref: '영수번호', ok: '정상', trigger: '실행',
   cutoff: '기준일', years: '보유기간(년)', matched: '일치', cause: '사유', fpr: '키 지문', basis: '기준', unit: '단위', deleted: '삭제', dest2_ok: '두 번째 위치', error: '오류', receipt_skip: '접수번호 건너뜀', levy_skip: '부과번호 건너뜀', list_skip: '목록 갱신본 건너뜀',
   crew_id: '팀', device_id: '연결 휴대폰', weekdays: '수거 요일', limit: '하루 한도(건)', limit_m3: '하루 한도(m³)', reset_by_admin: '관리자가 재설정', active: '사용', keywords: '주소 낱말', label: '이름', depot: '차고지',
   dong_id: '동', dong_ids: '담당 동', from_dong_ids: '이전 담당 동', stock_dong_id: '재고 동', scope: '담당 범위', other: '상대 지점', via: '소개한 지점', keep_peer: '남긴 지점', action: '작업', actor: '작업자', entity: '대상',
@@ -159,7 +159,7 @@ function summarizeDetail(raw, entity) {
   // 빈 값과 프로그램이 대조하는 값(해시·내부 번호)은 보이지 않는다. 배출표의 이전 상태가 빈 것은 '등록 전'이라는 뜻이다.
   const blank = (k, v) => (v == null || v === '' || (typeof v === 'object' && !Object.keys(v).length)) && !(entity === 'numbered_label' && k === 'from');
   const hidden = ['name', 'phone', 'address', 'memo', 'location_note', 'sha256', 'digest', 'source_event', 'legacy_change_id', 'stop_versions', 'id', 'assignee_id', 'guest_entry'];
-  return Object.entries(d).filter(([k, v]) => !hidden.includes(k) && !blank(k, v) && !/^[0-9a-f]{32,}$/.test(v)).slice(0, 6)
+  return Object.entries(d).filter(([k, v]) => !hidden.includes(k) && !blank(k, v) && !/^[0-9a-f]{32,}$/.test(v)).slice(0, 7)
     .map(([k, v]) => `${KEY[k] || RECON[k] || k}: ${val(k, v)}`).join(' · ');
 }
 

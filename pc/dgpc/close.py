@@ -313,7 +313,7 @@ def day_summary(con, work_date: str, crew_id: str | None = None) -> dict:
         dongs.append({"dong": name or None, "total": len(live), "done": sum(r["status"] == "DONE" for r in live), "open": sum(r["status"] != "DONE" for r in live),
                       "limit": None, "limit_m3": None, "m3": None, "crew": None, "working": True})
     closes = rows(con, """SELECT id, seq, closed_at, closed_by, note, carried_json, status, approved_by, approved_at, approve_note, approval_required,
-            json_extract(summary_json, '$.completion') AS completion
+            json_extract(summary_json, '$.completion') AS completion, json_extract(summary_json, '$.unchecked') AS unchecked
         FROM day_close_log WHERE work_date=? AND (? IS NULL OR office_scope=? OR office_scope IS NULL)
         ORDER BY seq""", (work_date, scope, scope))
     for c in closes:
@@ -322,6 +322,7 @@ def day_summary(con, work_date: str, crew_id: str | None = None) -> dict:
         if not scoped:  # 이월하면 예정일이 바뀌어 '이월 대상'에서 사라진다. 팀장이 확인할 때 볼 수 있게 회차에 남긴 목록을 준다
             c["carried_items"] = _carried_items(con, moved)
         c["approval_required"] = bool(c["approval_required"])
+        c["unchecked"] = json.loads(c["unchecked"]) if c["unchecked"] else None  # 연결되지 않은 동 PC를 사유로 넘긴 본청 회차
         # 단독 마감 회차: 마감 뒤 자동 백업 결과(성공·파일·실패 사유)를 회차와 함께 보여 준다. 팀장 확인 회차는 확인 때 백업하므로 없음
         completion = c.pop("completion")
         c["backup"] = None if c["approval_required"] else _round_backup(completion)
@@ -346,10 +347,12 @@ def day_summary(con, work_date: str, crew_id: str | None = None) -> dict:
             "closes": closes, "closed": closes[-1] if closes else None, "close_approval_required": get_setting(con, "close_approval_required")}
 
 
-def close_day(con, work_date: str, note: str = "", close_secs=None, *, client_req_id=None) -> dict:
-    """미처리 건 이월과 마감 회차를 한 번 기록한 뒤, 1인 마감이면 커밋된 DB를 백업한다."""
+def close_day(con, work_date: str, note: str = "", close_secs=None, *, client_req_id=None, unchecked_reason: str = "", unchecked_nodes=()) -> dict:
+    """미처리 건 이월과 마감 회차를 한 번 기록한 뒤, 1인 마감이면 커밋된 DB를 백업한다.
+    unchecked_reason: 연결되지 않는 동 PC(unchecked_nodes = 담당자가 화면에서 본 상대)를 확인하지 못하고 본청이 마감하는 사유."""
     with tx(con):
-        result = idempotent(con, ACTOR.get(), "close", client_req_id, lambda: _record_day(con, work_date, note, close_secs))
+        result = idempotent(con, ACTOR.get(), "close", client_req_id,
+                            lambda: _record_day(con, work_date, note, close_secs, unchecked_reason, unchecked_nodes))
     if result.get("approval_required", True):
         return result
     # 요청 키를 재사용한 경우 지금 열려 있는 날짜·회차와 무관하게 원래 회차의 결과를 반환한다.
@@ -429,7 +432,7 @@ def _require_labels(holds):
                         "배출표 관리에서 실물 확인과 수거일 당시 행정동 재고를 대조하세요.")
 
 
-def _record_day(con, work_date, note, close_secs):
+def _record_day(con, work_date, note, close_secs, unchecked_reason="", unchecked_nodes=()):
     if not _date_ok(work_date or ""):
         raise UserError("마감할 날짜를 골라 주세요.")
     if work_date > today_kst():  # 미래 날짜를 마감하면 배정이 풀리고 예정일이 옮겨진다
@@ -437,7 +440,10 @@ def _record_day(con, work_date, note, close_secs):
     s = day_summary(con, work_date)
     _require_labels(s["label_holds"])
     peer = s.pop("peer")
-    _peer.require_ready(peer)
+    reason = unchecked_reason.strip()[:200] if isinstance(unchecked_reason, str) else ""
+    skipped = _peer.require_ready(peer, reason=reason, seen=unchecked_nodes if isinstance(unchecked_nodes, (list, tuple)) else ())
+    if skipped:
+        s["unchecked"] = {"reason": reason, "peers": [{k: u[k] for k in ("label", "group", "last_ok", "checked_at", "seq")} for u in skipped]}
     carry = s["carry"]
     for k in ("closed", "closes", "post_close_edits", "dongs", "receipt_archive"):
         s.pop(k, None)
@@ -455,9 +461,10 @@ def _record_day(con, work_date, note, close_secs):
                 s["close_approval_required"], json.dumps([{"id": c["id"], "receipt_no": c["receipt_no"], "to": c["to"], "kind": c["kind"]} for c in carry], ensure_ascii=False),
                 peer["scope"] if peer else ""))
         audit(con, "day", work_date, "CLOSE", {"seq": seq, "open_items": len(s["no_result"]) + len(s["revisit"]) + s["conflicts"] + s["photos_missing"],
-                                               "carried": len(carry), "approval_required": s["close_approval_required"], **_secs("close_secs", close_secs)})
+                                               "carried": len(carry), "approval_required": s["close_approval_required"], **_secs("close_secs", close_secs),
+                                               **({"unchecked": [u["label"] for u in skipped], "reason": reason} if skipped else {})})
         if peer:
-            _peer.freeze(con, work_date, seq, carry, refs=peer["refs"], closed_at=closed_at)
+            _peer.freeze(con, work_date, seq, carry, refs=_peer.refs_without(peer, skipped), closed_at=closed_at)
     warns = [f"{c['crew']}: 갱신본 {c['assign_ver']}에 반영되지 않은 결과가 {c['missing']}건 있습니다." for c in s["crews_no_result"]]
     return {**s, "seq": seq, "carried": carry, "warnings": warns, "approval_required": s["close_approval_required"]}
 
@@ -482,7 +489,8 @@ def approve_close(con, work_date: str, note: str = "") -> dict:
         _require_labels(label_auto.day_holds(con, work_date, dong=dong))
         con.execute("UPDATE day_close_log SET status='APPROVED', approved_by=?, approved_at=?, approve_note=? WHERE id=?",
                     (ACTOR.get(), now(), (note or "")[:300], c["id"]))
-        audit(con, "day", work_date, "APPROVE", {"seq": c["seq"]})
+        unchecked = json.loads(c["summary_json"]).get("unchecked")
+        audit(con, "day", work_date, "APPROVE", {"seq": c["seq"], **({"unchecked": [p["label"] for p in unchecked["peers"]]} if unchecked else {})})
         out = close_info(con, work_date)
     return {**out, **_finish_close(con, "CLOSE_APPROVE")}
 

@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 import test_peer_sync as fixture
-from dgpc import area, close, core, finance, intake, ops, payments, peer_close, peer_records, peer_sync, service, store
+from dgpc import area, close, core, finance, intake, ops, payments, peer_close, peer_records, peer_sync, privacy, reports, service, store
 
 
 A, B = "가상A동", "가상B동"
@@ -57,6 +57,126 @@ class PeerCloseTests(unittest.TestCase):
             close.close_day(self.hq, DAY)
         self.receive()
         self.assertEqual(close.close_day(self.hq, DAY)["seq"], 1)
+
+    def lose(self, minutes=11, node=None):
+        """상대 PC가 꺼진 뒤 minutes분 동안 접속이 되지 않은 상태."""
+        at = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.hq.execute("UPDATE peer_partner SET state='WAITING',message=?,last_ok=? WHERE node_id=?",
+                        (peer_close.NO_ANSWER, at, node or self.node))
+
+    def close_unchecked(self, reason="가상 동 PC 고장", nodes=None):
+        return close.close_day(self.hq, DAY, unchecked_reason=reason, unchecked_nodes=[self.node] if nodes is None else nodes)
+
+    def test_unreachable_office_is_closed_with_a_reason_and_closed_again_after_it_returns(self):
+        remote, own = self.request(self.dong), self.request(self.hq, B)
+        self.b[1].listen()
+        self.a[1].sync_one(self.node)
+        self.b[1].close()
+        with self.assertRaises(core.UserError):
+            self.a[1].sync_one(self.node)
+        # 방금 끊긴 상대는 사유로 넘어가지 못한다. 켜져 있는 PC면 그동안 다시 연결된다.
+        with self.assertRaisesRegex(core.UserError, "연결"):
+            self.close_unchecked()
+        aged = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=11)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.hq.execute("UPDATE peer_partner SET last_ok=?", (aged,))
+        view = self.view()
+        self.assertEqual([(u["label"], u["last_ok"], u["seq"]) for u in view["unchecked"]], [("가상 PC B", aged, 0)])
+        with self.assertRaisesRegex(core.UserError, "사유를 적고"):
+            close.close_day(self.hq, DAY)
+        with self.assertRaisesRegex(core.UserError, "화면에 없던"):
+            self.close_unchecked(nodes=[])
+        done = self.close_unchecked()
+        self.assertEqual((done["unchecked"]["reason"], [p["label"] for p in done["unchecked"]["peers"]]), ("가상 동 PC 고장", ["가상 PC B"]))
+        # 본청 접수만 이월한다.
+        self.assertEqual([c["id"] for c in done["carried"]], [own])
+        self.assertEqual(core.one(self.dong, "SELECT planned_date FROM request WHERE id=?", (remote,))["planned_date"], DAY)
+        # 사유 글은 '마감 후 수정 사유'처럼 이력 본문 밖에 두고 조회할 때 붙인다.
+        self.assertNotIn("고장", self.hq.execute("SELECT detail FROM audit_log WHERE entity='day' AND action='CLOSE'").fetchone()[0])
+        shown = json.loads(next(a for a in service.list_audit(self.hq, "day") if a["action"] == "CLOSE")["detail"])
+        self.assertEqual((shown["reason"], shown["unchecked"]), ("가상 동 PC 고장", ["가상 PC B"]))
+        self.assertIn("동 자료 미확인: 가상 PC B · 가상 동 PC 고장", reports.daily_report(self.hq, DAY)["unchecked_close"])
+        # 팀장은 같은 표시를 보고 확인한다. 동 PC에는 확정으로 보내지 않는다.
+        self.assertEqual(close.day_summary(self.hq, DAY)["closed"]["unchecked"], done["unchecked"])
+        self.assertEqual(ops.S.one(self.hq, "SELECT status FROM day_close_log")["status"], "RECORDED")
+        actor = core.ACTOR.set("가상팀장")
+        self.addCleanup(core.ACTOR.reset, actor)
+        close.approve_close(self.hq, DAY)
+        sent = next(d for d in peer_close.outbound(self.hq, A, want=[])["days"] if d["work_date"] == DAY)
+        self.assertEqual((sent["state"], sent["seq"], sent["confirmed"]), ("CLOSED", 1, False))
+        self.assertEqual(close.reclose_days(self.hq, OLD, DAY), [])
+        # 돌아온 동 PC의 자료가 오면 숫자가 같아도 다시 마감할 날이다.
+        self.receive()
+        self.assertEqual(close.reclose_days(self.hq, OLD, DAY), [DAY])
+        with self.assertRaisesRegex(core.UserError, "원본 PC에서 마감"):
+            self.close_unchecked()
+        close.close_day(self.dong, DAY)
+        self.receive()
+        again = close.close_day(self.hq, DAY, unchecked_reason="남은 글", unchecked_nodes=[self.node])
+        self.assertNotIn("unchecked", again)
+        rounds = close.day_summary(self.hq, DAY)["closes"]
+        self.assertEqual([(c["seq"], bool(c["unchecked"])) for c in rounds], [(1, True), (2, False)])
+        self.assertEqual((close.reclose_days(self.hq, OLD, DAY), reports.daily_report(self.hq, DAY)["unchecked_close"]), ([], ""))
+
+    def test_review_of_an_unchecked_round_waits_for_a_new_round_once_the_office_returns(self):
+        self.request(self.dong)
+        close.close_day(self.dong, DAY)
+        self.receive()
+        self.lose()
+        self.close_unchecked()
+        actor = core.ACTOR.set("가상팀장")
+        self.addCleanup(core.ACTOR.reset, actor)
+        self.receive()  # 이미 받은 것과 같은 마감 자료가 다시 왔다.
+        self.assertEqual((self.view()["returned"], self.view()["changed"]), (["가상 PC B"], []))
+        with self.assertRaisesRegex(core.UserError, "다시 연결"):
+            close.approve_close(self.hq, DAY)
+        self.lose(0)
+        with self.assertRaisesRegex(core.UserError, "다시 연결"):
+            close.approve_close(self.hq, DAY)
+        self.receive()
+        close.close_day(self.hq, DAY)
+        # 정상으로 마감한 회차는 확인 전에 상대가 꺼져도 담당자의 사유 없이 넘어가지 않는다.
+        self.lose()
+        core.ACTOR.set("가상다른팀장")
+        with self.assertRaisesRegex(core.UserError, "담당자가 사유를 적고"):
+            close.approve_close(self.hq, DAY)
+
+    def test_a_reason_never_passes_an_office_that_can_be_checked(self):
+        self.request(self.dong)
+        self.receive()
+        set_state = lambda state, message="": self.hq.execute("UPDATE peer_partner SET state=?,message=?", (state, message))
+        self.lose()
+        self.assertEqual(len(self.view()["unchecked"]), 1)
+        for state, message in (("OK", ""), ("SYNCING", ""), ("UPDATE_REQUIRED", ""), ("REVOKED", ""), ("WAITING", ""),
+                               ("WAITING", "연결은 됐지만 자료를 반영하지 못함")):
+            with self.subTest(state=state, message=message):
+                set_state(state, message)
+                self.assertEqual(self.view()["unchecked"], [])
+                with self.assertRaisesRegex(core.UserError, "확정 보류"):
+                    self.close_unchecked()
+        # 같은 원본을 쓰는 PC가 둘이면 꺼져 있어도 원본부터 가린다.
+        self.lose()
+        self.hq.execute("""INSERT INTO peer_partner(node_id,cert_pem,issuer,label,host,port,scope,grant_epoch,last_ok,state,message)
+            SELECT ?,cert_pem,'fixture-copy','가상 복구 PC',host,port,scope,grant_epoch,last_ok,state,message FROM peer_partner""", ("e"*64,))
+        peer_close.ingest(self.hq, "e"*64, peer_close.outbound(self.dong, "*"), complete=True, scope="*")
+        with self.assertRaisesRegex(core.UserError, "같은 원본"):
+            self.close_unchecked(nodes=[self.node, "e"*64])
+        self.assertEqual(self.hq.execute("SELECT COUNT(*) FROM day_close_log").fetchone()[0], 0)
+
+    def test_program_start_forgets_yesterdays_failed_connection(self):
+        self.lose()
+        self.assertEqual(len(self.view()["unchecked"]), 1)
+        with patch.object(self.a[1], "_loop"):
+            self.a[1].start()
+        self.assertEqual((self.view()["unchecked"], len(self.view()["blockers"])), ([], 1))
+
+    def test_unchecked_close_reason_is_erased_with_old_close_notes(self):
+        self.lose()
+        self.close_unchecked("가상 주민 이름")
+        tomorrow = (dt.date.fromisoformat(DAY) + dt.timedelta(days=1)).isoformat()
+        with core.tx(self.hq):
+            privacy._purge_old_notes(self.hq, tomorrow)
+        kept = close.day_summary(self.hq, DAY)["closed"]["unchecked"]
+        self.assertEqual((kept["reason"], kept["peers"][0]["label"]), (privacy.PURGED, "가상 PC B"))
 
     def test_originals_outside_the_office_scope_are_listed_and_reach_headquarters_only_with_full_share(self):
         self.request(self.dong)
@@ -259,6 +379,14 @@ class PeerCloseTests(unittest.TestCase):
         view = self.view()
         self.assertEqual((view["combined"]["total"], view["combined"]["levied"]), (1, 15000))
         self.assertEqual(view["by_dong"][B]["levied"], 15000)
+        # 이관받은 동의 PC가 꺼졌을 때만 그 보류를 사유로 넘긴다. 원본 PC만 꺼졌으면 켜져 있는 담당 동이 먼저 마감한다.
+        self.lose()
+        self.assertEqual([len(b["by"]) for b in self.view()["blockers"]], [1, 0])
+        self.receive()
+        self.lose(node=card["node_id"])
+        self.assertEqual(([u["node"] for u in self.view()["unchecked"]], [len(b["by"]) for b in self.view()["blockers"]]),
+                         ([card["node_id"]], [1, 1]))
+        pull_b()
         responsible = next(p for p in view["sources"] if p["home"] == B)
         self.assertEqual(responsible["status"], "TRANSFER_PENDING")
         with self.assertRaisesRegex(core.UserError, B):

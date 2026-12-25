@@ -1,13 +1,16 @@
 """두 독립 시험 서버에서 실제 Chrome으로 본청의 마감 보류·동별 숫자·날짜 재조회를 확인한다."""
 import datetime as dt
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from playwright.sync_api import expect, sync_playwright
 from support.browser import launch_browser
 from test_peer_offices import Office, ROOT
+from dgpc import store
 
 
 def open_close(browser, office):
@@ -64,6 +67,74 @@ class PeerCloseUI(unittest.TestCase):
                 page.get_by_role("button", name="마감 기록", exact=True).click()
                 page.get_by_role("dialog").get_by_role("button", name="마감 기록", exact=True).click()
                 expect(page.get_by_role("button", name="마감 다시 기록")).to_be_visible()
+
+    def test_unreachable_office_is_closed_with_a_reason_in_chrome(self):
+        with tempfile.TemporaryDirectory(prefix="dg-unchecked-browser-") as temp, sync_playwright() as pw:
+            hq = Office(Path(temp) / "hq", "가상 본청", "*")
+            dong = Office(Path(temp) / "dong", "가상 A동 PC", "가상A동")
+            with hq.running():
+                with dong.running():
+                    day = hq.api("bootstrap")["today"]
+                    dong.approve(hq, "가상A동")
+                    hq.approve(dong, "가상A동")
+                    dong.api("requests", {"name": "가상 신청", "phone": "01000000000", "address": "가상 시험로",
+                             "dong": "가상A동", "planned_date": day, "items": [{"name": "가상 시험품", "qty": 1}]})
+                    self.assertEqual(hq.pull(dong), "OK")
+                self.assertEqual(hq.pull(dong), "WAITING")
+                hold = hq.api("close", {"date": day, "unchecked_reason": "가상 고장", "unchecked_nodes": [dong.card["node_id"]]}, status=400)
+                self.assertIn("연결", hold["error"])
+            with patch.dict(os.environ, DG_STATE=str(hq.root / "state"), DG_DB_KEY="synthetic-peer-office-key",
+                            PYTHON_KEYRING_BACKEND="keyring.backends.null.Keyring"):
+                con = store.connect()
+                con.execute("UPDATE peer_partner SET last_ok=strftime('%Y-%m-%dT%H:%M:%SZ','now','-20 minutes')")
+                con.close()
+            with hq.running(), launch_browser(pw) as browser:
+                self.assertEqual(hq.pull(dong), "WAITING")
+                page = open_close(browser, hq)
+                panel = page.get_by_role("region", name="동별 공유 마감")
+                notice = panel.locator("[data-close-unchecked]")
+                for text in ("가상 A동 PC", "마지막 연결", "마감 전 숫자를 합계에 씁니다", "다시 마감할 날"):
+                    expect(notice).to_contain_text(text)
+                expect(panel).not_to_contain_text("본청 마감 확정 보류")
+                record = page.get_by_role("button", name="마감 기록", exact=True)
+                expect(record).to_be_enabled()
+                record.click()
+                expect(page.get_by_text("동 자료를 확인하지 못하고 마감하는 사유를 적으세요.")).to_be_visible()
+                field = page.get_by_label("동 자료를 확인하지 못하고 마감하는 사유 (필수)")
+                expect(field).to_be_focused()
+                field.fill("가상 고장")
+                panel.get_by_role("button", name="수신 상태 새로고침").click()
+                expect(field).to_have_value("가상 고장")
+                shots = Path(os.environ.get("DG_TEST_DIR", temp)) / "shots"
+                shots.mkdir(parents=True, exist_ok=True)
+                page.screenshot(path=shots / "close-unchecked.png", full_page=True)
+                record.click()
+                dialog = page.get_by_role("dialog")
+                for text in ("동 자료 미확인으로 마감 · 사유: 가상 고장", "가상 A동 PC", "마감 전 숫자를 합계에 씁니다"):
+                    expect(dialog).to_contain_text(text)
+                page.screenshot(path=shots / "close-unchecked-confirm.png")
+                dialog.get_by_role("button", name="동 자료 미확인으로 마감", exact=True).click()
+                mark = "동 자료 미확인: 가상 A동 PC · 가상 고장"
+                expect(page.get_by_text(f"1회차 · {mark}", exact=True)).to_be_visible()
+                expect(page.get_by_role("region", name="마감 확인증")).to_contain_text(f"본청 1회차 · {mark}")
+                expect(page.get_by_role("region", name="마감 확인증")).to_contain_text("연결되지 않아 미확인")
+                expect(page.get_by_role("button", name="팀장 확인")).to_be_enabled()
+                page.get_by_role("button", name="팀장 확인").click()
+                expect(page.get_by_role("dialog")).to_contain_text(mark)
+                page.get_by_role("dialog").get_by_role("button", name="취소").click()
+                page.screenshot(path=shots / "close-unchecked-done.png", full_page=True)
+                page.goto(page.url.split("#")[0] + "#/users")
+                row = page.locator("table.audit tbody tr").filter(has_text="동 자료 미확인")
+                expect(row).to_contain_text("사유: 가상 고장")
+                token = hq.api("reports/print", {"kind": "daily", "date": day})["token"]
+                page.goto(page.url.split("#")[0] + "print/doc/" + token)
+                expect(page.locator("body")).to_contain_text(mark)
+                with dong.running():
+                    self.assertEqual(hq.pull(dong), "OK")
+                    page.goto(f"http://127.0.0.1:{hq.ui_port}/#/close")
+                    expect(page.get_by_role("region", name="동별 공유 마감")).to_contain_text("다시 연결된 PC가 있습니다 (가상 A동 PC)")
+                    expect(page.get_by_role("button", name="팀장 확인")).to_be_disabled()
+                    self.assertEqual(next(i for i in hq.api("pending")["items"] if i["key"] == "reclose_days")["count"], 1)
 
     def test_transferred_amount_and_destination_confirmation_in_chrome(self):
         with tempfile.TemporaryDirectory(prefix="dg-transfer-browser-") as temp, sync_playwright() as pw:

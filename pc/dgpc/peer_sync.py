@@ -661,7 +661,7 @@ class Runtime:
                     if not proof_more and not batch["more"] and not (new_connection and req["actions"] and scope):
                         return
                 except (OSError, ValueError, KeyError, TypeError, UserError) as exc:
-                    state, message = "WAITING", "양쪽 PC의 실행 상태·연결 카드·기관망 주소를 확인하세요."
+                    state, message = "WAITING", peer_close.NO_ANSWER
                     if isinstance(exc, (_VersionMismatch, peer_close.PeerVersionError)):
                         state, message = (
                             "UPDATE_REQUIRED",
@@ -681,6 +681,9 @@ class Runtime:
 
     def start(self):
         if self._thread is None:
+            # 지난 실행 때 남은 '응답 없음'으로 이미 켜져 있는 상대 PC를 건너뛰고 마감하지 않도록, 이번에 다시 연결해 본 뒤 적는다.
+            with self.lock:
+                self.con.execute("UPDATE peer_partner SET message='' WHERE state='WAITING'")
             self._thread = threading.Thread(target=self._loop, name="dong-peer-sync", daemon=True)
             self._thread.start()
 

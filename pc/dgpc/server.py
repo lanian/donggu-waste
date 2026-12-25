@@ -1975,7 +1975,8 @@ class Handler(BaseHTTPRequestHandler):
     def ep_close_day(self, qs):
         """마감 기록(담당자)."""
         d = self.json_body()
-        return S.close_day(self.c, d.get("date", ""), d.get("note", ""), d.get("close_secs"), client_req_id=d.get("client_req_id"))
+        return S.close_day(self.c, d.get("date", ""), d.get("note", ""), d.get("close_secs"), client_req_id=d.get("client_req_id"),
+                           unchecked_reason=d.get("unchecked_reason", ""), unchecked_nodes=d.get("unchecked_nodes"))
 
     @endpoint("POST", "close/backup", WORK)
     def ep_close_backup(self, qs):

@@ -49,7 +49,8 @@ async function screenReports() {
     const card = (title, headers, rows, numeric = []) => h('section', { class: 'card', style: 'min-width:0' }, h('h2', {}, title), grid(headers, rows, { num: numeric, empty: '해당 기간에 기록이 없습니다.' }));
     content.replaceChildren(
       h('div', { class: 'card' }, h('div', { class: 'panel-h' }, h('h2', {}, `${c.kind === 'daily' ? '일일 작업일지' : '월보'} · ${c.date || c.month}`), h('span', { class: 'muted small' }, `${d.basis_label || BASIS.find(([v]) => v === c.basis)?.[1]} 기준 · 조회 ${d.generated_at || ''}`)),
-        h('p', { class: 'muted small' }, d.source_note || '저장된 업무 기록의 현재 상태를 집계합니다.')),
+        h('p', { class: 'muted small' }, d.source_note || '저장된 업무 기록의 현재 상태를 집계합니다.'),
+        d.unchecked_close ? h('p', { class: 'notice warn' }, d.unchecked_close) : null),
       h('div', { class: 'kpis', 'data-report-summary': '1' },
         kpi('집계 접수', `${number(t.requests)}건`, `기간 중 접수 ${number(t.received)}건`),
         kpi('수거 완료', `${number(st.DONE)}건`, `취소 ${number(st.CANCELLED)}건`, 'ok'),

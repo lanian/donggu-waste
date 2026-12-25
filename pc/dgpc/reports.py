@@ -10,11 +10,12 @@ import re
 
 from dgpc import privacy as _pv, finance
 from dgpc.core import (
-    LABELS, KST, UserError, _chunks, _date_ok, _kst_date, _kst_range, audit, get_setting, one, require_current_crew, rows, safe_csv_writer, set_setting, today_kst, tx,
+    LABELS, KST, UserError, _chunks, _date_ok, _kst_date, _kst_range, audit, close_info, get_setting, one, require_current_crew, rows, safe_csv_writer, set_setting, today_kst, tx,
 )
 from dgpc.derive import FINAL, derive, payment_core, prefetch
 from dgpc.fees import FEE_ROWS
 from dgpc.intake import CHANNELS, _ids
+from dgpc.peer_close import unchecked_text
 
 EXPORT_COLS = ["접수번호", "부과번호", "접수일", "수거 예정일", "완료일", "행정동", "접수 경로", "상태", "상태 코드", "품목(현장 확인 수량)", "수거 수량 합계", "남은 수량 합계",
                "계산 금액(원)", "감면 사유", "감면율(%)", "감면액(원)", "부과 금액(원)", "납부 기록(원)", "수납 상태", "수납 상태 코드", "수수료표 버전", "수거팀"]
@@ -299,7 +300,11 @@ def _operational_report(con, start: str, end: str, basis: str, kind: str, period
 
 def daily_report(con, work_date: str, basis: str = "planned") -> dict:
     """일일 작업일지용 현재 집계. 조회만 하며 마감·이월·저장된 보고서를 만들지 않는다."""
-    return _operational_report(con, work_date, work_date, basis, "daily", work_date)
+    report = _operational_report(con, work_date, work_date, basis, "daily", work_date)
+    closed = close_info(con, work_date)
+    unchecked = json.loads(closed["summary_json"]).get("unchecked") if closed else None
+    # 본청이 연결되지 않은 동 PC를 확인하지 못하고 마감한 날. 사유는 사람이 적은 글이라 화면·인쇄에만 넣는다
+    return {**report, "unchecked_close": unchecked_text(unchecked), "unchecked_peers": unchecked_text(unchecked, reason=False)}
 
 
 def monthly_report(con, month: str, basis: str = "planned") -> dict:
@@ -320,6 +325,8 @@ def _operational_report_csv(report: dict) -> bytes:
     w.writerow(["집계 기준", report["basis_label"]])
     w.writerow(["생성 시각(한국시간)", report["generated_at"]])
     w.writerow(["집계 안내", report["source_note"]])
+    if report.get("unchecked_peers"):
+        w.writerow(["마감 상태", report["unchecked_peers"]])
 
     def section(title, headers, values):
         w.writerow([])
