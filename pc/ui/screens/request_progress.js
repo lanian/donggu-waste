@@ -9,7 +9,11 @@ const paymentTasks = {
 
 function nextStep(request) {
   const p = request.progress;
-  if (p.labels_pending) return `배출표 ${p.labels_pending}장 · 실물 및 수거일 재고 확인`;
+  if (p.labels_pending) {
+    if (p.labels_unchecked == null) return `배출표 ${p.labels_pending}장 · 실물 및 수거일 재고 확인`;  // 나눠 주지 않는 옛 PC의 자료
+    const stock = p.labels_pending - p.labels_unchecked;
+    return '배출표 ' + [p.labels_unchecked && `실물 확인 ${p.labels_unchecked}장`, stock && `수거일 재고 확인 ${stock}장`].filter(Boolean).join(' · ');
+  }
   if (p.revisit_confirmed && ['RECEIVED', 'PARTIAL', 'NOT_COLLECTED', 'ON_HOLD'].includes(p.status)) {
     if (boot?.today && p.planned_date < boot.today) return '지난 재방문 결과와 일정 확인';
     if (p.last_outcome && p.planned_date === recordedDay(request.state?.outcome_ts)) return '재방문 결과와 다음 일정 확인';
@@ -32,6 +36,9 @@ function nextStep(request) {
   }
 }
 
+// 배출표를 기다려도 수거가 어디까지 됐는지는 그대로 보인다
+const stateChips = (request) => [statusChip(request.status), request.progress?.labels_pending ? chip('마감 보류', 'warn') : null];
+
 function previousResult(p) {
   return p.last_outcome && p.last_outcome !== p.status ? STATUS[p.last_outcome] : null;
 }
@@ -40,7 +47,7 @@ export function progressCell(request) {
   const p = request.progress;
   const prior = p && previousResult(p);
   return h('div', { class: 'request-progress-cell' },
-    p?.labels_pending ? chip('수거 기록 · 마감 보류', 'warn') : statusChip(request.status),
+    h('span', { class: 'row' }, ...stateChips(request)),
     p ? h('span', { class: 'progress-next' }, nextStep(request)) : null,
     prior ? h('small', {}, '직전 수거 결과 · ' + prior) : null);
 }
@@ -59,7 +66,7 @@ function recordedDay(timestamp) {
 
 export function progressPanel(request, action = null) {
   const p = request.progress;
-  const header = h('h2', {}, '접수 진행 상황', p?.labels_pending ? chip('수거 기록 · 마감 보류', 'warn') : statusChip(request.status));
+  const header = h('h2', {}, '접수 진행 상황', ...stateChips(request));
   const card = h('section', { class: 'card request-progress', 'aria-label': '접수 진행 상황' }, header);
   if (!p) {
     card.append(h('p', { class: 'muted' }, '진행 세부정보를 확인할 수 없습니다.'));

@@ -161,6 +161,26 @@ def main(exe=None):
             expect(progress_cell(list_page, name)).to_contain_text('직전 수거 결과')
             if shots:
                 list_page.get_by_role('row').filter(has=list_page.get_by_text(name, exact=True)).screenshot(path=shots / 'request-list-progress.png')
+            # 배출표를 기다리는 접수도 수거 상태를 함께 보이고, 실물 확인과 재고 확인을 나눠 알린다.
+            waiting = list_page.evaluate("""async () => {
+                const { progressCell, progressPanel } = await import('/screens/request_progress.js');
+                const base = { status: 'PARTIAL', pay_status: 'UNPAID', collected: [], remaining: [], added_unpriced: 0 };
+                return [[3, 3], [3, 1], [3, 0], [3, undefined]].map(([labels_pending, labels_unchecked]) => {
+                    const request = { status: 'PARTIAL', progress: { ...base, labels_pending, labels_unchecked } };
+                    const cell = progressCell(request), panel = progressPanel(request);
+                    document.querySelector('main').prepend(panel, cell);
+                    return [cell.innerText, panel.innerText];
+                });
+            }""")
+            if shots:
+                list_page.evaluate("scrollTo(0, 0)")
+                list_page.screenshot(path=shots / 'request-progress-labels.png')
+            for texts, wanted in zip(waiting, ('실물 확인 3장', '실물 확인 1장 · 수거일 재고 확인 2장', '수거일 재고 확인 3장', '배출표 3장 · 실물 및 수거일 재고 확인')):
+                for text in texts:
+                    assert wanted in text and '일부 수거' in text and '마감 보류' in text, (wanted, text)
+            assert '실물' not in waiting[2][0] and '재고' not in waiting[0][0], waiting
+            print('배출표 마감 보류 접수: 수거 상태와 함께 실물 확인·재고 확인 장수를 나눠 표시')
+            list_page.reload()
             list_page.locator(f'a[href="#/request/{rid}"]').click()
             hq_assigned = list_page.get_by_label('접수 진행 상황', exact=True)
             expect(hq_assigned).to_contain_text(crew_name)
