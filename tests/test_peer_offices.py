@@ -241,7 +241,10 @@ def main():
                         r["id"] == pending["id"] and r["status"] == "PENDING"
                         for r in a.api("peer/actions")["actions"]
                     )
-                a.api("peer/remove", {"node_id": b.card["node_id"]})
+                # 이관해 c가 담당하는 접수의 원본은 b에만 있어, 목록을 본 건수를 함께 보내야 해제한다.
+                lost = a.api("peer/remove", {"node_id": b.card["node_id"]}, status=409)["lost"]
+                assert a.shared() and [x["receipt_no"] for x in lost["items"]] == [r["receipt_no"] for r in a.shared()]
+                a.api("peer/remove", {"node_id": b.card["node_id"], "confirm_lost": lost["count"]})
                 assert a.shared() == []
                 assert b.pull(a) == "REVOKED" and b.shared() == []
         print(
