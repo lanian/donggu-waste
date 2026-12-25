@@ -901,7 +901,7 @@ def migrate_v11(con):
     todo = con.execute("""SELECT r.id, r.received_at, d.code FROM request r LEFT JOIN dong d ON d.name=r.dong
         WHERE r.levy_no IS NULL ORDER BY r.received_at, r.receipt_no""").fetchall()
     for rid, at, code in todo:
-        con.execute("UPDATE request SET levy_no=? WHERE id=?", (next_levy_no(con, levy_year(at), code), rid))
+        con.execute("UPDATE request SET levy_no=? WHERE id=?", (next_levy_no(con, levy_year(at), code, existing=True), rid))
 
 
 def migrate_v12(con):
@@ -938,10 +938,10 @@ def levy_year(received_at: str | None) -> str:
         return _dt.date.today().strftime("%Y")
 
 
-def next_levy_no(con, year: str, dong_code: str | None) -> str:
+def next_levy_no(con, year: str, dong_code: str | None, *, existing: bool = False) -> str:
     """연도·행정동을 보존하고 동기화 참여 PC는 발행처별로 번호를 매긴다."""
     from dgpc import peer_numbers
-    return peer_numbers.next_levy_no(con, year, dong_code)
+    return peer_numbers.next_levy_no(con, year, dong_code, existing=existing)
 
 
 def _quote(s: str) -> str:
@@ -1057,10 +1057,10 @@ _RESTORE_PEER_PROOFS = (("peer_record_suppressed", "lineage"), ("peer_record_see
 
 
 def _restore_target_state(path: Path, key: str | None):
-    """현재 DB의 참여 이력과 이미 파기된 ID·시각, 상대 PC가 보낸 파기 지문만 가져온다."""
+    """현재 DB의 참여 이력과 이미 파기된 ID·시각, 상대 PC가 보낸 파기 지문, 이미 나간 번호만 가져온다."""
     from dgpc import peer_numbers
     if not path.exists():
-        return False, [], {}
+        return False, [], {}, {}
     c = dbapi.connect(str(path), check_same_thread=False)
     try:
         if key is not None:
@@ -1078,7 +1078,7 @@ def _restore_target_state(path: Path, key: str | None):
                 values = c.execute(f"SELECT {column} FROM {table}").fetchall()
                 if values:
                     peer_proofs[table] = values
-        return participated, purged, peer_proofs
+        return participated, purged, peer_proofs, peer_numbers.issued_numbers(c)
     except dbapi.DatabaseError as error:
         # SQLCipher는 틀린 키와 깨진 파일을 같은 오류로 알린다. 어느 쪽인지 여기서는 가릴 수 없다.
         raise ValueError("지금 업무 DB를 열 수 없습니다. DB 키(비밀번호)가 다르거나 지금 업무 DB가 손상되었습니다. 복원하지 않았습니다. "
@@ -1111,9 +1111,10 @@ def _restore_purges(con, prior):
         core.audit(con, "privacy", "restore", "PURGE_PII", {"trigger": "RESTORE", "count": done, "close_logs": fixed_close})
 
 
-def _prepare_restored_db(path: Path, key: str | None, target_state):
+def _prepare_restored_db(path: Path, key: str | None, target_state) -> dict:
+    """설치 전 사본을 이 PC의 상태에 맞춘다. 복원 뒤 건너뛸 번호 수를 돌려준다."""
     from dgpc import core, peer_numbers
-    target_participated, purged, peer_proofs = target_state
+    target_participated, purged, peer_proofs, issued = target_state
     con = dbapi.connect(str(path), isolation_level=None, factory=_Connection)
     try:
         if key is not None:
@@ -1132,6 +1133,7 @@ def _prepare_restored_db(path: Path, key: str | None, target_state):
                 peer_sync.reset_after_restore(con)
             if rotate:
                 peer_numbers.rotate_after_restore(con)
+            number_skip = peer_numbers.mark_restored(con, issued)
             if purged or has_markers:
                 _restore_purges(con, purged)
             for table, column in _RESTORE_PEER_PROOFS:
@@ -1139,6 +1141,7 @@ def _prepare_restored_db(path: Path, key: str | None, target_state):
                     con.executemany(f"INSERT OR IGNORE INTO {table}({column}) VALUES(?)", peer_proofs[table])
     finally:
         con.close()  # 설치 전 실패하면 준비 중인 DB의 트랜잭션을 함께 버린다.
+    return number_skip
 
 
 def _install_restore(state: Path, database: Path, roads: Path | None):
@@ -1234,7 +1237,7 @@ def restore_from(src: Path, passphrase: str, *, osrm_pack: Path | None = None) -
                     out.close()
         finally:
             bcon.close()
-        _prepare_restored_db(temp_db, key, target_state)
+        number_skip = _prepare_restored_db(temp_db, key, target_state)
         try:
             kept, kept_roads = _install_restore(d, temp_db, temp_roads if road_state is not None else None)
         except OSError as error:
@@ -1243,4 +1246,4 @@ def restore_from(src: Path, passphrase: str, *, osrm_pack: Path | None = None) -
         os.chmod(cur, 0o600)
     except OSError:
         pass
-    return {"requests": n, "kept": kept, "road_state": road_state, "kept_roads": kept_roads}
+    return {"requests": n, "kept": kept, "road_state": road_state, "kept_roads": kept_roads, "number_skip": number_skip}

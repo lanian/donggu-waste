@@ -121,6 +121,8 @@ class Maintenance(unittest.TestCase):
         code, message = self.run_command("restore", self.manual, ui=ui)
         self.assertEqual(code, M.OK, message)
         self.assertIn("복원 완료", message)
+        for guide in ("번호를 1,000개 넘게 건너뜁니다", "배정을 다시 확정", ".dgr", ".dgp", "현장 업무 QR"):
+            self.assertIn(guide, message)
         self.assertEqual(self.dongs() & {BEFORE, AFTER}, {BEFORE})
         self.assertEqual(len(self.kept()), 1, "기존 DB는 지우지 않고 옆에 보관")
         self.assertIn(str(self.state), ui.confirms[0])
@@ -163,6 +165,14 @@ class Maintenance(unittest.TestCase):
         self.assertEqual(code, M.OK, message)
         self.assertEqual(self.dongs() & {BEFORE, AFTER}, {BEFORE})
         self.assertEqual(ui.asked, ["백업 개인키 보호 비밀번호"])
+        with patch.dict(os.environ, {"DG_STATE": str(self.state), "DG_DB_KEY": KEY}):
+            con = store.connect()
+            try:
+                detail = json.loads(C.one(con, "SELECT detail FROM audit_log WHERE entity='backup' AND action='RESTORE' ORDER BY id DESC LIMIT 1")["detail"])
+            finally:
+                con.close()
+        self.assertEqual(set(detail), {"file", "requests", "auto", "receipt_skip", "levy_skip", "list_skip"})
+        self.assertTrue(all(detail[k] >= 1000 for k in ("receipt_skip", "levy_skip", "list_skip")), detail)
 
     def test_missing_file_is_reported_before_any_question(self):
         ui = FakeUI(BACKUP_PASS)

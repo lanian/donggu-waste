@@ -24,7 +24,7 @@ const KEY = { crew: '팀', date: '날짜', ver: '갱신본', n: '건수', count:
   rev_no: '개정', effective_from: '시행일', rows: '행', price: '단가', fee_rate_id: '품목', confirmed_by: '확인자', file: '파일', bytes: '크기', start: '시작', end: '끝', amount: '금액',
   kind: '구분', method: '방법', applied: '반영', conflict: '충돌', skipped_duplicate: '중복', stops: '지점', open_items: '미처리', retention_days: '보관 일수', line: '품목 행',
   from: '이전', to: '이후', code: '사유 코드', seq: '회차', carried: '이월', after_close: '마감 후 수정', dong: '동', channel: '경로', pii: '개인정보 포함', refund_needed: '환불 필요', request: '접수', rate: '감면율', proof: '증빙 확인', checker: '확인자', ref: '영수번호', ok: '정상', trigger: '실행',
-  cutoff: '기준일', years: '보유기간(년)', matched: '일치', cause: '사유', fpr: '키 지문', basis: '기준', unit: '단위', deleted: '삭제', dest2_ok: '두 번째 위치', error: '오류' };
+  cutoff: '기준일', years: '보유기간(년)', matched: '일치', cause: '사유', fpr: '키 지문', basis: '기준', unit: '단위', deleted: '삭제', dest2_ok: '두 번째 위치', error: '오류', receipt_skip: '접수번호 건너뜀', levy_skip: '부과번호 건너뜀', list_skip: '목록 갱신본 건너뜀' };
 async function screenUsers() {
   const msg = h('p', { class: 'msg' });
   const users = await api('users');

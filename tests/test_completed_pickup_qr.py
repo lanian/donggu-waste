@@ -1,14 +1,19 @@
 """재발급 QR과 이전 QR 결과의 PC 수거 완료 보호를 가상 자료로 확인한다."""
 import base64
+from contextlib import closing
 import hashlib
 import http.client
 import json
+import os
+from pathlib import Path
+import tempfile
 import unittest
+from unittest.mock import patch
 import uuid
 
 import test_label_usage_api as fixture
 import dgproto as P
-from dgpc import assign as AS, core as C, service as S
+from dgpc import assign as AS, core as C, service as S, store
 from support.browser import launch_browser
 
 
@@ -63,6 +68,37 @@ class CompletedPickupQRTest(fixture.UsageHTTPCase):
             return body
         finally:
             connection.close()
+
+    def register_phone(self, app):
+        """가상 휴대폰을 이 PC에 등록하고 수거팀에 연결한다."""
+        code = app.evaluate("""async (registration) => {
+            const P = await import('./proto.js');
+            window.__workflowPc = P.parseRegistration(registration);
+            const d = window.__workflowDevice;
+            return P.deviceCode(d.id, await P.exportRaw(d.kex.publicKey), await P.exportRaw(d.sign.publicKey));
+        }""", S.registration_text(self.con))
+        device = S.register_device(self.con, code, confirm=True)["device_id"]
+        S.save_crew(self.con, {"id": self.crew, "name": "가상 QR 수거팀", "device_id": device})
+
+    def scan(self, app, frames):
+        """목록 QR을 휴대폰 카메라로 읽어 수신 화면까지 간다."""
+        from pc_tool import qr_png_data_uri
+        app.evaluate("""async (sources) => {
+            const canvas = document.createElement('canvas'); canvas.width = canvas.height = 640;
+            const ctx = canvas.getContext('2d'); ctx.imageSmoothingEnabled = false;
+            const images = await Promise.all(sources.map(async (source) => {
+                const img = new Image(); img.src = source; await img.decode(); return img;
+            }));
+            let frame = 0;
+            const draw = () => {
+                ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, 640, 640);
+                ctx.drawImage(images[Math.floor(frame++ / 8) % images.length], 20, 20, 600, 600);
+            };
+            navigator.mediaDevices.getUserMedia = async () => canvas.captureStream(15);
+            draw(); setInterval(draw, 70);
+            location.hash = '#/scan';
+        }""", [qr_png_data_uri(frame)[0] for frame in frames])
+        app.wait_for_url('**/#/received', timeout=20000)
 
     def test_reissued_full_qr_uses_existing_schema_and_keeps_remaining_pickup(self):
         partial, _ = self.request()
@@ -205,7 +241,6 @@ class CompletedPickupQRTest(fixture.UsageHTTPCase):
 
     def test_phone_keeps_its_previous_results_and_can_send_them_after_reissue(self):
         from playwright.sync_api import sync_playwright
-        from pc_tool import qr_png_data_uri
         from support.servers import mobile_server
         from support.mobile import open_mobile, seed
 
@@ -216,36 +251,14 @@ class CompletedPickupQRTest(fixture.UsageHTTPCase):
         with mobile_server() as url, sync_playwright() as pw:
             browser = launch_browser(pw)
             _, app = open_mobile(browser, url)
-            code = app.evaluate("""async (registration) => {
-                const P = await import('./proto.js');
-                window.__workflowPc = P.parseRegistration(registration);
-                const d = window.__workflowDevice;
-                return P.deviceCode(d.id, await P.exportRaw(d.kex.publicKey), await P.exportRaw(d.sign.publicKey));
-            }""", S.registration_text(self.con))
-            device = S.register_device(self.con, code, confirm=True)["device_id"]
-            S.save_crew(self.con, {"id": self.crew, "name": "가상 QR 수거팀", "device_id": device})
+            self.register_phone(app)
             seed(app, {"daylist": before, "events": [
                 {"request_id": done["id"], "base_req_ver": done["req_ver"], "kind": "ITEM_RESULT",
                  "body": {"line_id": line, "qty_confirmed": 3, "qty_collected": 1}},
                 {"request_id": done["id"], "base_req_ver": done["req_ver"], "kind": "ATTEMPT", "body": {"outcome": "PARTIAL"}},
             ]})
             frames = AS.make_bundle(self.con, batch_id=batch)["frames"]
-            app.evaluate("""async (sources) => {
-                const canvas = document.createElement('canvas'); canvas.width = canvas.height = 640;
-                const ctx = canvas.getContext('2d'); ctx.imageSmoothingEnabled = false;
-                const images = await Promise.all(sources.map(async (source) => {
-                    const img = new Image(); img.src = source; await img.decode(); return img;
-                }));
-                let frame = 0;
-                const draw = () => {
-                    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, 640, 640);
-                    ctx.drawImage(images[Math.floor(frame++ / 8) % images.length], 20, 20, 600, 600);
-                };
-                navigator.mediaDevices.getUserMedia = async () => canvas.captureStream(15);
-                draw(); setInterval(draw, 70);
-                location.hash = '#/scan';
-            }""", [qr_png_data_uri(frame)[0] for frame in frames])
-            app.wait_for_url('**/#/received', timeout=20000)
+            self.scan(app, frames)
             persisted = app.evaluate("""async () => {
                 const st = await (await import('./store.js')).getSecure('state');
                 return {removed: st.daylist.stops.map(s => [s.request_id, s.removed]), kinds: st.events.map(e => e.kind)};
@@ -257,6 +270,47 @@ class CompletedPickupQRTest(fixture.UsageHTTPCase):
             imported = S.import_result(self.con, download.value.path().read_bytes())
             self.assertEqual(imported["conflict"], 2)
             self.assertEqual(S.get_request(self.con, done["id"])["status"], "DONE")
+            browser.close()
+
+    def test_phone_accepts_the_list_of_a_pc_restored_from_an_older_backup(self):
+        """백업 뒤 갱신본을 여러 번 받은 휴대폰이 복원한 PC의 새 목록을 받고, 복원 전 목록으로 남긴 결과도 그 PC에 반영된다."""
+        from playwright.sync_api import sync_playwright
+        from support.servers import mobile_server
+        from support.mobile import open_mobile, seed
+
+        visit, line = self.request()
+        with mobile_server() as url, sync_playwright() as pw, tempfile.TemporaryDirectory(prefix="dg-restored-pc-") as restored_state:
+            browser = launch_browser(pw)
+            _, app = open_mobile(browser, url)
+            self.register_phone(app)
+            seed(app)
+            self.assign(visit)
+            archive = store.backup_to(self.con, Path(restored_state) / "list.dgbak", "virtual-restore-pass-01")
+            for _ in range(3):
+                batch = self.assign(visit)
+            self.scan(app, AS.make_bundle(self.con, batch_id=batch)["frames"])
+            received = lambda: app.evaluate("import('./core.js').then((C) => C.st.daylist.assign_ver)")
+            self.assertEqual(received(), 4)
+            app.evaluate("""async ([id, line]) => {
+                const C = await import('./core.js'), stop = C.st.daylist.stops.find((s) => s.request_id === id);
+                C.addEvent(stop, 'ITEM_RESULT', { line_id: line, qty_confirmed: 3, qty_collected: 3 });
+                C.addEvent(stop, 'ATTEMPT', { outcome: 'DONE' });
+                await C.commit();
+            }""", [visit["id"], line])
+
+            with patch.dict(os.environ, DG_STATE=restored_state):
+                store.restore_from(archive, "virtual-restore-pass-01")
+                with closing(store.connect()) as con:
+                    new, = AS.confirm_plan(con, self.day, {self.crew: [{"request_id": visit["id"]}]})
+                    self.assertGreater(new["assign_ver"], 1000)
+                    self.scan(app, AS.make_bundle(con, batch_id=new["batch_id"])["frames"])
+                    self.assertEqual(received(), new["assign_ver"])
+                    app.evaluate("location.hash = '#/export'")
+                    with app.expect_download() as download:
+                        app.get_by_role('button', name='결과 파일 만들어 보내기 (2건)', exact=True).click()
+                    imported = S.import_result(con, download.value.path().read_bytes())
+                    self.assertEqual((imported["applied"], imported["conflict"]), (2, 0), imported)
+                    self.assertEqual(S.get_request(con, visit["id"])["status"], "DONE")
             browser.close()
 
     def test_even_a_current_pc_version_cannot_overwrite_done_on_result_import(self):

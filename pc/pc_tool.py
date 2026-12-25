@@ -276,11 +276,13 @@ def restore_auto_backup(file, key_file, password: str, osrm_pack=None) -> list[s
 
 def _restored(file, result: dict, *, auto: bool) -> list[str]:
     name = os.path.basename(str(file))
+    skip = result["number_skip"]
     c = store.connect()
     try:
         S.ACTOR.set("cli")
         with S.tx(c):
-            S.audit(c, "backup", name, "RESTORE", {"file": name, "requests": result["requests"], **({"auto": True} if auto else {})})
+            S.audit(c, "backup", name, "RESTORE", {"file": name, "requests": result["requests"], **({"auto": True} if auto else {}),
+                                                     **{f"{kind}_skip": count for kind, count in skip.items()}})
     finally:
         c.close()
     lines = [f"복원 완료: 접수 {result['requests']}건." + (f" 이전 DB 보관: {result['kept']}" if result["kept"] else "")]
@@ -290,6 +292,11 @@ def _restored(file, result: dict, *, auto: bool) -> list[str]:
             lines.append(f"복원 전 도로 자료 보관: {result['kept_roads']}")
     else:
         lines.append("이 백업에는 적용 도로망이 없습니다. 업무 시작 전에 별도 보관한 도로 통행 정보와 기준 팩을 확인하세요.")
+    numbers = "접수번호·부과번호·목록 갱신본 번호" if "receipt" in skip else "목록 갱신본 번호"
+    lines.append(f"백업 뒤에 이미 나간 번호와 겹치지 않게 {numbers}를 1,000개 넘게 건너뜁니다. 번호가 중간에 비는 것은 정상입니다. "
+                 "이미 보낸 날짜의 목록은 배정을 다시 확정해 새 QR로 보내세요.")
+    lines.append("백업 뒤에 받은 결과 파일(.dgr)과 사진 파일(.dgp)을 모두 다시 올리세요(이미 있는 기록은 건너뜀). "
+                 "백업 뒤에 발급한 현장 업무 QR의 결과 파일은 받을 수 없으니 접수 상세의 [수거 처리]에 직접 입력하세요.")
     return lines
 
 

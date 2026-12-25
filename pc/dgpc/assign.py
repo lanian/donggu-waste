@@ -10,7 +10,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 
 import dgproto as P
-from dgpc import dispatch_review, privacy as _pv, route_depots as DP
+from dgpc import dispatch_review, peer_numbers, privacy as _pv, route_depots as DP
 from dgpc.core import KST, StaleError, UserError, _chunks, _date_ok, _int_clamp, _num, audit, get_setting, now, one, require_current_crew, rows, today_kst, tx
 from dgpc.derive import FINAL, derive, request_round_unit, restore_unassigned_status
 from dgpc.devices import device_ready, list_crews, pc_key
@@ -198,10 +198,10 @@ def history_for_view(history, stops, waypoints, current_road):
 
 
 def _write_batch(con, cid: str, work_date: str, stops: list[dict], extra: dict | None = None, action: str = "CONFIRM", *, history=None) -> dict:
-    """팀의 그날 배정 새 버전(assign_ver = 지난 최대 + 1)을 만들고 이전 버전은 SUPERSEDED. 트랜잭션은 호출하는 쪽."""
+    """팀의 그날 배정 새 버전(assign_ver = 지난 최대 + 1, 백업에서 복원한 뒤 처음이면 건너뛴 번호)을 만들고 이전 버전은 SUPERSEDED. 트랜잭션은 호출하는 쪽."""
     crew_name = require_current_crew(con, cid)["name"]
     _check_fixed_crew(con, cid, stops)
-    prev = one(con, "SELECT MAX(assign_ver) AS v FROM assignment_batch WHERE crew_id=? AND work_date=?", (cid, work_date))["v"] or 0
+    version = peer_numbers.next_list_version(con, cid, work_date)
     con.execute("UPDATE assignment_batch SET status='SUPERSEDED' WHERE crew_id=? AND work_date=? AND status='ACTIVE'", (cid, work_date))
     bid = str(uuid.uuid4())
     clean = [_clean_stop(x) for x in stops]
@@ -229,14 +229,14 @@ def _write_batch(con, cid: str, work_date: str, stops: list[dict], extra: dict |
         elif history.get('final_unload'):
             route_record = {'route_history': history}
     con.execute("INSERT INTO assignment_batch (id, crew_id, work_date, assign_ver, status, route_json, created_at) VALUES (?,?,?,?,'ACTIVE',?,?)",
-                (bid, cid, work_date, prev + 1, json.dumps(route_record, ensure_ascii=False), now()))
+                (bid, cid, work_date, version, json.dumps(route_record, ensure_ascii=False), now()))
     for i, st in enumerate(clean, 1):
         con.execute("INSERT INTO assignment_stop VALUES (?,?,?,?)", (bid, st["request_id"], i, st["eta"] or None))
         con.execute("INSERT INTO active_assignment VALUES (?,?) ON CONFLICT(request_id) DO UPDATE SET batch_id=excluded.batch_id", (st["request_id"], bid))
         con.execute("UPDATE request SET status=CASE WHEN status IN ('RECEIVED','PARTIAL','NOT_COLLECTED','ON_HOLD') THEN 'ASSIGNED' ELSE status END, planned_date=?, updated_at=? WHERE id=?",
                     (work_date, now(), st["request_id"]))
-    audit(con, "batch", bid, action, {"crew": crew_name, "date": work_date, "ver": prev + 1, "n": len(clean), **(extra or {})})
-    return {"batch_id": bid, "crew_id": cid, "assign_ver": prev + 1, "count": len(clean)}
+    audit(con, "batch", bid, action, {"crew": crew_name, "date": work_date, "ver": version, "n": len(clean), **(extra or {})})
+    return {"batch_id": bid, "crew_id": cid, "assign_ver": version, "count": len(clean)}
 
 
 def _check_fixed_crew(con, cid, stops):

@@ -1,6 +1,7 @@
 """서로 연결되지 않은 가상 PC의 발행번호, 종전 휴대폰 번호, 백업 복원을 확인한다."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
+import datetime as dt
 import hashlib
 import json
 import os
@@ -13,7 +14,7 @@ from unittest.mock import patch
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "pc"))
-from dgpc import core, finance, intake, privacy, reports, results, store
+from dgpc import assign, core, devices, finance, intake, peer_numbers, privacy, reports, results, store
 
 NODE_A = "37" * 32
 NODE_B = NODE_A[:-1] + "6"  # 짧은 앞자리만 쓰면 같은 번호가 되는 두 PC
@@ -275,6 +276,164 @@ class PeerNumberTests(unittest.TestCase):
                 allocated.extend([offline, online])
         for field in ("receipt_no", "levy_no"):
             self.assertEqual(len(set(x[field] for x in allocated)), len(allocated))
+
+    # ---- 단독 PC 복원: 백업 뒤에 나간 접수·부과번호와 목록 갱신본 번호를 다시 쓰지 않는다
+    def office(self, con):
+        for name, code in (("가상동", "A1"), ("가상새동", "B2")):
+            con.execute("INSERT INTO dong(id,name,sort,updated_at,code) VALUES(?,?,?,?,?)", (str(uuid.uuid4()), name, 100, core.now(), code))
+        return devices.save_crew(con, {"name": "가상 수거팀"})
+
+    def receive(self, con, dong="가상동"):
+        return intake.create_request(con, {**self.payload, "dong": dong})
+
+    def confirm(self, con, crew, date, *requests):
+        batch, = assign.confirm_plan(con, date, {crew: [{"request_id": r["id"]} for r in requests]})
+        return batch["assign_ver"]
+
+    def later(self, days):
+        return (dt.date.fromisoformat(self.day) + dt.timedelta(days=days)).isoformat()
+
+    def assert_unique(self, issued):
+        for field in ("receipt_no", "levy_no"):
+            self.assertEqual(len({r[field] for r in issued}), len(issued), sorted(r[field] for r in issued))
+
+    def test_solo_restore_skips_past_numbers_and_list_versions_issued_after_the_backup(self):
+        archive, tomorrow = self.root / "solo-skip.bak", self.later(1)
+        with self.database("shop") as con:
+            crew = self.office(con)
+            old = self.receive(con)
+            self.assertEqual(self.confirm(con, crew, self.day, old), 1)
+            store.backup_to(con, archive, PASSWORD)
+            lost = [self.receive(con), self.receive(con), self.receive(con, "가상새동")]
+            self.assertEqual([r["receipt_no"][-4:] for r in lost], ["0002", "0003", "0004"], "복원하지 않은 PC는 하나씩 늘어난다")
+            self.assertEqual([self.confirm(con, crew, self.day, old, lost[0]) for _ in range(3)], [2, 3, 4])
+            self.assertEqual([self.confirm(con, crew, tomorrow, lost[1]) for _ in range(2)], [1, 2])
+        # 같은 자리(지금 DB를 읽을 수 있음)와 새 PC(지금 DB 없음)
+        for target in ("shop", "new-pc"):
+            with self.subTest(target=target):
+                with self.state(target):
+                    skipped = store.restore_from(archive, PASSWORD)["number_skip"]
+                self.assertTrue(all(skipped[k] >= 1000 for k in ("receipt", "levy", "list")), skipped)
+                with self.database(target) as con:
+                    self.assertEqual(core.one(con, "SELECT receipt_no,levy_no FROM request"), {k: old[k] for k in ("receipt_no", "levy_no")})
+                    new = [self.receive(con), self.receive(con), self.receive(con, "가상새동"), self.receive(con, "가상새동")]
+                    self.assert_unique([old, *lost, *new])
+                    serial = lambda r, field: int(r[field].rsplit("-", 1)[1])
+                    self.assertGreater(serial(new[0], "receipt_no"), 1000)
+                    self.assertEqual([serial(r, "receipt_no") - serial(new[0], "receipt_no") for r in new], [0, 1, 2, 3], "한 번만 건너뛴다")
+                    self.assertEqual(serial(new[1], "levy_no") - serial(new[0], "levy_no"), 1)
+                    self.assertGreater(serial(new[2], "levy_no"), 1000, "백업에 없던 동 코드도 건너뛴다")
+                    self.assertEqual(serial(new[3], "levy_no") - serial(new[2], "levy_no"), 1)
+                    self.assertTrue(peer_numbers.valid_levy_no(new[0]["levy_no"]))
+                    self.assertEqual({r["id"] for r in intake.list_requests(con, new[0]["receipt_no"])}, {new[0]["id"]})
+                    versions = [self.confirm(con, crew, self.day, old) for _ in range(2)]
+                    self.assertGreater(versions[0], 1000)
+                    self.assertEqual(versions[1], versions[0] + 1)
+                    self.assertGreater(self.confirm(con, crew, tomorrow, new[0]), 1000, "백업 뒤에 처음 만든 날짜의 목록도 더 큰 번호")
+                    self.assertEqual(self.confirm(con, crew, self.later(40), new[1]), 1, "먼 뒷날의 목록은 1부터")
+                    self.assertEqual(peer_numbers.next_receipt_no(con, tomorrow.replace("-", "")), f"DG-{tomorrow.replace('-', '')}-0001", "복원한 다음 날은 1번부터")
+                    self.assertTrue(peer_numbers.next_levy_no(con, str(int(self.year) + 1), "A1").endswith("-00001"))
+
+    def test_repeated_solo_restores_never_reissue_numbers(self):
+        first, second = self.root / "first.bak", self.root / "second.bak"
+        clock = dt.datetime.now(dt.timezone.utc)
+        with self.database("origin") as con:
+            crew = self.office(con)
+            old = self.receive(con)
+            store.backup_to(con, first, PASSWORD)
+            issued, versions = [old, self.receive(con)], [self.confirm(con, crew, self.day, old)]
+
+        def restore(target, archive, minutes):
+            with self.state(target), patch.object(peer_numbers, "_utc_now", return_value=clock + dt.timedelta(minutes=minutes)):
+                store.restore_from(archive, PASSWORD)
+
+        def work(target, count=3):
+            with self.database(target) as con:
+                issued.extend(self.receive(con) for _ in range(count))
+                versions.append(self.confirm(con, crew, self.day, old))
+                if target == "pc2" and not second.exists():
+                    store.backup_to(con, second, PASSWORD)
+                    issued.append(self.receive(con))
+                    versions.append(self.confirm(con, crew, self.day, old))
+        # 같은 백업을 새 PC 두 대에 차례로(앞 복원본의 번호를 알 길이 없음), 복원본의 백업을 다시, 같은 자리에 같은 백업·더 옛 백업을 연달아
+        for target, archive, minutes in (("pc2", first, 1), ("pc3", first, 31), ("pc4", second, 61), ("pc4", second, 61), ("pc4", first, 61)):
+            restore(target, archive, minutes)
+            work(target)
+        self.assert_unique(issued)
+        self.assertEqual(len(set(versions)), len(versions), versions)
+
+    def test_restore_over_a_readable_database_skips_past_every_number_it_issued(self):
+        """백업 뒤 한꺼번에 많이 접수해 기본으로 건너뛰는 수를 넘었어도, 지금 DB에 남은 번호는 정확히 피한다."""
+        archive = self.root / "bulk.bak"
+        with self.database("bulk") as con:
+            crew = self.office(con)
+            old = self.receive(con)
+            store.backup_to(con, archive, PASSWORD)
+            bulk = self.receive(con)
+            con.execute("UPDATE request SET receipt_no=?,levy_no=? WHERE id=?",
+                        (bulk["receipt_no"][:-4] + "7000", bulk["levy_no"][:-5] + "07000", bulk["id"]))
+            self.confirm(con, crew, self.day, old)
+            con.execute("UPDATE assignment_batch SET assign_ver=7000")
+        for _ in range(2):  # 번호를 내기 전에 같은 백업을 한 번 더 복원해도 잊지 않는다
+            with self.state("bulk"):
+                store.restore_from(archive, PASSWORD)
+        with self.database("bulk") as con:
+            new = self.receive(con)
+            self.assertGreater(int(new["receipt_no"].rsplit("-", 1)[1]), 7000)
+            self.assertGreater(int(new["levy_no"].rsplit("-", 1)[1]), 7000)
+            self.assertGreater(self.confirm(con, crew, self.day, old), 7000)
+
+    def test_failed_intake_after_restore_does_not_lose_the_skip(self):
+        archive = self.root / "rollback.bak"
+        with self.database("rollback") as con:
+            self.office(con)
+            self.receive(con)
+            store.backup_to(con, archive, PASSWORD)
+        with self.state("rollback"):
+            store.restore_from(archive, PASSWORD)
+        with self.database("rollback") as con:
+            with patch.object(intake, "_insert_item", side_effect=ValueError("가상 저장 실패")), self.assertRaisesRegex(ValueError, "가상 저장 실패"):
+                self.receive(con)
+            self.assertGreater(int(self.receive(con)["receipt_no"].rsplit("-", 1)[1]), 1000)
+
+    def test_restoring_a_backup_without_number_tables_still_opens_and_skips(self):
+        """이력·설정 표와 부과번호가 없던 아주 오래된 백업: 원래 접수에는 구조를 올릴 때 늘 붙는 번호, 새 접수부터 건너뛴 번호."""
+        archive, day = self.root / "ancient.bak", self.day.replace("-", "")
+        with patch.object(store, "MIGRATIONS", store.MIGRATIONS[:1]), self.database("ancient") as con:
+            con.executemany("INSERT INTO request(id,receipt_no,name,phone,address,status,received_at,updated_at) VALUES(?,?,?,?,?,'RECEIVED',?,?)",
+                            [(str(uuid.uuid4()), f"DG-{day}-000{n}", "가상 신청인", "01000000000", "가상로 1", core.now(), core.now()) for n in (1, 2)])
+            store.backup_to(con, archive, PASSWORD)
+        old, _ = store.open_backup(archive, PASSWORD)
+        with closing(old):
+            old.execute("DROP INDEX ux_request_levy")
+            old.execute("ALTER TABLE request DROP COLUMN levy_no")
+            for table in ("meta", "audit_log", "assignment_batch"):
+                old.execute(f"DROP TABLE {table}")
+            old.execute("PRAGMA user_version=0")
+        with self.state("ancient-new"):
+            store.restore_from(archive, PASSWORD)
+        with self.database("ancient-new") as con:
+            self.assertEqual([tuple(r) for r in con.execute("SELECT receipt_no,levy_no FROM request ORDER BY receipt_no")],
+                             [(f"DG-{day}-000{n}", f"{self.year}-00-0000{n}") for n in (1, 2)])
+            new = self.receive(con, "")
+            self.assertGreater(int(new["receipt_no"].rsplit("-", 1)[1]), 1000)
+            self.assertGreater(int(new["levy_no"].rsplit("-", 1)[1]), 1000)
+
+    def test_restored_peer_keeps_short_serials_but_skips_list_versions(self):
+        archive = self.root / "peer-list.bak"
+        with self.database("peer-list") as con:
+            crew = self.office(con)
+            self.enroll(con, NODE_A)
+            old = self.receive(con)
+            store.backup_to(con, archive, PASSWORD)
+            self.assertEqual(self.confirm(con, crew, self.day, old), 1)
+        with self.state("peer-list"):
+            self.assertEqual(set(store.restore_from(archive, PASSWORD)["number_skip"]), {"list"})
+        with self.database("peer-list") as con:
+            new = self.receive(con)
+            self.assertTrue(new["receipt_no"].endswith("-0001"), "새 발행처 표시로 이미 구분된다")
+            self.assertTrue(new["levy_no"].endswith("-00001"))
+            self.assertGreater(self.confirm(con, crew, self.day, old), 1000)
 
     def test_restoring_solo_backup_to_peer_keeps_peer_numbering(self):
         archive = self.root / "solo.bak"
