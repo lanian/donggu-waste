@@ -6,6 +6,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "pc"))
 from dgpc import print_html as PH  # noqa: E402
+from dgpc.settings import SETTINGS  # noqa: E402
 from support.checks import ok, passed
 
 
@@ -39,6 +40,16 @@ receipt = PH.receipt_body(request(), CFG, received_date="2026-12-01", printed_at
 ok("R-0001" in receipt and "2026-00001" in receipt and "2026-12-03 14:00~16:00" in receipt and "의자 회전식 의자" in receipt and "6,000원" in receipt,
    "접수증: 접수번호·부과번호·배출일과 약속 시간·품목·금액")
 ok("가상 감면 50% · −3,000원" in receipt and '<td class="big">3,000원</td>' in receipt and "금액 확인 대기" in receipt, "접수증: 감면과 부과 금액, 단가 미확정 품목은 금액 확인 대기")
+ok("가상 납부 안내" in receipt and "납부 기록" not in receipt, "접수증: 납부 기록이 없으면 납부 안내")
+paid = {n: PH.receipt_body(request(payment={**request()["payment"], "paid": n}), CFG, received_date="", printed_at="") for n in (0, 1000, 3000, 5000)}
+ok(paid[0] == PH.receipt_body(request(), CFG, received_date="", printed_at="") and "납부 기록</th><td>1,000원" in paid[1000] and "가상 납부 안내" in paid[1000],
+   "접수증: 일부만 냈으면 납부 기록과 납부 안내를 함께")
+ok(all("더 내실 금액 없음" in paid[n] and "가상 납부 안내" not in paid[n] and "납부 영수증이 아닙니다" in paid[n] for n in (3000, 5000)), "접수증: 다 냈으면 납부 안내 대신 더 내실 금액 없음")
+free = PH.receipt_body(request(payment={**request()["payment"], "levied": 0}), CFG, received_date="", printed_at="")
+ok("더 내실 금액 없음" in free and "납부 기록" not in free, "접수증: 전액 감면이면 낼 금액이 없다고 적음")
+pending = PH.receipt_body(request(payment={"calculated": None, "reduction_label": None, "reduction_rate": 0, "reduction": 0, "levied": None, "paid": 3000}), CFG, received_date="", printed_at="")
+ok("납부 기록</th><td>3,000원" in pending and "가상 납부 안내" in pending and "더 내실" not in pending, "접수증: 금액이 확정되지 않았으면 다 냈다고 적지 않음")
+ok("이 표지" not in SETTINGS["disposal_guide"].default and "배출 표지를 물건에" in SETTINGS["disposal_guide"].default, "배출 안내 기본 문구: 접수증·문자에서도 무엇을 붙일지 알 수 있게")
 ok("취소된 품목" not in receipt, "접수증: 확인 수량이 0인 품목은 뺀다")
 ok(not any(p in receipt for p in (NAME, PHONE, ADDRESS)) and SPOT in receipt, "접수증: 이름·연락처·주소는 담지 않고 배출 위치 안내만")
 bare = request(levy_no=None, planned_date=None, appt_start=None, appt_end=None, dong=None, spot_note=None,

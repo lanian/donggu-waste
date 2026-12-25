@@ -159,7 +159,7 @@ class ReportsTest(unittest.TestCase):
         self.assertEqual(report["totals"]["reduction"], 3000)
         self.assertEqual(report["totals"]["levied"], 3000)
         self.assertEqual(report["totals"]["amount_pending"], 1)
-        for term in ("현재", "누적", "수거 예정일", "작업일", "납부일"):
+        for term in ("현재", "누적", "수거 예정일", "작업일", "납부일", "금액 확인 대기 접수는 계산·감면·부과 금액에서 빠지고"):
             self.assertIn(term, report["source_note"])
         self.assertLess(abs((dt.datetime.now(KST).replace(tzinfo=None) - dt.datetime.strptime(report["generated_at"], "%Y-%m-%d %H:%M")).total_seconds()), 120)
 

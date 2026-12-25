@@ -19,7 +19,7 @@ from typing import Any, Callable
 # 문구 기본값 (설정 화면에서 바꾸기 전)
 PAYMENT_GUIDE_DEFAULT = "부과 금액은 수거 전까지 가상계좌 또는 현장 카드로 내 주세요. 납부 방법·기한은 담당 부서에 확인하세요."
 CONTACT_PLACEHOLDER = "동구청 청소 담당 부서 (전화번호는 설정에서 입력)"
-DISPOSAL_GUIDE_DEFAULT = "수거일 아침 7시까지 집 앞(공동주택은 관리사무소가 정한 곳)에 내놓고, 이 표지를 물건에 붙여 주세요."
+DISPOSAL_GUIDE_DEFAULT = "수거일 아침 7시까지 집 앞(공동주택은 관리사무소가 정한 곳)에 내놓고, 배출 표지를 물건에 붙여 주세요."
 DEPOT_DEFAULT = {"lat": 35.1462, "lon": 126.9233, "label": "차고지(기본값: 동구청 부근)"}
 # 외부 서비스 승인키(v0.11): meta 에는 "ext_" + 이름으로 둔다
 EXTERNAL_KEYS = {"juso_search_key": "주소 검색 승인키", "juso_coord_key": "좌표 승인키", "kakao_rest_key": "카카오모빌리티 REST 키", "vworld_api_key": "VWorld API 키"}

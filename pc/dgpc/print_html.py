@@ -44,18 +44,21 @@ def doc(title: str, body: str, cls: str = "") -> str:
 
 
 def receipt_body(r: dict, cfg: dict, *, received_date: str, printed_at: str) -> str:
-    """접수증(신청인 보관용): 접수번호·부과번호·품목·금액(계산→감면→부과)·배출일·배출 장소 안내·문의처. 이름·연락처·주소는 담지 않는다."""
+    """접수증(신청인 보관용): 접수번호·부과번호·품목·금액(계산→감면→부과)·납부 기록·배출일·배출 장소 안내·문의처. 이름·연락처·주소는 담지 않는다."""
     st, ps = r["state"], r["payment"]
     items = "".join(f'<tr><td>{e(l["name"])} {e(l["spec"])}</td><td class="r">{l["qty_confirmed"]}{e(l["unit_label"])}</td>'
                     f'<td class="r">{won(l["price"] * l["qty_confirmed"]) if l["price"] is not None else "금액 확인 대기"}</td></tr>' for l in st["lines"] if l["qty_confirmed"])
     appt = f' {r["appt_start"]}~{r["appt_end"] or ""}' if r["appt_start"] else ""
+    paid, levied = ps.get("paid") or 0, ps["levied"]
+    pay = ((f'<tr><th>납부 기록</th><td>{won(paid)}</td></tr>' if paid else "")
+           + f'<tr><th>납부 안내</th><td>{"더 내실 금액 없음" if levied is not None and paid >= levied else e(cfg["payment_guide"])}</td></tr>')
     red = (f'<tr><th>감면</th><td>{e(ps["reduction_label"] or "")} {ps["reduction_rate"]}% · −{won(ps["reduction"])}</td></tr>') if ps["reduction_rate"] else ""
     return f"""<section class="receipt"><h1>대형폐기물 배출 접수증 <small>(신청인 보관용)</small></h1>
 <table class="kv"><tr><th>접수번호</th><td class="big">{e(r["receipt_no"])}</td></tr><tr><th>부과번호</th><td>{e(r.get("levy_no") or "")}</td></tr>
 <tr><th>접수일</th><td>{e(received_date or "")}</td></tr><tr><th>배출일(수거 예정일)</th><td class="big">{e(r["planned_date"] or "미정 (정해지면 안내)")}{e(appt)}</td></tr>
 <tr><th>행정동</th><td>{e(r["dong"] or "")}</td></tr><tr><th>배출 위치</th><td>{e(r["spot_note"] or "")}</td></tr></table>
 <h2>품목</h2><table><thead><tr><th>품목·규격</th><th>수량</th><th>금액</th></tr></thead><tbody>{items}</tbody></table>
-<table class="kv"><tr><th>계산 금액</th><td>{won(ps["calculated"])}</td></tr>{red}<tr><th>부과 금액</th><td class="big">{won(ps["levied"])}</td></tr><tr><th>납부 안내</th><td>{e(cfg["payment_guide"])}</td></tr></table>
+<table class="kv"><tr><th>계산 금액</th><td>{won(ps["calculated"])}</td></tr>{red}<tr><th>부과 금액</th><td class="big">{won(levied)}</td></tr>{pay}</table>
 <h2>배출 장소 안내</h2><p>{e(cfg["disposal_guide"])}</p><h2>문의처</h2><p>{e(cfg["contact_info"])}</p>
 <p class="foot">출력 {printed_at} · 금액 확인 대기 품목이 있으면 확정 뒤 안내합니다. 이 접수증은 납부 영수증이 아닙니다.</p></section>"""
 
