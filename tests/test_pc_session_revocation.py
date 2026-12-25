@@ -25,7 +25,7 @@ import zlib
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "pc"))
-from dgpc import server as SV, service as S, store  # noqa: E402
+from dgpc import server as SV, service as S, store, users as U  # noqa: E402
 import dgproto as P  # noqa: E402
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM  # noqa: E402
 
@@ -233,6 +233,32 @@ class SessionRevocationTest(SessionHTTPTestCase):
         self.assertEqual((status, body.get("must_change")), (403, True), "바꾸기 전에는 계속 막혀 있다")
         self.assertEqual(self.post("password", {"old": temporary, "password": "session-changed-test-123"}, cookie)[0], 200)
         self.assertNotEqual(self.post("requests", {}, cookie)[0], 403)
+
+    def test_easy_passwords_are_refused_when_a_password_is_set(self):
+        """같은 글자를 되풀이했거나 아이디가 들어간 비밀번호는 새로 정할 수 없다. 이미 쓰는 비밀번호로는 계속 로그인한다."""
+        def new_user(username, password):
+            return self.post("users", {"username": username, "password": password, "display_name": "가상 담당", "role": "INTAKE"}, self.admin_cookie)
+        cookie = self.login("session_worker", "session-worker-test-123")
+        own = lambda password: self.post("password", {"old": "session-worker-test-123", "password": password}, cookie)
+        reset = lambda password: self.post(f"users/{self.worker_id}/password", {"password": password}, self.admin_cookie)
+        for password in ("1111111111", "aaaaaaaaaaaa", "1212121212", "aAaAaAaAaA"):
+            for name, send in (("새 계정", lambda pw: new_user("easy_user", pw)), ("본인 변경", own), ("관리자 재설정", reset)):
+                with self.subTest(name=name, password=password):
+                    status, body, _ = send(password)
+                    self.assertEqual(status, 400, body)
+                    self.assertIn("같은 글자", body["error"])
+        for name, send, password in (("새 계정", lambda pw: new_user("easy_user", pw), "2026-easy_user"),
+                                     ("본인 변경", own, "SESSION_WORKER-2026"), ("관리자 재설정", reset, "x-session_worker")):
+            with self.subTest(name=name, password=password):
+                status, body, _ = send(password)
+                self.assertEqual(status, 400, body)
+                self.assertIn("아이디", body["error"])
+                self.assertNotIn(password, body["error"])
+        self.assertEqual(new_user("easy_user", "olive-river-2026")[0], 200)
+        # 규칙이 생기기 전에 정한 비밀번호는 다음에 바꿀 때까지 그대로 쓴다.
+        salt = bytes(16)
+        self.con.execute("UPDATE app_user SET pw_salt=?, pw_hash=? WHERE id=?", (salt.hex(), U._pw_hash("1111111111", salt), self.worker_id))
+        self.assertTrue(self.login("session_worker", "1111111111"))
 
     def test_login_failure_typed_with_capital_letters_is_recorded_under_that_account(self):
         # 로그인은 아이디의 대소문자를 가리지 않는다. 실패 기록도 같은 계정으로 남아야 관리자가 그 계정의 시도를 본다.

@@ -499,7 +499,7 @@ def defect6_setup_loopback_only(directory: Path):
             except urllib.error.HTTPError as error:
                 return error.code, json.loads(error.read())
 
-        body = {"username": "admin", "display_name": "가상 관리자", "password": "first-admin-pass-01"}
+        body = {"username": "admin", "display_name": "가상 관리자", "password": "first-manager-pass-01"}
         for handler, expected in ((Remote, 403), (SV.Handler, 200)):
             srv = SV.Server(("127.0.0.1", port), handler)
             servers.append(srv)

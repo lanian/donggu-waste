@@ -11,6 +11,7 @@ function screenMe() {
     me.must_change ? h('div', { class: 'card notice warn' }, '관리자가 정한 임시 비밀번호입니다. 업무를 시작하기 전에 새 비밀번호로 바꿔 주세요.') : null,
     h('div', { class: 'card', style: 'max-width:460px' }, h('dl', { class: 'kv' }, h('dt', {}, '아이디'), h('dd', {}, me.username), h('dt', {}, '이름'), h('dd', {}, me.display_name), h('dt', {}, '역할'), h('dd', {}, me.role_label)),
       h('label', { class: 'f' }, '현재 비밀번호', old), h('label', { class: 'f' }, '새 비밀번호 (10자 이상)', pw), h('label', { class: 'f' }, '새 비밀번호 확인', pw2),
+      h('p', { class: 'muted small' }, '아이디가 들어간 비밀번호와 같은 글자를 되풀이한 비밀번호는 쓸 수 없습니다.'),
       btn('비밀번호 바꾸기', wrap(async () => {
         if (pw.value !== pw2.value) throw new Error('두 번 입력한 비밀번호가 다릅니다.');
         await post('password', { old: old.value, password: pw.value }); toast('바꿨습니다'); const next = me.role === 'DONG' ? '#/dongs' : '#/requests'; setBoot(null); go(next); render();

@@ -18,9 +18,12 @@ def main():
             desk = pc.new_page()
             desk.goto(office)
             desk.get_by_label("이름", exact=True).fill("시험 관리자")
-            for label in ("비밀번호", "비밀번호 확인"):
-                desk.get_by_label(label, exact=True).fill("synthetic-paper-password")
-            desk.get_by_role("button", name="관리자 계정 만들기").click()
+            for password, refused in (("1111111111", "같은 글자"), ("admin-2026-paper", "아이디"), ("synthetic-paper-password", "")):
+                for label in ("비밀번호", "비밀번호 확인"):
+                    desk.get_by_label(label, exact=True).fill(password)
+                desk.get_by_role("button", name="관리자 계정 만들기").click()
+                if refused:
+                    expect(desk.locator(".login .err")).to_contain_text(refused)
             expect(desk).to_have_url(office + "#/settings/start")
             desk.get_by_text("수거팀 추가·수정", exact=True).click()
             desk.get_by_label("새 팀 이름").fill("종이 시험팀")
@@ -50,9 +53,17 @@ def main():
             assert len(re.findall(rb"/Type\s*/Page\b", pdf)) == 1 + (parts.count() + 5) // 6
             phone = mobile.new_page()
             phone.goto(pwa)
-            phone.get_by_label("새 PIN", exact=True).fill(PIN)
-            phone.get_by_label("새 PIN 한 번 더").fill(PIN)
-            phone.get_by_role("button", name="PIN 설정").click()
+            # 쉬운 PIN은 막지 않고 한 번 묻는다. 다시 정하면 묻지 않는다.
+            for pin in ("123456", PIN):
+                phone.get_by_label("새 PIN", exact=True).fill(pin)
+                phone.get_by_label("새 PIN 한 번 더").fill(pin)
+                phone.get_by_role("button", name="PIN 설정").click()
+                if pin != PIN:
+                    warning = phone.get_by_role("dialog", name="쉬운 PIN입니다")
+                    expect(warning.get_by_role("button", name="이 PIN 그대로 사용")).to_be_visible()
+                    warning.get_by_role("button", name="취소", exact=True).click()
+                    expect(phone.get_by_role("button", name="PIN 설정")).to_be_enabled()
+            expect(phone.get_by_text("기관 업무폰이면", exact=False)).to_contain_text("기기 등록")
             entry = phone.get_by_role("button", name="종이 배차표에서 목록 받기", exact=True)
             expect(entry).to_be_visible()
             install_camera(phone)

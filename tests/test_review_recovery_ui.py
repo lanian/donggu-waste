@@ -23,7 +23,7 @@ class RecoveryUI(unittest.TestCase):
         url = self.enterContext(pc_server())
         p = self.page
         p.set_viewport_size({"width": 1366, "height": 768})
-        api(self.context, url, "setup", {"username": "owner", "display_name": "가상 사용자", "password": "test-only-owner-8231"})
+        api(self.context, url, "setup", {"username": "owner", "display_name": "가상 사용자", "password": "test-only-master-8231"})
         fee = next(x for x in json.loads((ROOT / "data/fee_table.json").read_text("utf8"))["rows"] if x["status"] == "CONFIRMED")
         request = api(self.context, url, "requests", {"name": "가상배출", "address": "미지정 시험로", "dong": "",
             "phone": "01000001000", "items": [{"fee_rate_id": fee["id"], "qty": 1}]})

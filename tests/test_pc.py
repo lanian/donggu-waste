@@ -568,7 +568,7 @@ def v10():
     con = store.connect(create=True)
     S.ensure_pc_keys(con)
     S.ACTOR.set("admin")
-    S.create_user(con, "admin", "관리자", "ADMIN", "admin-pass-001")
+    S.create_user(con, "admin", "관리자", "ADMIN", "manager-pass-001")
     S.create_user(con, "kim", "김접수", "INTAKE", "intake-pass-01")
     S.create_user(con, "boss", "가상 팀장", "LEAD", "lead-pass-0001")
     fee = {r["name"] + "|" + r["spec"]: r["id"] for r in S.FEE_TABLE["rows"]}
@@ -887,7 +887,7 @@ def v11():
     con = store.connect(create=True)
     S.ensure_pc_keys(con)
     S.ACTOR.set("admin")
-    for u, n_, r_, pw in (("admin", "관리자", "ADMIN", "admin-pass-001"), ("kim", "김접수", "INTAKE", "intake-pass-01"), ("boss", "가상 팀장", "LEAD", "lead-pass-0001")):
+    for u, n_, r_, pw in (("admin", "관리자", "ADMIN", "manager-pass-001"), ("kim", "김접수", "INTAKE", "intake-pass-01"), ("boss", "가상 팀장", "LEAD", "lead-pass-0001")):
         S.create_user(con, u, n_, r_, pw)
     fee = {r["name"] + "|" + r["spec"]: r["id"] for r in S.FEE_TABLE["rows"]}
     chair, wardrobe = fee["의자|고정식 의자"], fee["장롱|120cm 이상 1쪽당"]

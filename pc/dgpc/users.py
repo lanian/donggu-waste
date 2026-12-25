@@ -18,9 +18,15 @@ def _pw_hash(pw: str, salt: bytes) -> str:
     return _hl.scrypt(pw.encode(), salt=salt, n=2 ** 14, r=8, p=1).hex()
 
 
-def _check_pw_rules(pw: str):
+def _check_pw_rules(pw: str, username: str = ""):
+    """새로 정하는 비밀번호의 규칙. 로그인에는 쓰지 않으므로 전에 정한 비밀번호는 다음에 바꿀 때까지 그대로 쓴다."""
     if len(pw or "") < 10:
         raise UserError("비밀번호는 10자 이상으로 정해 주세요.")
+    low = pw.lower()
+    if len(set(low)) < 3:  # 1111111111, 1212121212
+        raise UserError("같은 글자를 되풀이한 비밀번호는 쓸 수 없습니다. 여러 글자를 섞어 주세요.")
+    if username and username.lower() in low:
+        raise UserError("아이디가 들어간 비밀번호는 쓸 수 없습니다. 다른 비밀번호로 정해 주세요.")
 
 
 def users_exist(con) -> bool:
@@ -51,7 +57,7 @@ def create_user(con, username: str, display_name: str, role: str, password: str,
         raise UserError("역할을 골라 주세요.")
     if not (display_name or "").strip():
         raise UserError("이름을 적어 주세요.")
-    _check_pw_rules(password)
+    _check_pw_rules(password, username)
     if one(con, "SELECT 1 AS x FROM app_user WHERE username=?", (username,)):
         raise UserError("이미 있는 아이디입니다.")
     dongs = _validated_dongs(con, dong_ids, required=True) if role == "DONG" else []
@@ -168,10 +174,10 @@ _ADMIN_RESET = object()  # 요청 본문의 null(None)이 '확인 생략'으로 
 
 def set_password(con, uid: str, password: str, must_change: bool = False, old=_ADMIN_RESET):
     """본인 변경은 old(현재 비밀번호)를 반드시 넘긴다. 관리자 재설정·관리 명령만 old 없이 부른다."""
-    _check_pw_rules(password)
     u = one(con, "SELECT * FROM app_user WHERE id=?", (uid,))
     if not u:
         raise UserError("사용자를 찾을 수 없습니다.")
+    _check_pw_rules(password, u["username"])
     if old is not _ADMIN_RESET:
         if not isinstance(old, str) or not _hmac.compare_digest(_pw_hash(old, bytes.fromhex(u["pw_salt"])), u["pw_hash"]):
             raise UserError("현재 비밀번호가 맞지 않습니다.")

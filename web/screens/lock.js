@@ -2,7 +2,8 @@
 import * as B from '../backup.js';
 import * as BIO from '../bio.js';
 import * as S from '../store.js';
-import { afterUnlock, appLogo, btn, errMsg, go, h, isIOS, loadState, msgBox, pendingPhotos, render, say } from '../core.js';
+import { easyPin } from '../field.js';
+import { afterUnlock, appLogo, ask, btn, errMsg, go, h, isIOS, loadState, msgBox, pendingPhotos, render, say } from '../core.js';
 import { runningAsApp } from '../widgets.js';
 
 function screenSetup() {
@@ -18,6 +19,8 @@ function screenSetup() {
   const ok = btn('PIN 설정', async () => {
     if (!/^\d{6,}$/.test(p1.value)) return bad(p1, '숫자 6자리 이상으로 정해 주세요.');
     if (p1.value !== p2.value) return bad(p2, '두 번 입력한 PIN이 다릅니다.');
+    bad(null, '');
+    if (easyPin(p1.value) && !(await ask('같은 숫자나 이어지는 숫자는 휴대폰을 잃어버렸을 때 쉽게 맞힐 수 있습니다. 다른 PIN으로 정하는 것이 안전합니다.', '이 PIN 그대로 사용', { title: '쉬운 PIN입니다' }))) return p1.focus();
     ok.disabled = true; bad(null, '설정 중…');
     try {
       await S.setupPin(p1.value);

@@ -213,7 +213,7 @@ async function screenSettings() {
 
   const linkCard = card('이 휴대폰 연결',
     btn('배차와 현장 기록', () => go('#/guest-list'), 'big'),
-    solo ? null : h('p', { class: 'small' }, '기기 등록은 선택입니다. 현장 업무 QR로 배차와 결과 파일을 주고받을 수 있습니다.'),
+    solo ? null : h('p', { class: 'small' }, '기기 등록은 선택입니다. 현장 업무 QR로 배차와 결과 파일을 주고받을 수 있습니다. 기관 업무폰은 등록해 두어야 잃어버렸을 때 PC에서 [분실 처리]로 막을 수 있습니다.'),
     solo ? null : btn('기기 등록', () => go('#/register'), 'big'),
     btn('사용 방식 바꾸기', async () => {
       if (st.requests.length || st.daylist || st.events.length) return toast('자료가 있어 바꿀 수 없습니다. 백업·정리 후 바꿔 주세요.', 'bad');

@@ -88,7 +88,7 @@ class CrewDeleteTests(unittest.TestCase):
         crew = self.team()
         dong = area.save_dong(self.con, {"name": "가상 담당동", "crew_id": crew,
             "depot": {"label": "가상 차고지", "lat": 35.15, "lon": 126.91}})
-        user = S.create_user(self.con, "crew-fixture", "가상 대원", "FIELD", "crew-fixture-password", crew_id=crew)
+        user = S.create_user(self.con, "crew-fixture", "가상 대원", "FIELD", "team-fixture-password", crew_id=crew)
         S.save_pilot(self.con, {"crew_id": crew})
         with self.assertRaisesRegex(C.UserError, "행정동"):
             self.delete(crew)
