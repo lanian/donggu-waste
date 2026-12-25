@@ -1191,6 +1191,12 @@ def run():
         expect(tb).to_contain_text("배출 표지")
         expect(tb).to_contain_text("접수증")
         ok("가상하나" not in tb.inner_text(), "접속기록: 상세·목록·출력(접수증·배출 표지) 기록, 작업별 거르기 (내용·검색어 없음)")
+        page.get_by_label("작업", exact=True).select_option("LIST")
+        expect(tb).to_contain_text("전체")
+        quiet(page)
+        page.screenshot(path=SHOTS / "pc_23_access.png")
+        codes = {m for t in tb.locator("td.detail").all_inner_texts() for m in re.findall(r"[a-z_0-9]+=", t)}
+        ok(not codes, f"접속기록의 조건에 내부 이름이 그대로 보이지 않음 {sorted(codes)}")
         page.get_by_label("작업", exact=True).select_option("")
         page.get_by_role("button", name="빠른 무결성 검사").click()
         expect(page.get_by_text("빠른 무결성 검사 정상")).to_be_visible()
@@ -1273,6 +1279,17 @@ def run():
         page.screenshot(path=SHOTS / "pc_11_users.png", full_page=True)
         ok(page.locator("table.audit tr", has_text="등록").count() >= 1 and page.locator("table.audit tr", has_text="수정").count() >= 1,
            "사용자·변경 이력: 접수 담당자 추가, 작업자(admin)별 등록·수정 이력 표시")
+        raw = set()
+        audit = page.locator(".card", has=page.get_by_role("heading", name="변경 이력", exact=True))
+        pg = audit.locator(".pager .pg")
+        pages = int(re.search(r"/ ([0-9]+)쪽", pg.inner_text())[1])
+        for n in range(1, pages + 1):  # 이 시험에서 남은 이력 전부: 대상·작업·내용의 이름이 내부 코드 그대로가 아닌지
+            expect(pg).to_have_text(f"{n} / {pages}쪽")
+            for what, act, detail in audit.locator("table.audit tbody tr").evaluate_all("rs => rs.map((r) => [2, 3, 5].map((i) => r.cells[i]?.textContent || ''))"):
+                raw |= {x for x in (what, act) if re.search("[a-z]_|[A-Z]_|^[A-Za-z]+$", x)} | set(re.findall(r'(?:^| · |: |")([a-z][a-z_0-9]*)"?:', detail))
+            if n < pages:
+                audit.get_by_role("button", name="다음 ›").click()
+        ok(not raw, f"변경 이력에 내부 코드가 그대로 보이지 않음 {sorted(raw)}")
         ok(not errors, "화면 스크립트 오류 없음" + (": " + "; ".join(errors) if errors else ""))
         b.close()
 

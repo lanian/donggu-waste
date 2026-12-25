@@ -1,6 +1,12 @@
 // PC 화면: 개인정보 접속기록
-import { ACCESS, api, boot, btn, cell, chip, download, grid, gridbar, h, kst, pagehead, post, render, runJob, searchbox, sortable, toast, wrap } from '../core.js';
+import { ACCESS, PAY, STATUS, api, boot, btn, cell, chip, download, grid, gridbar, h, kst, pagehead, post, render, runJob, searchbox, sortable, toast, wrap } from '../core.js';
 
+// 저장된 조건(이름=값&…)을 보여 줄 때만 우리말로 바꾼다. 저장 글자는 무결성 해시에 들어가므로 그대로 둔다.
+const COND = { date: '날짜', date_field: '기간 기준', date_from: '시작', date_to: '끝', status: '상태', crew: '수거팀', dong: '동', channel: '경로', pay: '수납', quick: '빠른 조회', sort: '정렬', dir: '차례', sort2: '2차 정렬', dir2: '2차 차례', page: '쪽', size: '한 쪽 건수', q: '검색어' };
+const COND_VALUE = { OPEN: '미완료 전체', NON_CANCELLED: '취소 제외', ALL: '전체', TODAY: '오늘 예정', OVERDUE: '지난 예정일 미처리', NODATE: '예정일 없음', NOLOC: '위치 없음', FEE: '금액 확인 대기', UNASSIGNED: '미배정', REFUND: '환불 필요', FIELD: '현장 접수 확인',
+  planned: '예정일', received: '접수일', asc: '오름차순', desc: '내림차순', receipt_no: '접수번호', planned_date: '예정일', received_at: '접수일', name: '이름', dong: '동', status: '상태', channel: '경로', address: '주소' };
+const condition = (raw) => String(raw || '').replace(/(^|&|(?<= ))([a-z_0-9]+)=([^&]*)/g, (all, sep, k, v) => (!COND[k] ? all
+  : `${sep === '&' ? ' · ' : sep}${COND[k]}: ${k === 'crew' ? (boot.crews || []).find((c) => c.id === v)?.name || v.slice(0, 8) : COND_VALUE[v] || STATUS[v] || PAY[v] || v}`));
 async function screenAccess() {
   const s = (screenAccess.s ||= { date_from: boot.today.slice(0, 8) + '01', date_to: boot.today, actor: '', action: '', page: 1 });
   const users = boot.me.role === 'ADMIN' ? await api('users').catch(() => []) : [];
@@ -16,7 +22,7 @@ async function screenAccess() {
     const r = await api(`access?${qs()}&page=${s.page}&size=100`);
     s.page = r.page; info.textContent = r.total.toLocaleString();
     tbody.replaceChildren(...(r.rows.length ? r.rows.map((a) => h('tr', {}, h('td', { class: 'num rn' }, a.id), cell(kst(a.at), a.at, 'nowrap'), h('td', {}, a.actor), h('td', {}, ACCESS[a.action] || a.action),
-      h('td', {}, a.receipt_no ? h('a', { href: `#/request/${a.target}` }, a.receipt_no) : (a.target ? a.target.slice(0, 8) : '')), h('td', { class: 'num' }, a.count ?? ''), h('td', { class: 'detail' }, a.filter), h('td', {}, a.client)))
+      h('td', {}, a.receipt_no ? h('a', { href: `#/request/${a.target}` }, a.receipt_no) : (a.target ? a.target.slice(0, 8) : '')), h('td', { class: 'num' }, a.count ?? ''), h('td', { class: 'detail' }, condition(a.filter)), h('td', {}, a.client)))
       : [h('tr', {}, h('td', { colspan: 8, class: 'muted' }, '기록이 없습니다.'))]));
     pager.replaceChildren(btn('‹ 이전', () => { s.page -= 1; load(); }, 'small', { disabled: r.page <= 1 }), h('span', { class: 'pg' }, `${r.page} / ${r.pages}쪽`), btn('다음 ›', () => { s.page += 1; load(); }, 'small', { disabled: r.page >= r.pages }));
   });

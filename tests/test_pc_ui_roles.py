@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import ast
 import os
 import re
 import sys
@@ -43,5 +44,24 @@ for action, targets in CAN_ROUTES.items():
         ok(target in routes, f"{action}: 서버 경로 {target[0]} {target[1]} 있음")
         ok(can[action] == routes[target] & UI_ROLES,
            f"{action}: 화면 {sorted(can[action])} = 서버 {target[0]} {target[1]} {sorted(routes[target] & UI_ROLES)}")
+
+# 변경 이력: 서버가 남기는 대상·작업마다 화면에 우리말 이름이 있다(없으면 영문 코드가 그대로 보인다). 작업 이름을 만들어 쓰는 곳은 코드에 적힌 글자만 본다.
+def names(table: str) -> set[str]:
+    return set(re.findall(r"(?:^|[{,\s])(\w+): '", re.search(rf"const {table} = \{{(.*?)\}};", src, re.S).group(1)))
+
+
+ENTITIES, ACTIONS = names("ENTITY"), names("ACTION")
+used_entities, used_actions = set(), set()
+for path in sorted((ROOT / "pc" / "dgpc").glob("*.py")):
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        if isinstance(node, ast.Call) and getattr(node.func, "attr", getattr(node.func, "id", "")) == "audit" and len(node.args) >= 4:
+            entity, action = node.args[1], node.args[3]
+            if isinstance(entity, ast.Constant):
+                used_entities.add(entity.value)
+            if not isinstance(action, ast.BinOp):
+                used_actions |= {n.value for n in ast.walk(action) if isinstance(n, ast.Constant) and re.fullmatch(r"[A-Z][A-Z_0-9]+", str(n.value))}
+APPROVAL_STATES = {"APPROVED", "REJECTED"}  # peer_actions 가 작업 이름을 고를 때 쓰는 상태 글자(이력에 남지 않음)
+missing = sorted(used_entities - ENTITIES - set(SV.S.AUDIT_ENTITIES)) + sorted(used_actions - ACTIONS - APPROVAL_STATES)
+ok(len(used_actions) > 50 and not missing, f"변경 이력의 대상·작업에 모두 우리말 이름이 있음 {missing}")
 
 print(f"\n통과 {passed()}개")

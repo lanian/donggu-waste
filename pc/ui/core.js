@@ -511,11 +511,21 @@ const ACTION = { CREATE: '등록', UPDATE: '수정', REORDER: '순서 변경', C
   APPROVE: '승인', REJECT: '반려', DRAFT: '개정안 작성', RESULT: '결과 반영', SOLO: '단독 자료 옮김', EXPORT: '내보내기', LINK_SIMILAR: '유사 품목 적용', UNLINK_SIMILAR: '유사 품목 해제',
   REVISIT_APPT: '재방문 약속', COMPLETE: '완료', REOPEN: '다시 열기', ADD: '추가', CREW: '팀 연결', OVERRIDE: '보정값', PAY: '납부', REFUND: '환불', REFUND_PAY: '지급',
   CARRY: '마감 이월', RESCHEDULE: '예정일 변경', SET_DONG: '동 지정', DELETE: '삭제', PRINT_RECEIPT: '접수증 출력', PRINT_LABEL: '배출 표지 출력', KEYGEN: '백업 키 생성',
-  AUTO_BACKUP: '자동 백업', PURGE_PII: '개인정보 파기', CHECK: '접속기록 점검', VERIFY: '무결성 검사', RECON: '대사 반영', REQUEST: '환불 신청', REDUCTION: '감면 적용', REDUCTION_CLEAR: '감면 해제' };
-// 변경 이력 대상 이름 (서버 service.AUDIT_ENTITIES 와 같음; 화면은 bootstrap 값을 우선)
+  AUTO_BACKUP: '자동 백업', PURGE_PII: '개인정보 파기', CHECK: '접속기록 점검', VERIFY: '무결성 검사', RECON: '대사 반영', REQUEST: '환불 신청', REDUCTION: '감면 적용', REDUCTION_CLEAR: '감면 해제',
+  APPLY: '반영', FINISH: '현장 업무 보류 끝내기', ISSUE: '현장 QR 발급', FIELD_CHECK: '현장 접수 사무실 확인', PHONE_CONFIRM: '휴대폰 입력 확인', EDIT: '배정 고침',
+  VISIT_REMOVED: '방문 빠짐', ROUTE_REVIEW: '노선 다시 확인 필요', LIST_CHANGED: '목록 바뀜', ROUTE_MATRIX: '도로 거리 계산', REVIEW: '검토 기록',
+  RESOLVE_BULK_APPLY: '충돌 한꺼번에 반영', RESOLVE_BULK_REJECT: '충돌 한꺼번에 거부', RETIRE_DUPLICATE: '중복 접수 정리', ARCHIVE: '목록에서 숨김', DONG_SCOPE: '담당 동 변경',
+  DEVICE_APPROVAL_ENROLL: '관리자 OTP 등록', DEVICE_APPROVAL_ROTATE: '관리자 OTP 변경', DEVICE_APPROVAL_RECOVERY_USED: '관리자 OTP 복구 코드 사용',
+  DEVICE_APPROVAL_AUTHORIZE: '수거폰 사용 승인', DEVICE_APPROVAL_THROTTLED: '수거폰 승인 잠김(여러 번 틀림)',
+  RECEIVE: '받음', DISTRIBUTE: '배부', USE: '사용', LINK_MANUAL: '실물 대조 배정', RECONCILE: '배정 다시 맞춤', PRINT_NUMBERED_LABEL: '숫자 배출표 인쇄',
+  VERIFY_FULL: '무결성 전체 검사', DEST2: '두 번째 백업 위치 변경', KEY_SET: '승인키 저장', KEY_CLEAR: '승인키 지움',
+  CONFIGURE: '동기화 설정', DISABLE: '동기화 끔', REMOVE: '연결 지움', AUTO_INTRO_ON: '자동 소개 켬', AUTO_INTRO_OFF: '자동 소개 끔', INTRODUCE: '지점 소개', WITHDRAW_INTRO: '지점 소개 거둠',
+  DISMISS_INTRO: '지점 소개 거절', QUEUE: '요청 보냄', CONFLICT: '충돌', DUPLICATE: '이미 받은 요청', DROP: '요청 정리' };
+// 변경 이력 대상 이름 (서버 service.AUDIT_ENTITIES 에 화면에서만 쓰는 이름을 더한 것; 겹치면 bootstrap 값을 우선)
 const ENTITY = { request: '접수', payment: '수납', batch: '배정', bundle: '목록 전송', import: '결과 가져오기', event: '충돌 처리', photo: '사진', photo_import: '사진 가져오기',
   day: '마감', device: '휴대폰', crew: '수거팀', user: '사용자', backup: '백업', fee: '수수료표', address: '주소 자료', report: '보고서·내보내기', unload: '하차', volume: '적재 보정',
-  dong: '행정동', holiday: '휴무일', settings: '설정', contact: '민원·통화', request_import: '접수 일괄 등록', privacy: '개인정보 파기', access: '접속기록', refund: '환불', revenue: '세입·대사' };
+  dong: '행정동', holiday: '휴무일', settings: '설정', contact: '민원·통화', request_import: '접수 일괄 등록', privacy: '개인정보 파기', access: '접속기록', refund: '환불', revenue: '세입·대사',
+  guest_work: '현장 업무 결과', guest_work_list: '현장 업무 QR', guest_list: '방문 목록 QR', field_intake_file: '현장 접수 파일', label_allocation: '배출표 배정', peer: 'PC 간 동기화', peer_action: '동 간 업무 요청' };
 // 진단 (운영 관리자): DB·사진 크기, 남은 공간, 표별 건수, 예약 작업 마지막 시각(오래되면 빨강)
 const mb = (b) => (b == null ? '—' : b >= 1024 ** 3 ? `${(b / 1024 ** 3).toFixed(2)}GB` : `${(b / 1024 / 1024).toFixed(1)}MB`);
 const kst = (iso) => { if (!iso) return ''; const d = new Date(iso); return isNaN(d) ? iso : d.toLocaleString('ko-KR', { timeZone: 'Asia/Seoul', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }); };

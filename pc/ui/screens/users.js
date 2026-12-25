@@ -1,6 +1,6 @@
 // PC 화면: 내 계정·사용자·변경 이력·진단
 import { BUILTIN_FEES } from '/web/fees-data.js';
-import { ACTION, ENTITY, api, boot, btn, cell, chip, confirmDlg, download, go, grid, h, kst, mb, pagehead, post, prefsControls, render, setBoot, sortable, toast, wrap } from '../core.js';
+import { ACTION, ENTITY, RECON, REFUND_CAUSE, STATUS, api, boot, btn, cell, chip, confirmDlg, download, go, grid, h, kst, mb, pagehead, post, prefsControls, render, setBoot, sortable, toast, wrap } from '../core.js';
 import { purgeLogTable } from '../widgets.js';
 
 function screenMe() {
@@ -24,7 +24,18 @@ const KEY = { crew: '팀', date: '날짜', ver: '갱신본', n: '건수', count:
   rev_no: '개정', effective_from: '시행일', rows: '행', price: '단가', fee_rate_id: '품목', confirmed_by: '확인자', file: '파일', bytes: '크기', start: '시작', end: '끝', amount: '금액',
   kind: '구분', method: '방법', applied: '반영', conflict: '충돌', skipped_duplicate: '중복', stops: '지점', open_items: '미처리', retention_days: '보관 일수', line: '품목 행',
   from: '이전', to: '이후', code: '사유 코드', seq: '회차', carried: '이월', after_close: '마감 후 수정', dong: '동', channel: '경로', pii: '개인정보 포함', refund_needed: '환불 필요', request: '접수', rate: '감면율', proof: '증빙 확인', checker: '확인자', ref: '영수번호', ok: '정상', trigger: '실행',
-  cutoff: '기준일', years: '보유기간(년)', matched: '일치', cause: '사유', fpr: '키 지문', basis: '기준', unit: '단위', deleted: '삭제', dest2_ok: '두 번째 위치', error: '오류', receipt_skip: '접수번호 건너뜀', levy_skip: '부과번호 건너뜀', list_skip: '목록 갱신본 건너뜀' };
+  cutoff: '기준일', years: '보유기간(년)', matched: '일치', cause: '사유', fpr: '키 지문', basis: '기준', unit: '단위', deleted: '삭제', dest2_ok: '두 번째 위치', error: '오류', receipt_skip: '접수번호 건너뜀', levy_skip: '부과번호 건너뜀', list_skip: '목록 갱신본 건너뜀',
+  crew_id: '팀', device_id: '연결 휴대폰', weekdays: '수거 요일', limit: '하루 한도(건)', limit_m3: '하루 한도(m³)', reset_by_admin: '관리자가 재설정', active: '사용', keywords: '주소 낱말', label: '이름', depot: '차고지',
+  dong_id: '동', dong_ids: '담당 동', from_dong_ids: '이전 담당 동', stock_dong_id: '재고 동', scope: '담당 범위', other: '상대 지점', via: '소개한 지점', keep_peer: '남긴 지점', action: '작업', actor: '작업자', entity: '대상',
+  work_date: '수거일', collected_on: '수거일', date_from: '시작', date_to: '끝', from_ver: '이전 버전', req_ver: '접수 버전', fields: '고친 칸', receipt_no: '접수번호', temp_no: '휴대폰 임시번호', origin: '접수한 곳', device: '휴대폰', released: '배정 풀림', was: '이전 상태',
+  approval_required: '팀장 확인 필요', close_secs: '마감에 걸린 시간(초)', intake_secs: '접수에 걸린 시간(초)', failed: '실패', by: '묶은 기준', edit: '고친 방법', matrix_source: '거리 계산', reviewed: '검토 확인', batch: '배정', batch_id: '배정', frames: 'QR 장수', entry_until: '입력 기한',
+  field_intakes: '현장 접수', labels_assigned: '배출표 배정', labels_pending: '배출표 대기', labels_voided: '배출표 무효', photos_expected: '받을 사진', review: '검토 필요', proofs: '확인 기록', number: '번호', automatic: '자동', already: '이미 받음', hash_mismatch: '내용 불일치', recovered: '회수', unexpected: '목록에 없음',
+  account_checked: '계좌 확인', round_unit: '끝수 단위', confirmed: '확인', payment: '수납', import: '가져오기', created: '등록', skipped: '건너뜀', invalid: '오류', region: '지역', days: '일수', files: '파일', replaced: '이전 키',
+  key: '항목', keys: '항목', base_keys: '기존 방식 수치', calls: '요청 수', estimated: '추정한 구간', access_rows: '접속기록 행', audit_rows: '변경 이력 행', incremental: '새 기록만', minute: '시각', before: '이전', after: '이후', renamed_from: '바꾸기 전 이름', record_id: '기록 번호', request_id: '접수', outcome: '결과', from_at: '이전 시각', to_at: '이후 시각',
+  notes: '메모', close_logs: '마감 기록', repaired_requests: '고친 접수', repaired_close_logs: '고친 마감 기록',
+  protected: '개인정보 보호 인쇄', route_positions: '방문 위치 표시', m3: '부피(m³)', kg: '무게(kg)', keep: '남긴 개수', lost: '이 PC에만 남은 접수', reduction: '감면 사유', assignee: '담당자', due_date: '처리 기한', added: '이번 수거', total: '누적 수거', labels_remaining: '남은 배출표', closed_dates: '마감한 날',
+  seq_reused: '순번 겹침', purged: '파기 자료 제외', stored_other: '기타 기록', ignored: '반영하지 않은 기록', unloads: '하차', requests: '접수', events: '기록', photos_recovered: '사진', unloads_applied: '하차', renamed: '바꾼 접수번호', lines_renumbered: '번호를 바꾼 품목 행' };
+const FIELD = { name: '이름', phone: '연락처', address: '주소', spot_note: '상세 위치', memo: '메모', planned_date: '예정일', items: '품목' };  // 이력의 '고친 칸'(값은 남지 않음)
 async function screenUsers() {
   const msg = h('p', { class: 'msg' });
   const users = await api('users');
@@ -71,7 +82,7 @@ async function screenUsers() {
         })())))));
   sortable(utable, { key: 'users', cols: ['text', 'text', 'text', null, 'text', 'date', null] });
   // 변경 이력: 기간·대상·작업자로 거르고 쪽 나눔, 거른 목록 CSV(개인정보 없음)
-  const ents = boot.audit_entities || ENTITY;
+  const ents = { ...ENTITY, ...boot.audit_entities };
   const fEntity = h('select', { 'aria-label': '대상' }, h('option', { value: '' }, '전체 대상'), ...Object.entries(ents).map(([v, t]) => h('option', { value: v }, t)));
   const fFrom = h('input', { type: 'date', value: boot.today, 'aria-label': '기간 시작' }), fTo = h('input', { type: 'date', value: boot.today, 'aria-label': '기간 끝' });
   const fActor = h('select', { 'aria-label': '작업자' }, h('option', { value: '' }, '전체 작업자'), h('option', { value: 'system' }, 'system'), ...users.map((u) => h('option', { value: u.username }, u.username)));
@@ -126,16 +137,30 @@ function summarizeDetail(raw, entity) {
   if (!raw) return '';
   let d; try { d = JSON.parse(raw); } catch { return String(raw).slice(0, 120); }
   if (typeof d !== 'object' || d == null) return String(d);
+  const nameOf = (list, id) => (list || []).find((x) => x.id === id)?.name || String(id).slice(0, 8);
   const val = (k, v) => {
     if (entity === 'numbered_label' && k === 'from' && v === null) return '등록 전';
-    if (v === true) return '예';
+    if (typeof v === 'boolean') return v ? '예' : '아니오';
+    if (k === 'crew_id') return nameOf(boot.crews, v);
+    if (k.endsWith('dong_id')) return nameOf(boot.dongs, v);
+    if (Array.isArray(v)) return v.map((x) => (k.endsWith('dong_ids') || entity === 'dong' ? nameOf(boot.dongs, x) : FIELD[x] || (typeof x === 'object' ? JSON.stringify(x) : x))).join('·').slice(0, 60);
+    if (k === 'depot') return '지정함';
+    if (k === 'action') return ACTION[v] || v;
+    if (k === 'cause') return REFUND_CAUSE[v] || v;
+    if (k === 'origin') return v === 'FIELD' ? '현장' : v;
+    if (entity === 'request' && ['from', 'to', 'was', 'status'].includes(k) && STATUS[v]) return STATUS[v];
+    if (entity === 'request_followup' && k === 'status') return { OPEN: '대기', IN_PROGRESS: '처리 중', DONE: '조치 완료' }[v] || v;
     if (k === 'role') return ROLE[v] || v;
     if (k === 'fee_rate_id') { const r = BUILTIN_FEES.rows.find((x) => x.id === v); return r ? `${r.name} ${r.spec}` : v; }
-    const t = typeof v === 'object' ? JSON.stringify(v) : String(v);
+    if (typeof v === 'object') return summarizeDetail(JSON.stringify(v), entity);
+    const t = String(v);
     return /^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(t) ? t.slice(0, 8) : t.slice(0, 60);
   };
-  return Object.entries(d).filter(([k]) => !['name', 'phone', 'address', 'memo', 'location_note', 'sha256'].includes(k)).slice(0, 6)
-    .map(([k, v]) => `${KEY[k] || k}: ${val(k, v)}`).join(' · ');
+  // 빈 값과 프로그램이 대조하는 값(해시·내부 번호)은 보이지 않는다. 배출표의 이전 상태가 빈 것은 '등록 전'이라는 뜻이다.
+  const blank = (k, v) => (v == null || v === '' || (typeof v === 'object' && !Object.keys(v).length)) && !(entity === 'numbered_label' && k === 'from');
+  const hidden = ['name', 'phone', 'address', 'memo', 'location_note', 'sha256', 'digest', 'source_event', 'legacy_change_id', 'stop_versions', 'id', 'assignee_id', 'guest_entry'];
+  return Object.entries(d).filter(([k, v]) => !hidden.includes(k) && !blank(k, v) && !/^[0-9a-f]{32,}$/.test(v)).slice(0, 6)
+    .map(([k, v]) => `${KEY[k] || RECON[k] || k}: ${val(k, v)}`).join(' · ');
 }
 
 // ------------------------------------------------------------ 품목 고르기
