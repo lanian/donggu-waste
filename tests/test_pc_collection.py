@@ -276,7 +276,8 @@ class PCCollectionTests(unittest.TestCase):
         r, _ = self.request()
         crew = S.save_crew(self.con, {'name': '가상 방문팀'})
         S.confirm_plan(self.con, C.today_kst(), {crew: [{'request_id': r['id']}]})
-        result = self.P.save(self.con, r['id'], self.body(r, 0))
+        # 지난 날짜의 입력은 오늘 배정을 남긴다(test_team_result_recovery.py). 여기서는 배정한 날의 입력을 본다
+        result = self.P.save(self.con, r['id'], self.body(r, 0, C.today_kst()))
         self.assertEqual((result['status'], result['labels_assigned']), ('NOT_COLLECTED', 0))
         self.assertIsNone(C.one(self.con, 'SELECT * FROM active_assignment WHERE request_id=?', (r['id'],)))
 

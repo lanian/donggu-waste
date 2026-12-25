@@ -28,7 +28,7 @@ def _refresh_status(con, rid, new_attempt: bool = True, new_location: bool = Fal
     되돌리지 않는다(도착·연락 기록만 먼저 와도 배정이 풀리고 '미수거'로 돌아가던 문제).
     new_location=True일 때만 이번에 반영된 위치를 원본에 쓴다(주소 정정으로 비운 위치를 과거 기록으로 복원하지 않음).
     earlier_day=True: 이번 수거 결과가 지금 배정보다 앞선 날의 것(_from_earlier_day). 남은 수량이 있으면 결과를 먼저 넣고 다시 배정한 것과
-    같게 둔다(지금 배정·상태는 그대로, 완료일만 그 결과의 시각). 풀어 버리면 예정일은 그대로인 채 배정과 다음 목록에서 말없이 빠진다."""
+    같게 둔다(지금 배정·상태는 그대로, 완료일만 그 결과의 시각). 오늘 방문이 이미 시작됐으면 남은 수량은 오늘 센 것이라 보지 않는다. 풀어 버리면 예정일은 그대로인 채 배정과 다음 목록에서 말없이 빠진다."""
     r = one(con, "SELECT * FROM request WHERE id=?", (rid,))
     if not r or r["status"] == "CANCELLED":
         return
@@ -38,7 +38,7 @@ def _refresh_status(con, rid, new_attempt: bool = True, new_location: bool = Fal
     stale_outcome = not new_attempt and assigned
     if earlier_day and assigned and not new_attempt:
         pass  # 충돌함에서 어제 방문의 품목 기록만 먼저 반영한 때: 오늘 방문은 아직 시작하지 않았다
-    elif earlier_day and assigned and st["outcome"] in FINAL - {"DONE"} and st["remaining_total"]:
+    elif earlier_day and assigned and st["outcome"] in FINAL - {"DONE"} and (st["remaining_total"] or r["status"] == "IN_PROGRESS"):
         con.execute("UPDATE request SET completed_at=?, updated_at=? WHERE id=?", (_sane_ts(st["outcome_ts"]) or now(), now(), rid))
     elif st["outcome"] in FINAL and not stale_outcome:
         new = st["outcome"]
@@ -249,7 +249,7 @@ def import_result(con, data: bytes, channel: str = "MAIL", prepared: dict | None
             if not reason and ev['kind'] in ('ITEM_RESULT', 'FIELD_ITEM_ADD', 'ATTEMPT', 'LOCATION_FIX', 'REVISIT_APPT'):
                 reason = _pc_collection_conflict(con, ev, ev['body'])
             if not reason and ev["kind"] == "ITEM_RESULT":
-                reason = _missing_line(con, ev["request_id"], ev["body"].get("line_id"))
+                reason = _missing_line(con, ev["request_id"], ev["body"].get("line_id")) or _unseen_pickup(con, ev, dev_id)
             if not reason and ev["kind"] == "ATTEMPT":
                 reason = _visit_conflict(con, ev, dev_id)
             if ev["kind"] in ("FIELD_ITEM_ADD", "ITEM_RESULT"):  # 충돌함에 들어가는 것도 정리해서 저장(반영할 때 다시 정리)
@@ -415,6 +415,43 @@ def _from_earlier_day(con, ev: dict, dev_id: str, file_date) -> bool:
         return False
     listed = [d["at"] or "" for d in sent if d["work_date"] >= d["today"]]
     return not listed or (_date_ok(file_date) and file_date < sent[0]["today"]) or bool(at and at < min(listed))
+
+
+def _unseen_pickup(con, ev: dict, dev_id: str) -> str | None:
+    """휴대폰의 수거 수량은 목록에 실려 간 앞 수거분(prior_collected)에서 이어 센 누계다. 목록을 보낸 뒤에 다른 휴대폰이나 앞선 날의 수거분이
+    반영됐으면 그만큼 모자란 누계라, 그대로 반영하면 앞 수거분과 그 배출표가 지워진다. 접수 수량을 모두 실었다고 적은 것은 잃을 것이 없어 받는다.
+    PC 직접 수거 뒤의 기록은 _pc_collection_conflict 가 가린다."""
+    rid, line, at = ev["request_id"], ev["body"].get("line_id"), _sane_ts(ev.get("device_ts"))
+    lists = rows(con, """SELECT t.displayed_at AS at, b.work_date FROM transfer_bundle t JOIN assignment_batch b ON b.id=t.batch_id
+        JOIN assignment_stop s ON s.batch_id=b.id WHERE t.device_id=? AND b.assign_ver=? AND s.request_id=? AND t.displayed_at IS NOT NULL
+        ORDER BY t.displayed_at""", (dev_id, ev.get("assign_ver"), rid))
+    if not lists:
+        return None
+    # 갱신본 번호는 날마다 1부터라, 이 기록을 적은 때 휴대폰에 있던 목록(그 전에 마지막으로 보낸 것)을 고른다
+    held = next((x for x in reversed(lists) if at and x["at"] <= at), lists[0] if at else lists[-1])
+    applied = rows(con, """SELECT e.*, i.imported_at FROM result_event e JOIN result_import i ON i.id=e.import_id
+        WHERE e.request_id=? AND e.kind='ITEM_RESULT' AND e.apply_status='APPLIED' AND json_extract(e.body_json,'$.line_id')=?
+        ORDER BY i.imported_at, i.rowid, e.device_seq, e.rowid""", (rid, line))
+    last = next(reversed(list(event_order(applied))), None)
+    if not last or last["device_id"] == "PC-COLLECTION" or (last["resolved_at"] or last["imported_at"]) <= held["at"]:
+        return None
+    noted = _sane_ts(last["device_ts"])
+    if last["device_id"] == dev_id and not (noted and _kst_date(noted) < held["work_date"]):
+        return None  # 같은 날 이 휴대폰이 이어서 센 수량
+    before = _int_clamp(json.loads(last["body_json"]).get("qty_collected"))
+    item = one(con, "SELECT qty FROM request_item WHERE line_id=? AND request_id=?", (line, rid))
+    whole = item["qty"] if item else _int_clamp(json.loads(last["body_json"]).get("qty_confirmed"))
+    if not before or _int_clamp(ev["body"].get("qty_collected")) >= whole:
+        return None
+    return f"목록을 보낸 뒤 앞서 수거한 {before}개가 반영됨 — 휴대폰 수량에는 들어 있지 않으니 PC 수거 처리에 이번 수거분을 입력한 뒤 거부하세요"
+
+
+def _overtaken_count(con, e: dict, body: dict) -> bool:
+    """반영해도 더해지지 않는 수거 수량인지: 이 파일 뒤에 가져온 다른 휴대폰의 같은 품목 수량이 이미 반영돼 그 값이 현재 수량이다."""
+    return bool(_int_clamp(body.get("qty_collected")) and one(con, """SELECT 1 AS x FROM result_event n JOIN result_import i ON i.id=n.import_id
+        JOIN result_import mine ON mine.id=?1 WHERE n.request_id=?2 AND n.kind='ITEM_RESULT' AND n.apply_status='APPLIED' AND n.device_id NOT IN (?3,'PC-COLLECTION')
+        AND json_extract(n.body_json,'$.line_id')=?4 AND (i.imported_at>mine.imported_at OR (i.imported_at=mine.imported_at AND i.rowid>mine.rowid))""",
+        (e["import_id"], e["request_id"], e["device_id"], body.get("line_id"))))
 
 
 def _left_after_done(con, rid: str, dev_id: str, base_req_ver) -> int:
@@ -629,6 +666,9 @@ def resolve_conflict(con, event_id: str, action: str, reason: str, closed: set |
                 raise UserError(blocked)
             if e['kind'] == 'ITEM_RESULT' and (missing := _missing_line(con, e['request_id'], body.get('line_id'))):
                 raise UserError(f'{missing}라 반영할 수 없습니다. 실제 수거분은 PC 수거 처리에서 확인한 뒤 이 기록은 거부하세요.')
+            if e["kind"] == "ITEM_RESULT" and _overtaken_count(con, e, body):
+                raise UserError("나중에 가져온 다른 휴대폰의 수량이 이미 반영돼 있어 이 수량은 반영해도 더해지지 않습니다. "
+                                "PC 수거 처리에 실제 수거분을 입력한 뒤 이 기록은 거부하세요.")
             if e["kind"] == "ATTEMPT" and body.get("outcome") == "DONE" and (left := _left_after_done(con, e["request_id"], e["device_id"], e["base_req_ver"])):
                 raise UserError(f"지금 접수에 남은 품목이 {left}개 있어 '수거 완료'로 반영할 수 없습니다. 같은 방문의 품목 결과를 먼저 반영하거나, "
                                 "PC 수거 처리에 현장 확인 수량과 실제 수거분을 입력한 뒤 이 기록은 거부하세요.")

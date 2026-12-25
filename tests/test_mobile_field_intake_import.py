@@ -10,7 +10,7 @@ import zlib
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 import test_pc_session_revocation as fixtures
-from dgpc import core, fees, field_intake_file, results, service
+from dgpc import close, core, fees, field_intake_file, results, service
 
 
 def encrypted(data, password="가상-시험-비밀번호"):
@@ -83,6 +83,15 @@ class FieldIntakeImportTests(fixtures.SessionHTTPTestCase):
             for private in (self.entry["name"], self.entry["phone"], self.entry["address"], self.password):
                 self.assertNotIn(private, info)
         self.assertTrue(core.one(self.con, "SELECT id FROM access_log WHERE actor='session_worker' AND action='VIEW' AND filter LIKE '%현장 접수 파일%'"))
+
+    def test_intake_file_after_the_close_is_marked_for_that_day(self):
+        close.close_day(self.con, self.day, "가상 마감")
+        raw = encrypted(self.payload)
+        preview = self.upload(raw)[1]
+        status, saved = self.upload(raw, preview=False, token=preview["preview_token"])
+        self.assertEqual((status, saved["added"]), (200, 1), saved)
+        edits = close.day_summary(self.con, self.day)["post_close_edits"]
+        self.assertEqual([(e["action"], e["reason"]) for e in edits], [("RESULT_LATE", "출처 현장 접수 파일")])
 
     def test_legacy_legal_dong_is_reviewable_without_blocking_other_intakes(self):
         second = {**self.entry, "id": str(uuid.uuid4()), "dong": "가상법정동", "address": "가상 검증로 2"}

@@ -461,7 +461,7 @@ def _prepare(con, ticket, entry, pc_checked=False):
     return ("현장 접수 · 행정동 확인" if check_dong else "현장 접수"), detail, save
 
 
-def prepare_intake(con, entry, work_date, origin, *, request_id=None, received_at=None):
+def prepare_intake(con, entry, work_date, origin, *, request_id=None, received_at=None, source="현장 업무 QR 결과"):
     """파일 미리보기와 PC 접수 반영에 같은 행정동·공식 요금표 판정을 사용한다."""
     name = _text(entry["name"], "신청인 이름", 60)
     phone = core.norm_phone(_text(entry["phone"], "연락처", 30))
@@ -487,7 +487,7 @@ def prepare_intake(con, entry, work_date, origin, *, request_id=None, received_a
     def save():
         rid = request_id or str(uuid.uuid4())
         results._field_request(con, rid, data, origin, device_ts=received_at)
-        results._mark_closed(con, {rid: {}}, {rid: None}, set(), source="현장 업무 QR 결과")
+        results._mark_closed(con, {rid: {}}, {rid: None}, set(), source=source)
         return rid
 
     detail = f"{name} · {phone} · {address} {dong} · {description}"

@@ -680,6 +680,86 @@ class TeamRecoveryTest(UsageHTTPCase):
         self.assertEqual(self.upload(DAY, first_phone, *again, stamp="2026-01-07T00:20:00Z")[1]["conflict"], 2)
         self.assertEqual(self.state(missed), ("DONE", 3, 0))
 
+    def test_count_from_a_list_sent_before_the_earlier_pickup_is_reviewed(self):
+        """휴대폰 수량은 목록에 실린 앞 수거분에서 이어 센 누계다. 앞 수거분을 반영하기 전에 보낸 목록으로 센 수량이 앞 수거분을 지우지 않는다."""
+        self.receive_collection_stock()
+        first, first_phone = self.team("가상 앞 팀")
+        second, second_phone = self.team("가상 다음 팀")
+        lines = [self.request() for _ in range(5)]
+        (rest, a), (none, b), (every, c), (resent, d), (closed, e) = lines
+        everyone = [r for r, _ in lines]
+        _, stops, _ = self.send(DAY, self.plan(DAY, first, *everyone), first_phone)
+        S.close_day(self.con, DAY)
+        batch = self.plan(NEXT, second, *everyone)
+        _, listed, _ = self.send(NEXT, batch, second_phone)
+        late = [x for stop, (_, line) in zip(stops, lines) for x in self.visit(DAY, first_phone, stop, line, 1, "PARTIAL")]
+        self.assertEqual(self.upload(DAY, first_phone, *late, stamp=NEXT + "T00:20:00Z")[1]["conflict"], 10)
+        with patch("dgpc.results.now", return_value=NEXT + "T00:30:00Z"):
+            for r in everyone:
+                S.resolve_conflicts_bulk(self.con, "APPLY", "가상 어제 실제 수거", request_id=r["id"])
+        self.assertEqual([self.state(r) for r in everyone], [("ASSIGNED", 1, 2)] * 5)
+        # 옛 목록으로 센 수량: 남은 2개를 확인해 실음, 못 실음(0개)은 앞 1개를 지우므로 확인. 접수 수량 3개를 모두 실었다는 기록은 그대로 받는다
+        got = [*self.visit(NEXT, second_phone, listed[0], a, 2, "DONE", confirmed=2), *self.visit(NEXT, second_phone, listed[1], b, 0, "NOT_COLLECTED"),
+               *self.visit(NEXT, second_phone, listed[2], c, 3, "DONE")]
+        _, result = self.upload(NEXT, second_phone, *got)
+        self.assertEqual((result["applied"], result["conflict"], result["labels_voided"]), (2, 4, 0))
+        self.assertEqual([self.state(r) for r in (rest, none, every)], [("ASSIGNED", 1, 2)] * 2 + [("DONE", 3, 0)])
+        self.assertIn("앞서 수거한 1개", self.reasons(rest)[0])
+        self.assertIn("수거 처리", self.reasons(rest)[0])
+        # 안내대로: PC에 이번 수거 2개를 넣고 휴대폰 기록은 거부 → 어제 1개, 오늘 2개
+        now = S.get_request(self.con, rest["id"])
+        save_pc_collection(self.con, rest["id"], {"req_ver": now["req_ver"], "basis": now["collection"]["basis"], "labels_checked": True, "collected_on": NEXT,
+                           "items": [{"line_id": a, "qty": 2}], "reason": "가상 실제 수거", "client_req_id": str(uuid.uuid4())})
+        S.resolve_conflicts_bulk(self.con, "REJECT", "가상 PC에 입력함", request_id=rest["id"])
+        self.assertEqual(self.state(rest), ("DONE", 3, 0))
+        # 목록을 다시 보내면 앞 수거분이 실려 가므로 그대로 받는다
+        _, again, _ = self.send(NEXT, batch, second_phone, at="02:00")
+        stop = next(s for s in again if s["request_id"] == resent["id"])
+        self.assertEqual(stop["items"][0]["prior_collected"], 1)
+        _, result = self.upload(NEXT, second_phone, *self.visit(NEXT, second_phone, stop, d, 2, "PARTIAL", at="02:10"), stamp=NEXT + "T02:30:00Z")
+        self.assertEqual((result["conflict"], self.state(resent)), (0, ("PARTIAL", 2, 1)))
+        # 결과를 가져오기 전에 그날을 마감해 배정이 풀렸어도 같다
+        S.close_day(self.con, NEXT)
+        _, result = self.upload(NEXT, second_phone, *self.visit(NEXT, second_phone, listed[4], e, 2, "DONE", confirmed=2), stamp="2026-01-07T00:10:00Z")
+        self.assertEqual((result["conflict"], self.state(closed)[1:]), (2, (1, 2)))
+
+    def test_same_phones_count_from_a_list_sent_before_yesterdays_file(self):
+        """같은 휴대폰도 어제 결과를 가져오기 전에 받은 오늘 목록에는 어제 수거분이 없다. 같은 날 이어 적은 수량은 그대로 받는다."""
+        self.receive_collection_stock()
+        crew, phone = self.team("가상 이어서 팀")
+        (carried, a), (fresh, b) = (self.request() for _ in range(2))
+        _, stops, _ = self.send(DAY, self.plan(DAY, crew, carried), phone)
+        late = self.visit(DAY, phone, stops[0], a, 1, "PARTIAL")
+        S.close_day(self.con, DAY)
+        _, listed, _ = self.send(NEXT, self.plan(NEXT, crew, carried, fresh), phone)
+        self.upload(DAY, phone, *late, stamp=NEXT + "T00:30:00Z")
+        begun = self.item(NEXT, phone, listed[1], b, 1, at="00:35")
+        self.upload(NEXT, phone, begun, stamp=NEXT + "T00:36:00Z")
+        _, result = self.upload(NEXT, phone, *self.visit(NEXT, phone, listed[0], a, 2, "DONE", confirmed=2), *self.visit(NEXT, phone, listed[1], b, 2, "PARTIAL"))
+        self.assertEqual((result["applied"], result["conflict"]), (2, 2))
+        self.assertEqual((self.state(carried), self.state(fresh)), (("ASSIGNED", 1, 2), ("PARTIAL", 2, 1)))
+
+    def test_applying_an_earlier_record_after_todays_count(self):
+        """오늘 팀 수량이 먼저 반영된 접수의 어제 기록: 반영해도 더해지지 않는 수량은 막고 할 일을 알리며, 오늘 배정은 풀지 않는다."""
+        self.receive_collection_stock()
+        first, first_phone = self.team("가상 앞 팀")
+        second, second_phone = self.team("가상 다음 팀")
+        (part, a), (none, b) = (self.request() for _ in range(2))
+        _, stops, _ = self.send(DAY, self.plan(DAY, first, part, none), first_phone)
+        S.close_day(self.con, DAY)
+        _, listed, _ = self.send(NEXT, self.plan(NEXT, second, part, none), second_phone)
+        late = [*self.visit(DAY, first_phone, stops[0], a, 1, "PARTIAL"), *self.visit(DAY, first_phone, stops[1], b, 0, "NOT_COLLECTED")]
+        self.upload(DAY, first_phone, *late, stamp=NEXT + "T00:20:00Z")
+        self.upload(NEXT, second_phone, *(self.item(NEXT, second_phone, stop, line, 2, 2) for stop, line in zip(listed, (a, b))))
+        with self.assertRaisesRegex(C.UserError, "수거 처리"):
+            S.resolve_conflict(self.con, late[0]["event_id"], "APPLY", "가상 어제 실제 수거")
+        S.resolve_conflict(self.con, late[1]["event_id"], "APPLY", "가상 어제 실제 수거")
+        self.assertEqual(S.resolve_conflicts_bulk(self.con, "APPLY", "가상 확인", request_id=none["id"])["failed"], [])
+        for r in (part, none):
+            now = S.get_request(self.con, r["id"])  # 아직 마치지 않은 오늘 방문의 수량은 장부 수량으로 본다(previous_total은 마친 방문만)
+            self.assertEqual((now["status"], now["state"]["lines"][0]["qty_collected"]), ("IN_PROGRESS", 2))
+            self.assertIsNotNone(C.one(self.con, "SELECT batch_id FROM active_assignment WHERE request_id=?", (r["id"],)))
+
     def test_pc_entry_for_an_earlier_day_keeps_todays_assignment(self):
         """어제 실제로 일부만 수거한 것을 오늘 PC에 입력해도 오늘 배정은 남고, 목록을 다시 보내라고 알린다. 다 수거했으면 푼다."""
         self.receive_collection_stock()

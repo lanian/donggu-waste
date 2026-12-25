@@ -87,7 +87,7 @@ def review(con, data, user, *, apply=False, token=None):
                 if core.one(con, "SELECT id FROM request WHERE id=?", (rid,)):
                     raise core.StaleError("같은 번호의 다른 접수가 PC에 있습니다. 원본 접수를 확인해 주세요.")
                 check_dong, detail, save = guest_work.prepare_intake(
-                    con, entry, date, ORIGIN, request_id=rid, received_at=entry["received_at"]
+                    con, entry, date, ORIGIN, request_id=rid, received_at=entry["received_at"], source="현장 접수 파일"
                 )
                 view_hash = hmac.digest(key, detail.encode(), "sha256").hex()
                 actions.append((rid, save, digest, view_hash))
