@@ -229,9 +229,10 @@ export async function screenGuestList({sending = false, mapView = null} = {}) {
     const controls = guestWorkControls({list:saved, groups, update:updateWork, body, active:shown, finish:showSend, confirm, sending:true});
     const logs = controls.logs, ob = outbox();
     // 백업을 복원한 새 휴대폰처럼 기기 등록 전인데 기기 연결 방식의 기록이 남아 있으면, 등록해야 보내거나 코드를 넣을 수 있다
+    // 팀에 연결되기 전에 보낸 기록은 PC 충돌함에 들어가고, 연결한 뒤 다시 보내도 중복으로 건너뛴다
     const owed = [ob.toSend ? `보낼 기록 ${ob.toSend}건` : '', ob.waiting ? `확인 대기 ${ob.waiting}건` : ''].filter(Boolean).join(' · ');
     body.replaceChildren(...(owed ? [h('section', {class:'card callout warn register-to-send'}, h('h2', {}, owed),
-        h('p', {}, '이 휴대폰을 등록해야 보내거나 결과 반영 코드를 넣을 수 있습니다.'), btn('기기 등록', () => go('#/register'), 'primary big'))] : []),
+        h('p', {}, '이 휴대폰을 등록하고 PC에서 같은 팀에 연결한 뒤 보내세요. 결과 반영 코드도 등록한 뒤에 넣습니다.'), btn('기기 등록', () => go('#/register'), 'primary big'))] : []),
       ...logs,
       ...(logs.length || owed ? [] : [h('p', {class:'empty'}, '보낼 현장 기록이 없습니다.')]),
       ...(retainedRecords(groups, todayKST()).length ? [btn('현장 기록 보기', () => openGuestRecords(), 'big')] : []),

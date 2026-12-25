@@ -277,6 +277,7 @@ def restored_phone_must_register_to_send(browser, url):
                     "exports": [{"from": 1, "to": 2, "code": "ABCDEFGH", "name": "DG_R_1-2.dgr", "at": "2026-01-01T00:00:00Z", "confirmed": False}]}, registered=False)
         route(page, "#/export")
         expect(note).to_contain_text("보낼 기록 1건 · 확인 대기 2건")
+        expect(note).to_contain_text("PC에서 같은 팀에 연결한 뒤 보내세요")
         ok(page.get_by_text("보낼 현장 기록이 없습니다.", exact=True).count() == 0 and note.evaluate("e => e.parentElement.firstElementChild === e"),
            "홈과 같은 건수를 맨 위에 보이고 '기록이 없습니다'라고 하지 않는다")
         note.get_by_role("button", name="기기 등록", exact=True).click()
