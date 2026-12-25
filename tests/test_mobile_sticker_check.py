@@ -442,7 +442,7 @@ def jump_case(browser, url, output):
         page.wait_for_function('()=>window.__collectionCore.st.events.at(-1).body.line_id==="line-7"')
         settle(page)
         added = [e for e in disk_state(page)['events'] if e['event_id'] not in kept]
-        assert [(e['kind'], {k: v for k, v in e['body'].items() if k != 'worker'}) for e in added] == [
+        assert [(e['kind'], {k: v for k, v in e['body'].items() if k not in ('worker', 'counted_from')}) for e in added] == [
             ('ITEM_RESULT', {'line_id': 'line-7', 'line_kind': 'RECEIVED', 'qty_confirmed': 3, 'qty_collected': 3, 'reason': ''})], added
         assert event_ids(page) == before + [added[0]['event_id']]
         after = record(page)['lines']

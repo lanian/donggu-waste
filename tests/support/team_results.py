@@ -61,11 +61,12 @@ class TeamResults:
     def link(self, crew, name, device):
         S.save_crew(self.con, {"id": crew, "name": name, "device_id": device})
 
-    def enter(self, r, line, qty, day, **extra):
-        """담당자가 [수거 처리]에 이번 수거분을 입력한다."""
+    def enter(self, r, line, qty, day, stamp=None, **extra):
+        """담당자가 [수거 처리]에 이번 수거분을 입력한다. 그 뒤에 파일을 더 가져오는 시험은 stamp로 입력한 때를 맞춘다."""
         now = S.get_request(self.con, r["id"])
-        return save_pc_collection(self.con, r["id"], {"req_ver": now["req_ver"], "basis": now["collection"]["basis"], "labels_checked": True, "collected_on": day,
-                                  "items": [{"line_id": line, "qty": qty, **extra}], "reason": "가상 실제 수거", "client_req_id": str(uuid.uuid4())})
+        with patch("dgpc.core.now", return_value=stamp or S.now()):
+            return save_pc_collection(self.con, r["id"], {"req_ver": now["req_ver"], "basis": now["collection"]["basis"], "labels_checked": True, "collected_on": day,
+                                      "items": [{"line_id": line, "qty": qty, **extra}], "reason": "가상 실제 수거", "client_req_id": str(uuid.uuid4())})
 
     def two_teams(self, count=1):
         """어제 앞 팀, 오늘 다음 팀에 배차하고 두 휴대폰에 목록을 보냈다. 앞 팀 결과는 아직 가져오지 않았다."""

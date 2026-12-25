@@ -29,10 +29,18 @@ def basis(con, req, batch_id=None):
     return hashlib.sha256(json.dumps([req['req_ver'], req['status'], active, events], sort_keys=True).encode()).hexdigest()
 
 
-def missing(con, rid):
-    """완료로 닫힌 접수에 더할 수거분이 충돌함에서 기다리는지: 앞 팀 파일이 늦게 와서 그 수량이 빠진 채 완료된 경우."""
-    return bool(C.one(con, """SELECT 1 AS x FROM result_event WHERE request_id=? AND kind='ITEM_RESULT' AND apply_status='CONFLICT'
-        AND json_extract(body_json,'$.qty_collected')>0""", (rid,)))
+def missing(con, rid, lines):
+    """완료로 닫힌 접수에서 정말 빠진 수거분이 충돌함에서 기다리는지: 앞 팀 파일이 늦게 와서 그 수량이 빠진 채 완료된 경우.
+    PC에서 완료한 접수, 마지막 PC 입력보다 먼저 온 기록, 이미 접수 수량을 채운 품목은 같은 수거를 두 번 넣게 되므로 뺀다."""
+    typed = C.one(con, """SELECT i.rowid AS imp, json_extract(e.body_json,'$.outcome') AS outcome FROM result_event e JOIN result_import i ON i.id=e.import_id
+        WHERE e.request_id=? AND e.device_id=? AND e.kind='ATTEMPT' AND e.apply_status='APPLIED' ORDER BY e.rowid DESC LIMIT 1""", (rid, SOURCE))
+    if typed and typed['outcome'] == 'DONE':
+        return False
+    short = {line['line_id'] for line in lines if line['previous'] < (line['received'] or 0)}
+    waiting = C.rows(con, """SELECT json_extract(e.body_json,'$.line_id') AS line_id FROM result_event e JOIN result_import i ON i.id=e.import_id
+        WHERE e.request_id=? AND e.kind='ITEM_RESULT' AND e.apply_status='CONFLICT' AND i.rowid>?
+        AND json_extract(e.body_json,'$.qty_collected')>COALESCE(json_extract(e.body_json,'$.counted_from.qty'),0)""", (rid, typed['imp'] if typed else 0))
+    return any(row['line_id'] in short for row in waiting)
 
 
 def preview(con, req):
@@ -40,15 +48,17 @@ def preview(con, req):
     state = req.get('state') or derive(con, req)
     trace = collection.read_traces(con, [{'id': rid}])[rid]
     previous = {line['line_id']: line['qty_collected'] for line in trace['lines']}
-    lines = []
+    lines, unfinished = [], 0  # unfinished: 방문을 마치지 않은 휴대폰이 보낸 수량. 여기 저장하면 입력한 수량만 남는다
     for line in state['lines']:
         before = previous.get(line['line_id'], 0)
+        unfinished += max(0, line['qty_collected'] - before)
         confirmed = max(before, line['qty_confirmed'])
         lines.append({'line_id': line['line_id'], 'name': line['name'], 'spec': line['spec'], 'unit_label': line['unit_label'],
                       'received': line['qty_received'], 'unit_price': line['price'], 'confirmed': confirmed,
                       'previous': before, 'remaining': confirmed - before, 'kind': line['kind']})
     return {'basis': basis(con, req), 'lines': lines, 'previous_total': sum(line['previous'] for line in lines),
-            **({'missing': True} if req['status'] == 'DONE' and missing(con, rid) else {})}
+            **({'unfinished': unfinished} if unfinished else {}),
+            **({'missing': True} if req['status'] == 'DONE' and missing(con, rid, lines) else {})}
 
 
 def save(con, rid, data, *, guest_entry=None):

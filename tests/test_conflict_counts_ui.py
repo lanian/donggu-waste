@@ -70,10 +70,21 @@ class ConflictCountUITests(TeamResults, UsageHTTPCase):
         form.get_by_role("button", name="수거 결과 저장", exact=True).click()
         expect(form).to_have_count(0, timeout=12000)
         self.assertEqual(self.qty(done), ("DONE", 3))
+        expect(collect).to_be_disabled(timeout=12000)  # 충돌함의 기록을 아직 거부하지 않았어도 두 번 넣게 열어 두지 않는다
 
         S.resolve_conflicts_bulk(self.con, "REJECT", "가상 PC에 입력함", request_id=done["id"])
         page.reload(wait_until="domcontentloaded")
         expect(collect).to_be_disabled(timeout=12000)
+        self.assertEqual(self.errors, [])
+
+    def test_entry_form_tells_about_a_visit_in_progress(self):
+        _, second_phone, [(r, line)], _, listed, _ = self.two_teams()
+        self.upload(NEXT, second_phone, self.item(NEXT, second_phone, listed[0], line, 2, 2))
+        page = self.page
+        page.goto(self.url + f"#/request/{r['id']}", wait_until="domcontentloaded")
+        page.locator(".collection-workspace").get_by_role("button", name="수거 처리", exact=True).click(timeout=12000)
+        form = page.get_by_role("region", name="PC 수거 처리", exact=True)
+        expect(form).to_contain_text("방문을 마치지 않은 휴대폰이 보낸 수량 2개가 있습니다")
         self.assertEqual(self.errors, [])
 
 

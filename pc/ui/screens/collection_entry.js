@@ -239,6 +239,7 @@ function collectionForm(request, path, parentAlive, owner, before, collapse, aft
     h('p', {}, h('strong', {}, request.receipt_no), ` · ${request.dong || '동 미지정'}`),
     h('p', { class: 'muted' }, '휴대폰과 PC의 행 번호는 다를 수 있습니다. 같은 접수번호에서 품목명·규격·단위를 맞추고, 입력 후 누적을 휴대폰의 목표 누적과 대조하세요.'),
     h('p', { class: 'notice info collection-comparison' }, '휴대폰 기준 이전 수거와 PC의 이전 수거가 같은지 확인하세요. 이미 입력했거나 결과를 가져온 수량은 다시 추가하지 마세요. 기준이 다르면 수거 이력을 먼저 대조하세요.'),
+    info.unfinished ? h('p', { class: 'notice warn' }, `방문을 마치지 않은 휴대폰이 보낸 수량 ${info.unfinished}개가 있습니다. 여기 저장하면 그 수량 대신 입력한 수량만 남습니다. 방문을 마친 결과를 받은 뒤 입력하세요.`) : null,
     info.missing ? h('p', { class: 'notice warn' }, '충돌함에서 기다리는 수거분이 빠진 채 완료된 접수입니다. 현장 확인 수량을 빠진 만큼 늘리고 그 개수를 이번 수거 개수에 입력하세요. 저장한 뒤 충돌함의 기록은 거부하세요.') : null,
     editors);
   day.addEventListener('change', refreshStock);

@@ -425,26 +425,33 @@ def _count_start(body: dict) -> tuple[int, int, str] | None:
     return c["qty"], c["seq"], str(c.get("id") or "")
 
 
-def _counts_in(e: dict, other: dict) -> bool:
-    """수량 기록 e 의 누계에 other 가 들어 있는지: 같은 휴대폰이 같은 방문에서 이어 센 기록. 백업을 복원한 새 휴대폰은 이어 센 앞 기록 번호로 안다."""
-    start, same = _count_start(e["body"]), (other["device_id"], other["gen"] or "") == (e["device_id"], e["gen"] or "")
-    if not start:
-        return same  # 옛 앱은 방문을 가를 근거가 없어 전처럼 이어 센 것으로 본다
-    return (same and other["device_seq"] > start[1]) or bool(start[2] and str(other["event_id"]).startswith(start[2]))
+def _counts_in(e: dict, other: dict, known: list[dict] = ()) -> bool:
+    """수량 기록 e 의 누계에 other 가 들어 있는지: 같은 휴대폰이 같은 방문에서 이어 센 기록. 백업을 복원한 새 휴대폰은 이어 센 앞 기록 번호를 known 에서 따라간다."""
+    for _ in range(len(known) + 1):
+        start, same = _count_start(e["body"]), (other["device_id"], other["gen"] or "") == (e["device_id"], e["gen"] or "")
+        if not start:
+            return same  # 옛 앱은 방문을 가를 근거가 없어 전처럼 이어 센 것으로 본다
+        if (same and other["device_seq"] > start[1]) or (start[2] and str(other["event_id"]).startswith(start[2])):
+            return True
+        e = next((x for x in known if start[2] and str(x["event_id"]).startswith(start[2])), None)
+        if not e:
+            return False
+    return False
 
 
-def _count_clash(con, e: dict, *, waiting: bool = False) -> tuple[str, int, int] | None:
+def _count_clash(con, e: dict, *, waiting: bool = False, known: list[dict] = ()) -> dict | None:
     """휴대폰의 수거 수량은 목록에 실려 온 앞 수거분에서 이어 센 누계다. 이 기록 e 를 반영하면 서로 모르고 센 수거분이 장부에서 빠지는 경우를 찾는다.
-    돌려주는 값은 (종류, 빠지는 수거분, 지금 장부 수량).
+    돌려주는 값: kind(종류), n(빠지는 수거분), now(지금 장부 수량), by(서로 모르는 상대 기록).
     EARLIER: 지금 장부의 수거분을 모르고 센 누계라 그것을 지운다. LATER: 나중 기록이 e 를 모르고 세어, 반영해도 더해지지 않는다.
-    WAITING: 충돌함에서 기다리는 수거분을 모르고 셌다(waiting=True 일 때만 본다).
-    접수 수량을 모두 실었다는 누계는 잃을 것이 없어 받는다. PC 직접 수거와의 앞뒤는 _pc_collection_conflict 가 가린다."""
+    WAITING: 충돌함에서 기다리는 수거분을 모르고 셌다(waiting=True 일 때만 본다). known: 아직 저장하지 않은 같은 파일의 수량 기록.
+    접수 수량을 모두 실었다는 누계는 잃을 것이 없어 받는다."""
     rid, line = e["request_id"], e["body"].get("line_id")
     found = rows(con, """SELECT e.event_id, e.device_id, e.gen, e.device_seq, e.apply_status, e.body_json, i.rowid AS imp FROM result_event e
         JOIN result_import i ON i.id=e.import_id WHERE e.request_id=? AND e.kind='ITEM_RESULT' AND e.apply_status IN ('APPLIED','CONFLICT')
         AND json_extract(e.body_json,'$.line_id')=? ORDER BY i.imported_at, i.rowid, e.device_seq, e.rowid""", (rid, line))
     for x in found:
         x["body"] = json.loads(x["body_json"])
+    known = [*found, *known]
     qty = lambda x: min(_int_clamp(x["body"].get("qty_collected")), _int_clamp(x["body"].get("qty_confirmed")))
     added = lambda x: qty(x) - (_count_start(x["body"]) or (0,))[0]
     item = one(con, "SELECT qty FROM request_item WHERE line_id=? AND request_id=?", (line, rid))
@@ -455,22 +462,25 @@ def _count_clash(con, e: dict, *, waiting: bool = False) -> tuple[str, int, int]
     ledger = list(event_order(ledger))
     at, last, start = next(n for n, x in enumerate(ledger) if x["event_id"] == e["event_id"]), ledger[-1], _count_start(e["body"])
     if last["event_id"] != e["event_id"]:
-        after = _count_start(last["body"])
-        unseen = after[0] < qty(e) if after else last["device_id"] != e["device_id"]
-        if last["device_id"] != "PC-COLLECTION" and not _counts_in(last, e) and unseen and added(e) > 0 and qty(last) < whole:
-            return "LATER", added(e), qty(last)
+        after, typed = _count_start(last["body"]), last["device_id"] == "PC-COLLECTION"
+        unseen = typed or (after[0] < qty(e) if after else last["device_id"] != e["device_id"])
+        if unseen and added(e) > 0 and qty(last) < whole and not _counts_in(last, e, known):
+            return {"kind": "LATER", "n": added(e), "now": qty(last), "by": last}
         return None
-    if qty(e) >= whole:
+    if qty(e) == whole:
         return None
-    base = ledger[at - 1] if at else None
-    if base and base["device_id"] != "PC-COLLECTION" and not _counts_in(e, base) and qty(base) > (start[0] if start else qty(e)):
-        return "EARLIER", qty(base), qty(base)
+    base = next((x for x in reversed(ledger[:at]) if not _counts_in(e, x, known)), None)
+    if base:
+        # 옛 앱은 앞 수거분보다 적은 누계만 확실하다. PC 입력은 목록이 실어 온 입력 번호로 안다
+        seen = start[0] if start else 0 if base["device_id"] == "PC-COLLECTION" and not e["body"].get("pc_collection_ver") else qty(e)
+        if qty(base) > seen:
+            return {"kind": "EARLIER", "n": qty(base), "now": qty(base), "by": base}
     if waiting:
         entered = one(con, "SELECT MAX(i.rowid) AS n FROM result_event e JOIN result_import i ON i.id=e.import_id WHERE e.request_id=? AND e.device_id='PC-COLLECTION'", (rid,))["n"] or 0
-        waits = {(x["device_id"], x["gen"], _count_start(x["body"])[:2] if _count_start(x["body"]) else None): added(x) for x in found
-                 if x["apply_status"] == "CONFLICT" and x["event_id"] != e["event_id"] and x["imp"] > entered and not _counts_in(e, x)}
-        if (n := sum(max(0, v) for v in waits.values())):
-            return "WAITING", n, 0
+        waits = {(x["device_id"], x["gen"], (_count_start(x["body"]) or (None, None))[:2]): x for x in found
+                 if x["apply_status"] == "CONFLICT" and x["event_id"] != e["event_id"] and x["imp"] > entered and not _counts_in(e, x, known)}
+        if (n := sum(max(0, added(x)) for x in waits.values())):
+            return {"kind": "WAITING", "n": n, "now": 0, "by": list(waits.values())[-1]}
     return None
 
 
@@ -485,15 +495,14 @@ def _count_conflict(con, ev: dict, dev_id: str, events: list) -> str | None:
     counts = [{"event_id": str(x.get("event_id")), "device_id": dev_id, "gen": P.norm_gen(x.get("gen")), "device_seq": x["seq"], "request_id": x["request_id"], "body": x["body"]}
               for x in events if isinstance(x, dict) and x.get("kind") == "ITEM_RESULT" and x.get("request_id") == ev["request_id"]
               and type(x.get("seq")) is int and isinstance(x.get("body"), dict)]
-    clash = _count_clash(con, _visit_count(counts, next(x for x in counts if x["event_id"] == str(ev["event_id"]))), waiting=True)
+    clash = _count_clash(con, _visit_count(counts, next(x for x in counts if x["event_id"] == str(ev["event_id"]))), waiting=True, known=counts)
     if not clash:
         return None
-    kind, n, _ = clash
-    if kind == "LATER":
-        return f"이 휴대폰이 나중에 센 수량에 들어 있지 않은 수거분 {n}개 — PC 수거 처리에 이 수거분을 입력한 뒤 거부하세요"
-    if kind == "WAITING":
-        return f"앞서 수거한 {n}개가 충돌함에서 기다림 — 휴대폰 수량에는 들어 있지 않으니 그 기록을 먼저 처리하고, PC 수거 처리에 이번 수거분을 입력한 뒤 거부하세요"
-    return f"목록을 보낸 뒤 앞서 수거한 {n}개가 반영됨 — 휴대폰 수량에는 들어 있지 않으니 PC 수거 처리에 이번 수거분을 입력한 뒤 거부하세요"
+    if clash["kind"] == "LATER":
+        return f"이 휴대폰이 나중에 센 수량에 들어 있지 않은 수거분 {clash['n']}개 — PC 수거 처리에 이 수거분을 입력한 뒤 거부하세요"
+    if clash["kind"] == "WAITING":
+        return f"앞서 수거한 {clash['n']}개가 충돌함에서 기다림 — 휴대폰 수량에는 들어 있지 않으니 그 기록을 먼저 처리하고, PC 수거 처리에 이번 수거분을 입력한 뒤 거부하세요"
+    return f"목록을 보낸 뒤 앞서 수거한 {clash['n']}개가 반영됨 — 휴대폰 수량에는 들어 있지 않으니 PC 수거 처리에 이번 수거분을 입력한 뒤 거부하세요"
 
 
 class ReplaceNotConfirmed(StaleError):
@@ -501,9 +510,9 @@ class ReplaceNotConfirmed(StaleError):
 
 
 def _pending_counts(con, e: dict) -> list[dict]:
-    """이 기록과 함께 온 파일에서 아직 충돌함에 있는 같은 접수의 수거 수량."""
+    """이 기록을 보낸 휴대폰의 같은 접수 수거 수량 가운데 아직 충돌함에 있는 것(수량과 방문 결과를 다른 파일로 보냈을 수 있다)."""
     return [{**x, "body": json.loads(x["body_json"])} for x in rows(con, """SELECT event_id, device_id, gen, device_seq, request_id, body_json FROM result_event
-        WHERE import_id=? AND request_id=? AND kind='ITEM_RESULT' AND apply_status='CONFLICT'""", (e["import_id"], e["request_id"]))]
+        WHERE request_id=? AND device_id=? AND kind='ITEM_RESULT' AND apply_status='CONFLICT'""", (e["request_id"], e["device_id"]))]
 
 
 def _check_visit(con, e: dict):
@@ -519,24 +528,33 @@ def _check_count(con, e: dict, body: dict, replace: bool):
     """충돌함의 수거 수량을 반영하기 전 확인: 더해지지 않는 수량은 막고, 이미 수거한 수량을 바꾸는 것은 확인을 받는다."""
     count = _visit_count(_pending_counts(con, e), {**e, "body": body})
     clash = _count_clash(con, count)
-    if clash and clash[0] == "LATER":
-        raise UserError("나중에 센 휴대폰 수량이 이미 반영돼 있어 이 수량은 반영해도 더해지지 않습니다. "
-                        "PC 수거 처리에 이 수거분을 입력한 뒤 이 기록은 거부하세요.")
-    if clash and not replace:
+    if not clash:
+        return
+    by, typed = clash["by"], clash["by"]["device_id"] == "PC-COLLECTION"
+    if not typed and not one(con, """SELECT 1 AS x FROM result_event WHERE request_id=? AND device_id=? AND gen IS ? AND kind='ATTEMPT' AND device_seq>?""",
+                             (e["request_id"], by["device_id"], by["gen"], by["device_seq"])):
+        todo = f"다른 휴대폰이 방문 도중 보낸 수량 {clash['now']}개가 있습니다. 그 방문을 마친 결과를 받은 뒤 처리하세요."
+    elif typed:
+        todo = "PC에 아직 넣지 않은 수거분이면 PC 수거 처리에 입력한 뒤, 이미 넣었으면 그대로 이 기록을 거부하세요."
+    else:
+        todo = "따로 수거한 것이면 PC 수거 처리에 이 수거분을 입력한 뒤 이 기록은 거부하세요."
+    if clash["kind"] == "LATER":
+        raise UserError(("PC 수거 입력이" if typed else "휴대폰이 나중에 센 수량이") + f" 이미 반영돼 있어 이 수량은 반영해도 더해지지 않습니다. {todo}")
+    if not replace:
         to = min(_int_clamp(count["body"].get("qty_collected")), _int_clamp(count["body"].get("qty_confirmed")))
-        raise ReplaceNotConfirmed(f"반영하면 이미 수거한 {clash[2]}개가 {to}개로 바뀝니다. 따로 수거한 것이면 PC 수거 처리에 이번 수거분을 입력한 뒤 이 기록은 거부하세요.",
-                                  replace={"from": clash[2], "to": to})
+        raise ReplaceNotConfirmed(f"반영하면 이미 수거한 {clash['now']}개가 {to}개로 바뀝니다. {todo}", replace={"from": clash["now"], "to": to})
 
 
 def _left_after_done(con, rid: str, dev_id: str, base_req_ver) -> int:
     """휴대폰은 '완료'로 적었지만 지금 접수에 남은 수량. 휴대폰이 받은 버전(base_req_ver) 뒤에 품목을 넣거나 수량을 늘렸을 때,
-    또는 이 휴대폰의 품목 기록이 반영되지 않았을 때만 센다. 늘어난 수량을 모르고 적게 확인한 만큼도 남은 것으로 본다."""
+    이 휴대폰의 품목 기록이 반영되지 않았을 때, 또는 그 뒤 PC 수거 입력이 수량을 바꿨을 때만 센다. 늘어난 수량을 모르고 적게 확인한 만큼도 남은 것으로 본다."""
     lines = derive(con, {"id": rid})["lines"]
     old = one(con, "SELECT snapshot_json FROM request_version WHERE request_id=? AND req_ver=?", (rid, base_req_ver))
     known = {i["line_id"]: i["qty"] for i in json.loads(old["snapshot_json"]).get("items") or []} if old else None
     grown = [l for l in lines if l["kind"] == "RECEIVED" and l["qty_received"] > known.get(l["line_id"], 0)] if old else []
     if not grown and not one(con, """SELECT 1 AS x FROM result_event WHERE request_id=? AND device_id=? AND kind IN ('ITEM_RESULT','FIELD_ITEM_ADD')
-            AND apply_status<>'APPLIED'""", (rid, dev_id)):
+            AND apply_status<>'APPLIED' UNION ALL SELECT 1 FROM result_event WHERE request_id=? AND device_id='PC-COLLECTION' AND kind='ATTEMPT'
+            AND apply_status='APPLIED' AND json_extract(body_json,'$.pc_req_ver')>?""", (rid, dev_id, rid, base_req_ver or 0)):
         return 0
     return sum(l["remaining"] for l in lines) + sum(max(0, l["qty_received"] - l["qty_confirmed"]) for l in grown)
 
@@ -610,7 +628,9 @@ def _pc_collection_conflict(con, event, body, *, review=False):
     if kind == 'FIELD_ITEM_ADD' and _duplicate_pc_field_item(con, rid, body, version, barrier['version']):
         return warning
     if not review:
-        return 'PC 수거 입력 전의 휴대폰 결과 — 수량을 확인한 뒤 반영해 주세요.'
+        if kind in ('ITEM_RESULT', 'ATTEMPT'):
+            return 'PC 수거 입력 전의 휴대폰 결과 — PC에 아직 넣지 않은 수거분이면 PC 수거 처리에 입력한 뒤, 이미 넣었으면 그대로 거부하세요.'
+        return 'PC 수거 입력 전의 휴대폰 기록 — 내용을 확인한 뒤 반영해 주세요.'
     if kind == 'ATTEMPT':
         # 파일을 나눠 가져올 수 있으므로 같은 기기·세대에서 이 방문(이전 ATTEMPT 이후)의 미반영 추가 품목을 찾는다.
         additions = con.execute("""SELECT a.body_json, a.base_req_ver FROM result_event a
