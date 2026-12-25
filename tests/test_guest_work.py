@@ -455,6 +455,15 @@ class GuestWorkTests(fixtures.UsageHTTPCase):
                 self.assertEqual((path, status), (path, 400))
                 self.assertIn(words, reply["error"])
 
+    def test_restored_pc_explains_the_missing_issue_record(self):
+        body = self.file(self.work_list(), [self.entry("unload", site="가상 반입지", weight_kg=2)])
+        with core.tx(self.con):
+            self.con.execute("DELETE FROM audit_log WHERE entity='guest_work_list'")
+        status, reply, _ = self.post("guest-work-preview", body, self.worker_cookie)
+        self.assertEqual(status, 400)
+        for words in ("발급 기록이 없습니다", "백업에서 복원", "[수거 처리]", "접수"):
+            self.assertIn(words, reply["error"])
+
 
 if __name__ == "__main__":
     unittest.main()

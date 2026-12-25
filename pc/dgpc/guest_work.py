@@ -458,14 +458,13 @@ def review(con, body, user, *, apply=False):
             JOIN crew c ON c.id=b.crew_id WHERE b.id=?""",
             (ticket["batch"],),
         )
-        if not batch or batch["crew_id"] != ticket["crew"] or batch["work_date"] != ticket["date"]:
-            raise core.UserError("이 PC에서 발급한 팀과 배차를 찾을 수 없습니다.")
-        if not core.one(
+        if not batch or batch["crew_id"] != ticket["crew"] or batch["work_date"] != ticket["date"] or not core.one(
             con,
             "SELECT id FROM audit_log WHERE id=? AND entity='guest_work_list' AND entity_id=? AND action='ISSUE'",
             (ticket["issue"], ticket["batch"]),
         ):
-            raise core.UserError("현장 업무 QR 발급 기록을 찾을 수 없습니다.")
+            raise core.UserError("이 PC에 발급 기록이 없습니다. 백업에서 복원했다면 복원 전에 발급한 QR입니다. "
+                                 "휴대폰 화면을 보고 PC 접수 상세의 [수거 처리]와 [접수 등록]에 직접 입력하세요.")
         closed = core.close_info(con, ticket["date"])
         ids, visits, rows, actions = set(), set(), [], []
         reviewed = [batch["crew_name"]]
