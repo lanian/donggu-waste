@@ -21,10 +21,11 @@ def revision(con, rid):
     return entry['version'] if entry else 0
 
 
-def basis(con, req):
+def basis(con, req, batch_id=None):
+    """batch_id는 다시 확정하기 전의 배차로 대조할 때만 준다."""
     rid = req['id']
     events = C.rows(con, "SELECT event_id FROM result_event WHERE request_id=? AND apply_status='APPLIED' ORDER BY rowid", (rid,))
-    active = C.one(con, 'SELECT batch_id FROM active_assignment WHERE request_id=?', (rid,))
+    active = {'batch_id': batch_id} if batch_id else C.one(con, 'SELECT batch_id FROM active_assignment WHERE request_id=?', (rid,))
     return hashlib.sha256(json.dumps([req['req_ver'], req['status'], active, events], sort_keys=True).encode()).hexdigest()
 
 

@@ -24,6 +24,7 @@ from dgpc import (
     devices,
     fees,
     guest_list,
+    intake,
     label_auto,
     pc_collection,
     privacy,
@@ -38,6 +39,23 @@ ACK_DOMAIN = b"dg.guest-work-applied/1\0"
 RETURN_SCHEMA = "dg.guest-return/1"
 MAX_WIRE = 2 * 1024 * 1024
 REVIEW_SECONDS = 10 * 60
+# 발급 뒤 이 칸만 바뀐 접수는 현장에서 본 물건과 수량이 그대로다. 여기에 없는 칸이 하나라도 다르면 보류한다.
+# 둘째 줄은 접수를 고치지 않아도 바뀌는 칸(수납·감면·확인 표시)으로, 판 번호가 같을 때에도 대조하지 않는다.
+SAFE_CHANGES = {"req_ver", "updated_at", "name", "chosung", "phone", "memo",
+                "fee_final", "levied", "paid_total", "pay_status", "field_checked_at", "field_checked_by",
+                "reduction_code", "reduction_rate", "reduction_label", "reduction_proof", "reduction_checker",
+                "reduction_at", "reduction_round_unit"}
+CHANGE_LABELS = {"address": "주소", "spot_note": "상세 위치", "dong": "행정동", "planned_date": "예정일", "items": "품목·수량"}
+
+
+class Held(Exception):
+    """그대로 반영할 수 없는 기록 하나. 파일의 나머지는 반영한다.
+
+    finish: 담당자가 PC에서 따로 처리했을 때 보류를 끝내는 동작. 아직 처리할 일이 남았으면 None."""
+
+    def __init__(self, label, detail, reason, finish=None):
+        super().__init__(reason)
+        self.label, self.detail, self.reason, self.finish = label, detail, reason, finish
 
 
 def _json(data):
@@ -245,23 +263,110 @@ def _collection_photos(value):
     return photos
 
 
+def _save_photos(con, rid, crew, photos):
+    for phase, jpeg in photos.items():
+        con.execute(
+            """INSERT INTO photo (photo_id, request_id, phase, sha256, bytes, device_id, data,
+                                  recovery_status, recovered_at) VALUES (?,?,?,?,?,?,?,'RECOVERED',?)""",
+            (str(uuid.uuid4()), rid, phase, hashlib.sha256(jpeg).hexdigest(), len(jpeg),
+             "GUEST-WORK:" + crew, jpeg, core.now()),
+        )
+
+
+def _changed_fields(con, req, version):
+    """발급 때의 판(version)과 지금 접수에서 다른 칸. 그 판의 기록이 없으면 None."""
+    saved = core.one(con, "SELECT snapshot_json FROM request_version WHERE request_id=? AND req_ver=?", (req["id"], version))
+    if not saved:
+        return None
+    states = json.loads(saved["snapshot_json"]), intake._snapshot(con, req["id"])
+    for state in states:
+        state["items"] = sorted(state["items"], key=lambda item: item["line_id"])
+    before, after = states
+    return {key for key in before.keys() | after.keys() if before.get(key) != after.get(key)}
+
+
+def _visit_change(con, ticket, ref, req):
+    """발급한 뒤 달라져 그대로 반영할 수 없는 이유와, PC 처리가 끝나 보류를 끝내도 되는지. 그대로면 None.
+
+    같은 팀·같은 날로 다시 확정한 배차는 접수 상태와 반영된 결과가 발급 때와 같을 때만 받는다."""
+    if req["pii_purged_at"]:
+        return "개인정보를 파기해 수거 결과를 입력할 수 없는 접수입니다.", True
+    if req["status"] == "CANCELLED":
+        return "취소된 접수라 수거 결과를 입력할 수 없습니다. 실제로 수거했다면 새로 접수해 입력하세요.", True
+    todo = (f"휴대폰 기록을 보고 PC 접수 상세의 [수거 처리]에 실제 수거일 {ticket['date']}로 입력하세요. "
+            "입력한 뒤 이 파일을 다시 미리 보면 보류를 끝낼 수 있습니다.")
+    entered = core.one(
+        con,
+        """SELECT 1 FROM audit_log WHERE entity_id=? AND entity='request' AND action='PC_COLLECTION' AND id>?
+           AND json_extract(detail,'$.collected_on')=? LIMIT 1""",
+        (req["id"], ticket["issue"], ticket["date"]),
+    )
+    if req["status"] == "DONE" or entered:
+        return ("QR을 발급한 뒤 PC에 이 방문의 수거 결과가 먼저 들어왔습니다. 이 기록은 다시 더하지 않습니다. "
+                "PC 수거 누계와 다르면 접수 상세의 [수거 처리]를 확인하세요."), True
+    active = core.one(
+        con,
+        """SELECT b.crew_id, b.work_date FROM active_assignment a JOIN assignment_batch b ON b.id=a.batch_id
+           WHERE a.request_id=? AND b.status='ACTIVE'""",
+        (req["id"],),
+    )
+    if not active or (active["crew_id"], active["work_date"]) != (ticket["crew"], ticket["date"]):
+        if req["planned_date"] != ticket["date"]:
+            return f"마감 이월이나 일정 변경으로 예정일이 바뀐 접수입니다(현재 {req['planned_date'] or '미정'}). {todo}", False
+        return f"다시 확정한 배차에서 빠졌거나 다른 팀으로 옮긴 접수입니다. {todo}", False
+    if pc_collection.basis(con, {**req, "req_ver": ref["version"]}, ticket["batch"]) != ref["basis"]:
+        return f"QR을 발급한 뒤 접수 상태나 수거 결과가 바뀌었습니다. {todo}", False
+    if req["req_ver"] != ref["version"]:
+        changed = _changed_fields(con, req, ref["version"])
+        if changed is None or changed - SAFE_CHANGES:
+            names = [label for key, label in CHANGE_LABELS.items() if key in (changed or ())]
+            return f"QR을 발급한 뒤 고친 접수입니다(바뀐 내용: {', '.join(names) or '접수 내용'}). {todo}", False
+    return None
+
+
+def _held_visit(con, ticket, ref, req, entry, reason, may_finish):
+    """담당자가 PC에 옮겨 적을 수 있도록 휴대폰에 적힌 수량을 PC의 누계와 함께 보인다."""
+    qty = entry["qty"]
+    confirmed = entry.get("confirmed", [None] * len(ref["lines"]))
+    if not all(isinstance(values, list) and len(values) == len(ref["lines"]) for values in (qty, confirmed)):
+        raise core.UserError("발급된 모든 품목의 수량을 확인해 주세요.")
+    names = {row["line_id"]: row for row in core.rows(con, "SELECT line_id,name,spec FROM request_item WHERE request_id=?", (ref["rid"],))}
+    live = {line["line_id"]: line for line in pc_collection.preview(con, req)["lines"]}
+    detail = [req["address"] or ""]
+    for key, n, count in zip(ref["lines"], qty, confirmed):
+        line = live.get(key) or names.get(key) or {"name": "지금 접수에 없는 품목", "spec": ""}
+        text = f"{line['name']} {line['spec'] or ''} · "
+        if count is not None:
+            text += f"현장 {_number(count, '현장 확인 수량')}, "
+        text += f"수거 {_number(n, '수거 수량')}"
+        if key in live:
+            text += f" (PC 수거 누계 {live[key]['previous']})"
+        detail.append(text)
+    detail.extend(_items(con, entry["additions"], additions=True)[1])
+    if text := _text(entry["reason"], "사유", 200, optional=True):
+        detail.append(text)
+    photos = _collection_photos(entry.get("photos", []))
+    if photos:
+        detail.append(f"수거 전 {int('BEFORE' in photos)}장 · 수거 후 {int('AFTER' in photos)}장")
+        if may_finish and not req["pii_purged_at"]:
+            reason += " 보류를 끝내면 사진은 이 접수에 저장합니다."
+
+    def finish():
+        if not req["pii_purged_at"]:
+            _save_photos(con, req["id"], ticket["crew"], photos)
+        return req["id"]
+
+    return Held(f"{entry['seq']}번 · 접수 {req['receipt_no']}", " / ".join(detail), reason, finish if may_finish else None)
+
+
 def _prepare_collection(con, ticket, entry, pc_checked):
     ref = ticket["stops"].get(str(entry["seq"]))
-    if type(entry["seq"]) is not int or not ref:
+    req = core.one(con, "SELECT * FROM request WHERE id=?", (ref["rid"],)) if ref else None
+    if type(entry["seq"]) is not int or not req:
         raise core.UserError("이번 배차에 없는 방문 순번입니다.")
-    req = core.one(con, "SELECT * FROM request WHERE id=?", (ref["rid"],))
-    active = core.one(con, "SELECT batch_id FROM active_assignment WHERE request_id=?", (ref["rid"],))
-    if (
-        not req
-        or not active
-        or active["batch_id"] != ticket["batch"]
-        or req["pii_purged_at"]
-        or req["status"] in ("DONE", "CANCELLED")
-    ):
-        raise core.StaleError("방문할 접수 상태가 바뀌었습니다. PC에서 최신 배차를 확인해 주세요.")
+    if change := _visit_change(con, ticket, ref, req):
+        raise _held_visit(con, ticket, ref, req, entry, *change)
     current = pc_collection.preview(con, req)
-    if current["basis"] != ref["basis"] or req["req_ver"] != ref["version"]:
-        raise core.StaleError("발급 후 접수나 수거량이 바뀌었습니다. PC에서 최신 수거 결과를 확인해 주세요.")
     live = {line["line_id"]: line for line in current["lines"]}
     qty = entry["qty"]
     confirmed = entry.get("confirmed", [live[key]["remaining"] for key in ref["lines"]])
@@ -293,8 +398,8 @@ def _prepare_collection(con, ticket, entry, pc_checked):
     if (changed or additions or outcome != "수거 완료") and not reason:
         raise core.UserError("현장 변동·부분 수거·미수거 사유를 입력해 주세요.")
     data = {
-        "req_ver": ref["version"],
-        "basis": ref["basis"],
+        "req_ver": req["req_ver"],
+        "basis": current["basis"],
         "client_req_id": entry["id"],
         "collected_on": ticket["date"],
         "labels_checked": phone_checked or pc_checked,
@@ -312,16 +417,21 @@ def _prepare_collection(con, ticket, entry, pc_checked):
     def save(*, preview=False):
         record = pc_collection.save(con, req["id"], data, guest_entry=entry["id"])
         if not preview:
-            for phase, jpeg in photos.items():
-                con.execute(
-                    """INSERT INTO photo (photo_id, request_id, phase, sha256, bytes, device_id, data,
-                                          recovery_status, recovered_at) VALUES (?,?,?,?,?,?,?,'RECOVERED',?)""",
-                    (str(uuid.uuid4()), req["id"], phase, hashlib.sha256(jpeg).hexdigest(), len(jpeg),
-                     "GUEST-WORK:" + ticket["crew"], jpeg, core.now()),
-                )
+            _save_photos(con, req["id"], ticket["crew"], photos)
         return record["id"]
 
     return f"{entry['seq']}번 · {outcome}", " / ".join([req["address"] or "", *detail]), save
+
+
+def _recorded_in_other_batch(con, ticket, table, where, args):
+    """배차를 다시 확정하기 전후의 QR 양쪽에 적은 같은 접수·하차인지. 한 배차의 파일 두 개에 든 것은 실제 두 건으로 본다."""
+    return core.one(
+        con,
+        f"""SELECT x.id FROM audit_log g JOIN assignment_batch b ON b.id=json_extract(g.detail,'$.batch_id')
+            JOIN {table} x ON x.id=json_extract(g.detail,'$.record_id')
+            WHERE g.entity='guest_work' AND g.action='APPLY' AND b.id<>? AND b.crew_id=? AND b.work_date=? AND {where} LIMIT 1""",
+        (ticket["batch"], ticket["crew"], ticket["date"], *args),
+    )
 
 
 def _prepare(con, ticket, entry, pc_checked=False):
@@ -333,8 +443,21 @@ def _prepare(con, ticket, entry, pc_checked=False):
         if type(kg) not in (float, int) or not 0 < kg <= 1_000_000 or not math.isfinite(kg):
             raise core.UserError("하차 중량은 0보다 크고 1,000,000kg 이하로 입력해 주세요.")
         data = {"crew_id": ticket["crew"], "work_date": ticket["date"], "place": site, "weight_kg": kg}
-        return "하차", f"{site} · {kg:g} kg", lambda: assign.add_unload(con, data)
-    check_dong, detail, save = prepare_intake(con, entry, ticket["date"], "GUEST-WORK:" + ticket["crew"])
+        detail = f"{site} · {kg:g} kg"
+        same = _recorded_in_other_batch(
+            con, ticket, "unload_log", "x.place=? AND x.weight_kg=? AND x.void_reason IS NULL", (site, kg))
+        if same:
+            raise Held("하차", detail, "다시 확정하기 전후의 배차 파일에 장소와 중량이 같은 하차가 있어 하나만 반영했습니다. 같은 하차면 "
+                       "보류를 끝내고, 따로 한 하차면 [일일 마감]의 하차 기록에 입력한 뒤 끝내세요.", lambda: same["id"])
+        return "하차", detail, lambda: assign.add_unload(con, data)
+    origin = "GUEST-WORK:" + ticket["crew"]
+    check_dong, detail, save = prepare_intake(con, entry, ticket["date"], origin)
+    same = _recorded_in_other_batch(
+        con, ticket, "request", "x.phone=? AND x.address=? AND x.status<>'CANCELLED'",
+        (core.norm_phone(entry["phone"]), entry["address"].strip()))
+    if same:
+        raise Held("현장 접수", detail, "다시 확정하기 전후의 배차 파일에 연락처와 주소가 같은 접수가 있어 하나만 반영했습니다. 같은 접수면 "
+                   "보류를 끝내고, 다른 접수면 [접수 등록]에서 따로 등록한 뒤 끝내세요.", lambda: same["id"])
     return ("현장 접수 · 행정동 확인" if check_dong else "현장 접수"), detail, save
 
 
@@ -430,6 +553,15 @@ def _review_token(key, file, user, stamp, reviewed):
     return f"{stamp}.{_encode(proof)}"
 
 
+def _chosen(body, key, entries, message):
+    """담당자가 미리보기에서 확인 단추를 누른 기록 번호."""
+    chosen = body.get(key, [])
+    if (not isinstance(chosen, list) or any(not isinstance(eid, str) for eid in chosen)
+            or len(chosen) != len(set(chosen)) or len(chosen) > len(entries)):
+        raise core.UserError(message)
+    return set(chosen)
+
+
 def review(con, body, user, *, apply=False):
     if not isinstance(body, dict):
         raise core.UserError("현장 결과 파일을 선택해 주세요.")
@@ -441,6 +573,7 @@ def review(con, body, user, *, apply=False):
     confirmed_labels = set(checked)
     if len(checked) != len(confirmed_labels):
         raise core.UserError("실물 확인한 수거 기록이 중복되었습니다.")
+    finished = _chosen(body, "finished", entries, "보류를 끝낼 기록을 다시 선택해 주세요.")
     proof_key = _pc_secret(con, b"dg.guest-work-review/1")
     now = int(time.time())
     stamp = now
@@ -481,7 +614,7 @@ def review(con, body, user, *, apply=False):
                 raise core.UserError("현장 결과 값이 올바르지 않습니다.") from exc
             prior = core.one(
                 con,
-                "SELECT detail FROM audit_log WHERE entity='guest_work' AND entity_id=? AND action='APPLY'",
+                "SELECT action, detail FROM audit_log WHERE entity='guest_work' AND entity_id=? AND action IN ('APPLY','FINISH')",
                 (entry["id"],),
             )
             if prior:
@@ -494,29 +627,40 @@ def review(con, body, user, *, apply=False):
                 rows.append(
                     {
                         "label": {"collection": "수거 결과", "intake": "현장 접수", "unload": "하차"}[entry["kind"]],
-                        "detail": "이미 담당자가 반영한 기록입니다.",
+                        "detail": "이미 담당자가 반영한 기록입니다." if prior["action"] == "APPLY"
+                        else "담당자가 PC에서 따로 처리하고 보류를 끝낸 기록입니다.",
                         "duplicate": True,
                     }
                 )
                 continue
-            if closed or batch["status"] != "ACTIVE" or ticket["date"] > core.today_kst():
-                raise core.UserError("수거일 전이거나 이미 마감·재배정한 배차입니다. PC 배차 상태를 확인해 주세요.")
+            if ticket["date"] > core.today_kst():
+                raise core.UserError("수거일 전인 배차입니다. 휴대폰과 PC의 날짜를 확인해 주세요.")
             core.require_current_crew(con, ticket["crew"])
-            label, detail, action = _prepare(con, ticket, entry, entry["id"] in confirmed_labels)
-            row = {"label": label, "detail": detail, "duplicate": False}
-            if entry["kind"] == "collection":
-                try:
+            try:
+                label, detail, action = _prepare(con, ticket, entry, entry["id"] in confirmed_labels)
+                row = {"label": label, "detail": detail, "duplicate": False}
+                if entry["kind"] == "collection":
                     action(preview=True)
-                except (pc_collection.LabelsNotChecked, label_auto.InsufficientStock) as exc:
-                    row["held"] = str(exc)
-                    if isinstance(exc, pc_collection.LabelsNotChecked):
-                        row["confirm_labels"] = entry["id"]
+            except (pc_collection.LabelsNotChecked, label_auto.InsufficientStock) as exc:
+                row["held"] = str(exc)
+                if isinstance(exc, pc_collection.LabelsNotChecked):
+                    row["confirm_labels"] = entry["id"]
+            except Held as exc:
+                row = {"label": exc.label, "detail": exc.detail, "duplicate": False}
+                action = exc.finish
+                if action and entry["id"] in finished:
+                    row["finished"] = True
+                else:
+                    row["held"] = exc.reason
+                    if action:
+                        row["can_finish"] = entry["id"]
             rows.append(row)
-            visible = [label, detail, row["held"]] if "held" in row else [label, detail]
+            # 미리 본 뒤 그날을 마감했으면 '마감 후 수정'이 되므로 다시 미리 보게 한다.
+            visible = [row["label"], row["detail"], row.get("held"), row.get("finished"), bool(closed)]
             view_hash = hmac.digest(proof_key, _json(visible), "sha256").hex()
             reviewed.append(view_hash)
             if "held" not in row:
-                actions.append((action, entry, digest, view_hash))
+                actions.append((action, entry, digest, view_hash, "FINISH" if "finished" in row else "APPLY"))
         con.execute("ROLLBACK TO guest_label_preview")
         con.execute("RELEASE guest_label_preview")
         if confirmed_labels - {e["id"] for e in entries if e["kind"] == "collection"}:
@@ -531,16 +675,18 @@ def review(con, body, user, *, apply=False):
                 "rows": rows,
                 "preview_token": expected,
             }
+            if closed:
+                response["closed"] = True
             return _with_work_ack(con, body, ticket, entries, payload, response, complete=not actions and not held)
         if not hmac.compare_digest(proof, expected):
             raise core.StaleError("검토한 내용 또는 담당자가 바뀌었습니다. 파일을 다시 미리 보세요.")
-        for action, entry, digest, view_hash in actions:
+        for action, entry, digest, view_hash, outcome in actions:
             record_id = action()
             core.audit(
                 con,
                 "guest_work",
                 entry["id"],
-                "APPLY",
+                outcome,
                 {
                     "kind": entry["kind"],
                     "batch_id": ticket["batch"],
@@ -549,7 +695,10 @@ def review(con, body, user, *, apply=False):
                     "reviewed": view_hash,
                 },
             )
-        response = {"applied": len(actions), "duplicates": len(rows) - len(actions) - held}
+        ended = sum("finished" in row for row in rows)
+        response = {"applied": len(actions) - ended, "duplicates": len(rows) - len(actions) - held}
+        if ended:
+            response["finished"] = ended
         if held:
             response["held"] = held
         return _with_work_ack(con, body, ticket, entries, payload, response, complete=not held)

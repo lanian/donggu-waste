@@ -116,6 +116,39 @@ def check_work_results(page, url):
     expect(apply_btn).to_be_enabled()
     expect(card.get_by_role('img', name='PC 반영 확인 QR')).to_have_count(0)
 
+    # 접수가 바뀐 방문은 이유와 함께 보류하고, PC에 이미 처리한 방문만 담당자가 보류를 끝낸다. 마감한 날이면 다시 마감하도록 안내한다.
+    def changed_preview(route):
+        ended = route.request.post_data_json.get('finished', [])
+        assert ended in ([], ['visit-two'])
+        rows = [{'label': '1번 · 접수 가상-0001', 'detail': '의자 · 현장 1, 수거 1', 'duplicate': False,
+                 'held': 'QR을 발급한 뒤 고친 접수입니다(바뀐 내용: 주소). PC 접수 상세의 [수거 처리]에 입력하세요.'},
+                {'label': '2번 · 접수 가상-0002', 'detail': '의자 · 현장 1, 수거 1', 'duplicate': False,
+                 **({'finished': True} if ended else {'held': 'PC에 이 방문의 수거 결과가 먼저 들어왔습니다.', 'can_finish': 'visit-two'})},
+                {'label': '현장 접수', 'detail': '가상로 17', 'duplicate': False}]
+        route.fulfill(json={'crew': '가상팀', 'work_date': DAY, 'preview_token': 'changed', 'rows': rows, 'closed': True})
+
+    def changed_apply(route):
+        assert route.request.post_data_json['finished'] == ['visit-two']
+        route.fulfill(json={'applied': 1, 'duplicates': 0, 'finished': 1, 'held': 1})
+
+    page.route('**/api/guest-work-preview', changed_preview)
+    page.route('**/api/guest-work-apply', changed_apply)
+    picker.set_input_files(file)
+    expect(card).to_contain_text('반영 예정 1건 · 보류 2건')
+    first = card.get_by_role('listitem').filter(has_text='가상-0001')
+    expect(first).to_contain_text('[수거 처리]')
+    end = card.get_by_role('button', name='PC에서 처리함 · 보류 끝내기')
+    expect(first.get_by_role('button')).to_have_count(0)
+    expect(end).to_have_count(1)
+    expect(card.get_by_role('link', name='일일 마감')).to_have_attribute('href', '#/close?date=' + DAY)
+    end.click()
+    expect(card).to_contain_text('반영 예정 1건 · 보류 끝내기 1건 · 보류 1건')
+    expect(end).to_have_count(0)
+    apply_btn.click()
+    expect(card).to_contain_text('반영 1건 · 이미 반영 0건 · 보류 끝냄 1건 · 보류 1건')
+    expect(card.get_by_role('link', name='일일 마감')).to_be_visible()
+    expect(card.get_by_role('button', name='다시 미리보기', exact=True)).to_be_visible()
+
 
 def main():
     visit = {'seq': 1, 'name': '가상 수거지'}

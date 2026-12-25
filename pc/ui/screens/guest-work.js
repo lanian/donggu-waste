@@ -17,6 +17,9 @@ function acknowledgment(result) {
       })));
 }
 
+const closedNotice = date => h('p', {class:'notice warn'}, '이미 마감한 날('+date+')의 결과입니다. 수거 결과는 마감 후 수정으로 표시됩니다. 반영한 뒤 ',
+  h('a', {href:'#/close?date='+date}, '일일 마감'), '에서 다시 [마감 기록]을 누르세요.');
+
 // 파일을 읽고 미리보는 동안 새 파일을 고르거나 취소할 수 있다. 반영 중에는 같은 선택을 유지한다.
 export function guestWorkCard(active, afterApply) {
   const output = h('div'), status = h('p', { role: 'status', class: 'small' });
@@ -37,7 +40,7 @@ export function guestWorkCard(active, afterApply) {
     status.textContent = ''; error.textContent = ''; output.replaceChildren();
   }
   const cancel = () => { clear(); picker.focus(); };
-  async function preview(file, confirmedLabels = []) {
+  async function preview(file, confirmedLabels = [], finished = []) {
     clear();
     const mine = generation;
     const current = () => mine === generation && active() && card.isConnected;
@@ -56,23 +59,28 @@ export function guestWorkCard(active, afterApply) {
       if (envelope?.schema !== 'dg.guest-return/1' || Object.keys(envelope).length !== 4 ||
           !['ticket', 'iv', 'ciphertext'].every(k => typeof envelope[k] === 'string' && envelope[k]))
         throw new Error('현장 업무 결과 파일 형식이 맞지 않습니다. 휴대폰에서 만든 .dgwork 파일을 선택하세요.');
-      const body = {file:envelope, request_ack:true, confirmed_labels:confirmedLabels};
+      const body = {file:envelope, request_ack:true, confirmed_labels:confirmedLabels, ...(finished.length ? {finished} : {})};
       const result = await api('guest-work-preview', { method: 'POST', body,
         signal: controller.signal, retry: false });
       if (!current()) return;
-      const fresh = result.rows.filter(row => !row.duplicate && !row.held).length;
+      const ended = result.rows.filter(row => row.finished).length;
+      const fresh = result.rows.filter(row => !row.duplicate && !row.held && !row.finished).length;
       const held = result.rows.filter(row => row.held).length;
-      const heldText = held ? ' · 보류 ' + held + '건' : '';
+      const heldText = (ended ? ' · 보류 끝내기 ' + ended + '건' : '') + (held ? ' · 보류 ' + held + '건' : '');
       status.textContent = result.crew + ' · ' + result.work_date + ' · 반영 예정 ' + fresh + '건'+heldText;
       const list = h('ul', { 'aria-label': '현장 기록별 반영 내용' }, ...result.rows.map(row =>
         h('li', {}, h('strong', {}, row.label), ' ', row.duplicate ? chip('이미 반영', 'neutral') : null,
           row.held ? chip('보류', 'warn') : null,
+          row.finished ? chip('PC에서 처리함', 'info') : null,
           h('p', { style: 'white-space:pre-wrap' }, row.detail),
           row.held ? h('p', {}, row.held) : null,
           row.confirm_labels ? btn('이 건의 실물 배출표 확인', () => {
-            if (!picker.disabled) preview(file, [...new Set([...confirmedLabels, row.confirm_labels])]);
+            if (!picker.disabled) preview(file, [...new Set([...confirmedLabels, row.confirm_labels])], finished);
+          }) : null,
+          row.can_finish ? btn('PC에서 처리함 · 보류 끝내기', () => {
+            if (!picker.disabled) preview(file, confirmedLabels, [...new Set([...finished, row.can_finish])]);
           }) : null)));
-      const again = () => preview(file, confirmedLabels);
+      const again = () => preview(file, confirmedLabels, finished);
       const apply = btn('확인한 결과 반영', async () => {
         if (!current() || picker.disabled) return;
         picker.disabled = apply.disabled = cancelButton.disabled = true;
@@ -82,7 +90,9 @@ export function guestWorkCard(active, afterApply) {
             body: { ...body, preview_token: result.preview_token } });
           if (!current()) return;
           clear();
-          status.textContent = '반영 ' + saved.applied + '건 · 이미 반영 ' + saved.duplicates + '건' + (saved.held ? ' · 보류 '+saved.held+'건' : '');
+          status.textContent = '반영 ' + saved.applied + '건 · 이미 반영 ' + saved.duplicates + '건' +
+            (saved.finished ? ' · 보류 끝냄 '+saved.finished+'건' : '') + (saved.held ? ' · 보류 '+saved.held+'건' : '');
+          if (result.closed && saved.applied) output.append(closedNotice(result.work_date));
           if (saved.ack) output.append(acknowledgment(saved));
           if (saved.held) output.append(h('p', {}, '보류 사유를 해결한 뒤 같은 파일을 다시 확인하세요.'), btn('다시 미리보기', again, 'primary'));
           picker.disabled = false; picker.focus();
@@ -96,14 +106,15 @@ export function guestWorkCard(active, afterApply) {
           output.querySelector('button').focus();
         }
       }, 'primary');
-      output.replaceChildren(list, h('div', { class: 'row' }, fresh ? apply : null, held ? btn('다시 미리보기', again) : null, cancelButton));
+      output.replaceChildren(...(result.closed && fresh ? [closedNotice(result.work_date)] : []), list,
+        h('div', { class: 'row' }, fresh || ended ? apply : null, held ? btn('다시 미리보기', again) : null, cancelButton));
       if (result.ack) output.append(acknowledgment(result));
     } catch (e) {
       if (!current()) return;
       status.textContent = '';
       error.textContent = e.message;
       const canRetry = e instanceof TypeError || e.status >= 500;
-      output.replaceChildren(...(canRetry ? [btn('다시 미리보기', () => preview(file, confirmedLabels), 'primary')] : []), cancelButton);
+      output.replaceChildren(...(canRetry ? [btn('다시 미리보기', () => preview(file, confirmedLabels, finished), 'primary')] : []), cancelButton);
     }
   }
   return card;

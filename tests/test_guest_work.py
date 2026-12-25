@@ -197,8 +197,8 @@ class GuestWorkTests(fixtures.UsageHTTPCase):
         )
         self.assertEqual(self.con.execute("SELECT COUNT(*) FROM unload_log").fetchone()[0], 0)
         body = self.file(pack, [unload])
-        self.assign(self.req)
-        self.assertNotEqual(self.post("guest-work-preview", body, self.worker_cookie)[0], 200)
+        self.assign(self.req)  # 다시 확정해도 하차는 배차와 상관없는 기록이라 받는다
+        self.assertFalse(self.post_ok("guest-work-preview", body)["rows"][0].get("held"))
         self.batch = self.assign(self.req)
         body = self.file(self.work_list(), [unload])
         review = self.post_ok("guest-work-preview", body)
@@ -448,12 +448,182 @@ class GuestWorkTests(fixtures.UsageHTTPCase):
         self.assertEqual(close.crews_without_result(self.con, self.day), [])
         self.assertEqual(pending_count(), 0)
 
-    def test_empty_bundle_and_location_bodies_get_a_plain_answer(self):
-        for path, words in (("bundles", "배차"), (f"requests/{self.req['id']}/location", "위치")):
-            for body in ({}, []):
-                status, reply, _ = self.post(path, body, self.worker_cookie)
-                self.assertEqual((path, status), (path, 400))
-                self.assertIn(words, reply["error"])
+    def edit(self, r, **changes):
+        now = service.get_request(self.con, r["id"])
+        keep = {k: now[k] for k in ("name", "phone", "address", "spot_note", "memo", "dong", "planned_date", "req_ver", "lat", "lon")}
+        items = [{k: i[k] for k in ("line_id", "fee_rate_id", "qty")} for i in now["items"]]
+        return service.update_request(self.con, r["id"], {**keep, "items": items, **changes}, "가상 정정")
+
+    def visit(self, seq, qty=3, **extra):
+        return self.entry("collection", seq=seq, qty=[qty], confirmed=[3], labels_checked=True, additions=[],
+                          reason="" if qty == 3 else "가상 일부 수거", **extra)
+
+    def collected(self, r):
+        return sum(line["previous"] for line in service.get_request(self.con, r["id"])["collection"]["lines"])
+
+    def by_hand(self, r, qty, **extra):
+        now = service.get_request(self.con, r["id"])
+        return self.post_ok(f"requests/{r['id']}/collection", {
+            "req_ver": now["req_ver"], "basis": now["collection"]["basis"], "client_req_id": str(uuid.uuid4()),
+            "collected_on": self.day, "labels_checked": True, "reason": "휴대폰 기록을 보고 입력",
+            "items": [{"line_id": line["line_id"], "qty": qty} for line in now["collection"]["lines"]], **extra})
+
+    def test_changed_request_holds_only_its_own_visit_until_the_clerk_enters_it(self):
+        self.receive_collection_stock()
+        contact, _ = self.request()
+        moved, _ = self.request()
+        self.batch = self.assign(self.req, contact, moved)
+        jpeg = BytesIO()
+        Image.new("RGB", (16, 12), "green").save(jpeg, "JPEG")
+        photo = {"phase": "AFTER", "jpeg": base64.b64encode(jpeg.getvalue()).decode()}
+        entries = [
+            self.visit(1), self.visit(2), self.visit(3, 2, photos=[photo]),
+            self.entry("intake", name="가상 접수인", phone="01012345678", address="가상로 17", dong="",
+                       items=[{"name": "가상 물건", "qty": 2}]),
+            self.entry("unload", site="가상 반입지", weight_kg=30),
+        ]
+        body = {**self.file(self.work_list(), entries), "request_ack": True}
+        self.edit(contact, name="가상 고친이름", phone="01000001111", memo="가상 메모")
+        self.edit(moved, address="가상 옮긴주소 9")
+        preview = self.post_ok("guest-work-preview", body)
+        self.assertEqual([bool(r.get("held")) for r in preview["rows"]], [False, False, True, False, False])
+        held = preview["rows"][2]
+        receipt = service.get_request(self.con, moved["id"])["receipt_no"]
+        self.assertIn("3번", held["label"])
+        self.assertIn(receipt, held["label"])
+        self.assertIn("수거 2", held["detail"])
+        for words in ("주소", "[수거 처리]", self.day):
+            self.assertIn(words, held["held"])
+        self.assertNotIn("can_finish", held)
+        result = self.post_ok("guest-work-apply", {**body, "preview_token": preview["preview_token"]})
+        self.assertEqual(result, {"applied": 4, "duplicates": 0, "held": 1})
+        self.assertEqual([self.collected(r) for r in (self.req, contact, moved)], [3, 3, 0])
+
+        # 입력하기 전에는 보류를 끝낼 수 없고 휴대폰에 줄 확인 코드도 나오지 않는다.
+        early = self.post_ok("guest-work-preview", {**body, "finished": [entries[2]["id"]]})
+        self.assertTrue(early["rows"][2]["held"])
+        self.assertNotIn("ack", early)
+        self.by_hand(moved, 2)
+        again = self.post_ok("guest-work-preview", body)
+        self.assertEqual(again["rows"][2]["can_finish"], entries[2]["id"])
+        self.assertNotIn("ack", again)
+        done = {**body, "finished": [entries[2]["id"]]}
+        preview = self.post_ok("guest-work-preview", done)
+        self.assertNotIn("held", preview["rows"][2])
+        result = self.post_ok("guest-work-apply", {**done, "preview_token": preview["preview_token"]})
+        self.assertEqual((result["applied"], result["finished"], result["duplicates"]), (0, 1, 4))
+        self.assertTrue(result["ack"].startswith("DGACK1:"))
+        self.assertEqual(self.collected(moved), 2)
+        self.assertEqual([p["phase"] for p in service.get_request(self.con, moved["id"])["photos"]], ["AFTER"])
+        repeat = self.post_ok("guest-work-preview", body)
+        self.assertTrue(all(r["duplicate"] for r in repeat["rows"]))
+        self.assertTrue(repeat["ack"])
+        self.assertEqual(self.con.execute("SELECT COUNT(*) FROM photo").fetchone()[0], 1)
+
+    def test_changed_quantity_or_cancelled_request_is_held(self):
+        self.receive_collection_stock()
+        gone, _ = self.request()
+        phoned, line = self.request()
+        self.batch = self.assign(self.req, gone, phoned)
+        entries = [self.visit(1), self.visit(2), self.visit(3)]
+        body = self.file(self.work_list(), entries)
+        self.edit(self.req, items=[{"line_id": self.line, "fee_rate_id": self.fee, "qty": 5}])
+        service.cancel_request(self.con, gone["id"], "가상 취소", None, gone["req_ver"])
+        self.result(phoned, line, 1, outcome="PARTIAL")  # 등록폰 결과: 접수 판 번호는 그대로다
+        rows = self.post_ok("guest-work-preview", body)["rows"]
+        self.assertIn("품목·수량", rows[0]["held"])
+        self.assertNotIn("can_finish", rows[0])
+        self.assertIn("취소", rows[1]["held"])
+        self.assertEqual(rows[1]["can_finish"], entries[1]["id"])
+        self.assertIn("수거 결과가 바뀌었습니다", rows[2]["held"])
+        self.assertIn("PC 수거 누계 1", rows[2]["detail"])
+        done = {**body, "finished": [entries[1]["id"]]}
+        preview = self.post_ok("guest-work-preview", done)
+        result = self.post_ok("guest-work-apply", {**done, "preview_token": preview["preview_token"]})
+        self.assertEqual((result["applied"], result["finished"], result["held"]), (0, 1, 2))
+        self.assertEqual([self.collected(r) for r in (self.req, gone, phoned)], [0, 0, 1])
+
+    def test_reconfirmed_dispatch_never_applies_the_same_visit_twice(self):
+        self.receive_collection_stock()
+        second, _ = self.request()
+        dropped, _ = self.request()
+        urgent, _ = self.request()
+        self.batch = self.assign(self.req, second, dropped)
+        records = lambda: [self.entry("intake", name="가상 접수인", phone="01012345678", address="가상로 17", dong="",
+                                      items=[{"name": "가상 물건", "qty": 2}]),
+                           self.entry("unload", site="가상 반입지", weight_kg=30)]
+        old = self.file(self.work_list(), [self.visit(1, 1), self.visit(2), self.visit(3), *records()])
+        self.batch = self.assign(urgent, self.req, second)
+        # 새 QR로 같은 방문·접수·하차를 다시 적었고, 2번(second)은 새 파일을 먼저 올린다.
+        pack = self.work_list()
+        new_first = self.file(pack, [self.visit(3, 2)])
+        new_rest = self.file(pack, [self.visit(1), self.visit(2, 1), *records()])
+
+        def send(body):
+            preview = self.post_ok("guest-work-preview", body)
+            result = self.post_ok("guest-work-apply", {**body, "preview_token": preview["preview_token"]})
+            return preview["rows"], result
+
+        self.assertEqual(send(new_first)[1], {"applied": 1, "duplicates": 0})
+        rows, result = send(old)
+        self.assertEqual(result, {"applied": 3, "duplicates": 0, "held": 2})
+        self.assertEqual([bool(r.get("held")) for r in rows], [False, True, True, False, False])
+        self.assertIn("먼저", rows[1]["held"])
+        self.assertIn("배차", rows[2]["held"])
+        rows, result = send(new_rest)
+        self.assertEqual(result, {"applied": 1, "duplicates": 0, "held": 3})
+        self.assertEqual([bool(r.get("held")) for r in rows], [False, True, True, True])
+        self.assertTrue(all(r["can_finish"] for r in rows[1:]))
+        self.assertEqual([self.collected(r) for r in (self.req, second, dropped, urgent)], [1, 2, 0, 3])
+        self.assertEqual(self.con.execute("SELECT COUNT(*) FROM unload_log").fetchone()[0], 1)
+        self.assertEqual(self.con.execute("SELECT COUNT(*) FROM request WHERE address='가상로 17'").fetchone()[0], 1)
+        self.assertEqual(self.con.execute("SELECT COUNT(*) FROM numbered_label_allocation").fetchone()[0], 6)
+        for body in (old, new_first, new_rest):
+            self.assertEqual(send(body)[1]["applied"], 0)
+
+    def test_visit_moved_to_another_team_is_held(self):
+        self.receive_collection_stock()
+        body = self.file(self.work_list(), [self.visit(1)])
+        other = service.save_crew(self.con, {"name": "가상 다른팀"})
+        self.assign()
+        service.confirm_plan(self.con, self.day, {other: [{"request_id": self.req["id"]}]})
+        row, = self.post_ok("guest-work-preview", body)["rows"]
+        self.assertIn("배차", row["held"])
+        self.assertEqual(self.collected(self.req), 0)
+
+    def test_result_after_close_is_judged_per_visit(self):
+        self.receive_collection_stock()
+        carried, _ = self.request()
+        self.batch = self.assign(self.req, carried)
+        entries = [self.visit(1), self.visit(2),
+                   self.entry("intake", name="가상 접수인", phone="01012345678", address="가상로 17", dong="",
+                              items=[{"name": "가상 물건", "qty": 2}])]
+        body = self.file(self.work_list(), entries)
+        before = self.post_ok("guest-work-preview", body)
+        self.assertNotIn("closed", before)
+        close.close_day(self.con, self.day, "합성 자료 마감")
+        # 마감 전에 본 미리보기로는 반영하지 않는다.
+        self.assertEqual(self.post("guest-work-apply", {**body, "preview_token": before["preview_token"]},
+                                   self.worker_cookie)[0], 409)
+        # 1번은 이월을 되돌려 같은 팀·같은 날에 다시 배정했다. 2번은 이월된 채로 있다.
+        self.post_ok("requests/bulk", {"action": "reschedule", "ids": [self.req["id"]], "date": self.day, "code": "REVISIT"})
+        self.assign(self.req)
+        preview = self.post_ok("guest-work-preview", body)
+        self.assertTrue(preview["closed"])
+        self.assertEqual([bool(r.get("held")) for r in preview["rows"]], [False, True, False])
+        self.assertIn(service.get_request(self.con, carried["id"])["planned_date"], preview["rows"][1]["held"])
+        result = self.post_ok("guest-work-apply", {**body, "preview_token": preview["preview_token"]})
+        self.assertEqual(result, {"applied": 2, "duplicates": 0, "held": 1})
+        edits = close.day_summary(self.con, self.day)["post_close_edits"]
+        self.assertIn((self.req["id"], "PC_COLLECTION"), {(e["request_id"], e["action"]) for e in edits})
+        self.by_hand(carried, 3)
+        rows = self.post_ok("guest-work-preview", body)["rows"]
+        self.assertEqual(rows[1]["can_finish"], entries[1]["id"])
+        # 매뉴얼 5장: 가져온 뒤 다시 마감하면 새 회차가 되고 현장 접수도 다음 업무일로 넘어간다.
+        again = close.close_day(self.con, self.day, "늦은 결과 반영")
+        self.assertEqual(again["seq"], 2)
+        intake = core.one(self.con, "SELECT planned_date FROM request WHERE address='가상로 17'")
+        self.assertGreater(intake["planned_date"], self.day)
 
     def test_restored_pc_explains_the_missing_issue_record(self):
         body = self.file(self.work_list(), [self.entry("unload", site="가상 반입지", weight_kg=2)])
@@ -463,6 +633,13 @@ class GuestWorkTests(fixtures.UsageHTTPCase):
         self.assertEqual(status, 400)
         for words in ("발급 기록이 없습니다", "백업에서 복원", "[수거 처리]", "접수"):
             self.assertIn(words, reply["error"])
+
+    def test_empty_bundle_and_location_bodies_get_a_plain_answer(self):
+        for path, words in (("bundles", "배차"), (f"requests/{self.req['id']}/location", "위치")):
+            for body in ({}, []):
+                status, reply, _ = self.post(path, body, self.worker_cookie)
+                self.assertEqual((path, status), (path, 400))
+                self.assertIn(words, reply["error"])
 
 
 if __name__ == "__main__":
