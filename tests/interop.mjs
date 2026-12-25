@@ -9,7 +9,7 @@ import { createRequire } from 'node:module';
 import * as P from '../web/proto.js';
 import { BUILTIN_FEES } from '../web/fees-data.js';
 import * as F from '../web/field.js';
-import { deriveStop, needsFeeNotice, feeExtra, applyReduction } from '../web/fees.js';
+import { deriveStop, labelsUnchecked, needsFeeNotice, feeExtra, applyReduction } from '../web/fees.js';
 import { tilesForBbox, isAllowedMapUrl, bboxAround, prefetchTiles, DONGGU_BBOX } from '../web/map.js';
 import * as NAV from '../web/nav.js';
 import * as J from '../web/juso.js';
@@ -761,6 +761,59 @@ print(json.dumps({"bad": [("g" in P.norm_rel({"seq": 1, "g": g})) for g in bad],
      && /맞는 결과 반영 코드가 없습니다/.test(F.checkCode('ZZZZ2345', 'RESULT', known).error) && /8자리/.test(F.checkCode('ABC', 'RESULT', known).error),
      '다른 칸 코드(사진↔결과)·수신 코드·다른 앞 글자·모르는 코드·형식 오류는 이유와 함께 거절');
   ok(F.showCode('RESULT', 'ABCD2345') === 'D-ABCD 2345', '표시: D-ABCD 2345');
+}
+
+// 25) 결과 반영 뒤 다시 배차한 곳 "ra" (선택 키) -------------------------------------------------------------
+{
+  const id = (n) => `00000000-0000-4000-8000-0000000000${n}`;
+  const p25 = JSON.parse(pyEval(`import json, dgproto as P
+from dgpc import service as S
+it = {"line_id": "${id('a1')}", "fee_rate_id": None, "name": "가상 의자", "spec": "", "unit": "EA", "unit_label": "개", "qty": 3, "qty_received": 3, "prior_collected": 1, "unit_price": None, "amount": None, "price_status": "PENDING"}
+base = {"receipt_no": "DG-1", "req_ver": 1, "name": "가상 주민", "phone": "01000000001", "address": "가상로 1", "lat": 35.1, "lon": 126.9, "revisit": True}
+p = {"work_date": "2026-11-05", "crew": "가상팀", "assign_ver": 2, "fee_table": {"version_id": S.FEE_TABLE["version_id"]},
+     "stops": [{**base, "seq": 1, "request_id": "${id('01')}", "items": [it], "redispatched": "1a2b3c4d"}, {**base, "seq": 2, "request_id": "${id('02')}", "items": []},
+               {**base, "seq": 3, "request_id": "${id('03')}", "items": [it]}]}
+c = P.compact_daylist(p, S.FEE_ROWS)
+print(json.dumps({"c": c, "py": [[s.get("redispatched"), None] for s in P.expand_daylist(c, S.FEE_ROWS)["stops"]]}, ensure_ascii=False))`));
+  const c = p25.c, plain = { ...c, s: c.s.map(({ ra, ...x }) => x) };
+  ok(c.schema === 'dg.daylist/2' && c.s[0].ra === '1a2b3c4d' && !('ra' in c.s[1]) && !('ra' in c.s[2]),
+     'PC 압축: 다시 배차한 곳만 "ra"(앞 결과 기록 ID 앞 8자리), 나머지는 이전 형식 그대로');
+  const read = (x) => P.expandDaylist(x, BUILTIN_FEES).stops, e25 = read(c);
+  ok(JSON.stringify(e25.map((s) => [s.redispatched ?? null, null])) === JSON.stringify([['1a2b3c4d', null], [null, null], [null, null]]) && JSON.stringify(p25.py) === JSON.stringify([['1a2b3c4d', null], [null, null], [null, null]]),
+     '휴대폰·PC(Python)가 같은 뜻으로 읽음');
+  ok(read(plain).every((s) => !('redispatched' in s)) && JSON.stringify(e25.map(({ redispatched, ...s }) => s)) === JSON.stringify(read(plain)),
+     '이전 PC의 목록(키 없음)은 지금처럼 읽고, 나머지 값은 키가 있든 없든 같음');
+  ok(read({ ...c, s: [{ ...c.s[0], ra: 'x' }] })[0].redispatched === undefined && read({ ...c, s: [{ ...c.s[0], ra: 5 }] })[0].redispatched === undefined, '형식이 틀린 "ra"는 없는 것으로 봄');
+
+  const it = (line, qty, prior = 0) => ({ line_id: line, line_kind: 'RECEIVED', name: '의자', spec: '', unit: 'EA', unit_label: '개', qty, qty_received: qty, prior_collected: prior, unit_price: 2000, amount: 2000 * qty, price_status: 'CONFIRMED' });
+  const day1 = () => ({ work_date: '2026-11-05', stops: [{ request_id: 'A', seq: 1, name: '가상', items: [it('a1', 3), it('a2', 1)] }] });
+  const ev = (seq, kind, body, event_id = `ev-${seq}`) => ({ event_id, seq, request_id: 'A', ts: `2026-11-05T01:${String(Math.floor(seq)).padStart(2, '0')}:00Z`, gen: 'aaaaaaaa', kind, body });
+  const r1 = [ev(1, 'STICKER_CHECK', { line_id: 'a1', result: 'MISSING' }), ev(2, 'STICKER_CHECK', { line_id: 'a2', result: 'OK' }), ev(3, 'ITEM_RESULT', { line_id: 'a2', qty_confirmed: 1, qty_collected: 1 }),
+    ev(4, 'ITEM_RESULT', { line_id: 'a1', qty_confirmed: 3, qty_collected: 1, reason: 'NO_STICKER' }), ev(5, 'ATTEMPT', { outcome: 'PARTIAL' }, '1a2b3c4d-0000-4000-8000-000000000000')];
+  const day2 = (ra = '1a2b3c4d') => ({ work_date: '2026-11-05', stops: [{ request_id: 'A', seq: 2, name: '가상', revisit: true, redispatched: ra, items: [it('a1', 3, 1)] }] });
+  const st = { releasedSeq: 5, fieldStops: [] };
+  const again = day2(); F.carryOver(day1(), again, r1, st);
+  const s2 = again.stops[0], d2 = deriveStop(s2, r1);
+  ok(s2.revisit === true && s2.since_seq === 5 && d2.outcome === null && d2.lines.length === 1 && d2.lines[0].qty_collected === 1 && d2.lines[0].reason === '' && d2.progress === 'TODO',
+     '다시 배차한 곳: 앞 결과 뒤부터 새 방문으로 셈(남은 품목, 이전 수거 1개에서 이어서)');
+  ok(d2.stickers.a1?.result === 'MISSING', '앞 방문에서 없음으로 적은 스티커는 새 방문에도 보임(PC가 확인으로 바꿀 때까지 보류하므로)');
+  const both = [...r1, ev(6, 'ITEM_RESULT', { line_id: 'a1', qty_confirmed: 3, qty_collected: 3 }), ev(7, 'ATTEMPT', { outcome: 'DONE', labels_checked: true, labels_from: {} })];
+  ok(labelsUnchecked(s2, both).join() === 'a1' && labelsUnchecked(s2, [...r1, ev(5.5, 'STICKER_CHECK', { line_id: 'a1', result: 'OK' }), both[5], ev(7, 'ATTEMPT', { outcome: 'DONE', labels_checked: true, labels_from: { a1: 1 } })]).length === 0,
+     '마감 점검: 앞 방문의 없음을 확인으로 바꾸지 않고 실으면 알리고, 바꾸면 알리지 않음');
+  const third = day2(); F.carryOver(again, third, both.slice(0, 6), st);
+  ok(third.stops[0].since_seq === 5 && deriveStop(third.stops[0], both.slice(0, 6)).lines[0].qty_collected === 3 && JSON.stringify(third.stops[0].day) === JSON.stringify(s2.day),
+     '같은 표시의 다음 갱신본: 새 방문에서 적던 기록을 그대로 이어 감');
+  const released7 = { releasedSeq: 7, fieldStops: [] };
+  const stale = day2(); F.carryOver(again, stale, both, released7);
+  ok(F.visitAgain(s2, both, 5) && !F.visitAgain(stale.stops[0], both, 7) && stale.stops[0].since_seq === 5 && deriveStop(stale.stops[0], both).outcome === 'DONE',
+     '새 방문의 결과까지 반영된 뒤 읽은 옛 목록의 표시로는 되살리지 않음');
+  const late = day2(); F.carryOver(day1(), late, both, released7);
+  ok(F.visitAgain(late.stops[0], both, 7) && late.stops[0].since_seq === 7 && deriveStop(late.stops[0], both).outcome === null,
+     '새 목록을 받기 전에 같은 곳을 또 적어 PC 충돌함에 남은 결과가 있어도, 다시 배차했으면 그 뒤부터 새 방문');
+  const unknown = day2('ffffffff'); F.carryOver(day1(), unknown, r1, st);
+  ok(!F.visitAgain(unknown.stops[0], r1, 5) && deriveStop(unknown.stops[0], r1).outcome === 'PARTIAL', '이 휴대폰에 없는 결과를 가리키면 지금처럼(기록 그대로)');
+  const fromField = day2(); F.carryOver({ work_date: '2026-11-05', stops: [] }, fromField, r1, { releasedSeq: 5, fieldStops: day1().stops });
+  ok(fromField.stops[0].since_seq === 5 && fromField.stops[0].day.items.length === 2, '이 휴대폰에서 접수한 곳이 처음으로 목록에 실려 다시 배차된 경우도 같음');
 }
 
 console.log(`\n통과 ${passed}개`);

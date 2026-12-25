@@ -5,16 +5,20 @@
 """
 from __future__ import annotations
 
+import os
 import sys
+import tempfile
+from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
 
 from support.servers import mobile_server, unlock
-from support.mobile import daylist, event, open_mobile, seed, stop
+from support.mobile import action, daylist, dgproto, event, open_mobile, seed, stop
 from support.browser import launch_browser
 from support.checks import ok, passed
 
 CODE = "ABCDEFGH"
+SHOTS = Path(os.environ.get("DG_TEST_DIR") or tempfile.mkdtemp(prefix="dg-result-release-")) / "shots"
 
 
 def route(page, hash_):
@@ -228,7 +232,156 @@ def share_cancel_keeps_editable(browser, url):
         ctx.close()
 
 
-CASES = (release_save_failure, release_double_tap, right_code_clears_the_wrong_code_alert, share_cancel_keeps_editable)
+# ------------------------------------------------------------ 4. 결과 반영 뒤 다시 배차한 곳
+def rid(number):
+    return f"00000000-0000-4000-8000-00000000000{number}"
+
+
+def visit(number, date, **extra):
+    """목록 묶음으로 받을 수 있는 가상 방문(접수·품목 ID가 UUID, 의자 2개)."""
+    item = {**stop(number, date)["items"][0], "line_id": f"00000000-0000-4000-8000-0000000000a{number}", "qty": 2, "amount": 2000}
+    return stop(number, date, request_id=rid(number), lat=35.1 + number / 100, lon=126.9, **{"items": [item], **extra})
+
+
+def result(number, collected, outcome, *more):
+    line = {"line_id": f"00000000-0000-4000-8000-0000000000a{number}", "qty_confirmed": 2, "qty_collected": collected, "reason": ""}
+    return [{**e, "request_id": rid(number)} for e in (*more, event(number, "ITEM_RESULT", **line), event(number, outcome=outcome))]
+
+
+def pc_keys(page):
+    """시험 안의 가상 PC: 이 키로 서명한 목록만 이 휴대폰이 받는다."""
+    page.evaluate("""async () => {
+        const P = await import('./proto.js'), S = await import('./store.js'), pc = await P.generateDeviceKeys();
+        await S.putRaw('test-pc-sign', pc.sign.privateKey);
+        window.__workflowPc = { pcKexPub: await P.exportRaw(pc.kex.publicKey), pcSignPub: await P.exportRaw(pc.sign.publicKey) };
+    }""")
+
+
+def scan_list(page, day, stops, ver, *, released=True, again=False):
+    """PC가 만든 목록 QR의 조각을 모두 읽은 상태에서 저장까지. released: PC가 지금까지의 기록을 모두 받았다고 알린다. again: 방금 읽은 같은 QR."""
+    fee = page.evaluate("async () => (await import('./fees-data.js')).BUILTIN_FEES.version_id")
+    compact = dgproto.compact_daylist({"work_date": day, "crew": "가상 수거팀", "assign_ver": ver, "fee_table": {"version_id": fee}, "stops": stops}, {})
+    page.evaluate("""async ({ compact, released, again }) => {
+        const P = await import('./proto.js'), S = await import('./store.js'), { st } = await import('./core.js');
+        if (released) compact.rel = { seq: 0, ph: [], g: st.gens.map(({ gen }) => [gen, Math.max(0, ...st.events.filter(e => e.gen === gen).map(e => e.seq))]) };
+        const dev = await S.getRaw('device'), bundleId = P.randomBytes(16);
+        if (!again) window.__frames = P.splitFrames((await P.seal(compact, { btype: P.TYPE_DAYLIST, bundleId, deviceId: dev.id, assignVer: compact.assign_ver, dataVer: 1,
+            signerKeyId: P.randomBytes(8) }, dev.kex.publicKey, await S.getRaw('test-pc-sign'))).bytes, bundleId, 700);
+        const col = new P.Collector();
+        let key;
+        for (const frame of window.__frames) key = col.add(frame).key;
+        await S.saveCollectedBundle(key, col.bundles[key], 0);
+    }""", {"compact": compact, "released": released, "again": again})
+    route(page, "#/scan")
+    page.get_by_role("button", name="받은 QR 저장 다시 시도", exact=True).click()
+    expect(page.get_by_text("목록을 받았습니다", exact=True)).to_be_visible()
+
+
+def home(page):
+    page.evaluate("async () => { const C = await import('./core.js'); C.st.lastReceipt = null; C.ui.receipt = null; await C.commit(); }")
+    route(page, "#/home")
+
+
+def first_result(page):
+    """1번 일부 수거·2번 미수거까지 PC 반영이 확인돼 이름·주소를 지운 휴대폰."""
+    pc_keys(page)
+    today = page.evaluate("async () => (await import('./core.js')).todayKST()")
+    memo = event(1, "FIELD_MEMO", text="가상 지운 메모")
+    seed(page, {"daylist": daylist(today, [visit(1, today), visit(2, today), visit(3, today)]), "navApp": "geo",
+                "events": result(1, 1, "PARTIAL", memo) + result(2, 0, "NOT_COLLECTED"), "exports": [export_entry(1, 5)]})
+    route(page, "#/export")
+    enter_code(page)
+    expect(page.get_by_text("끝난 2곳의 개인정보를 이 휴대폰에서 지웠습니다", exact=False)).to_be_visible()
+    mark = memory_state(page)["events"][2]["event_id"][:8]
+    left = {**visit(1, today)["items"][0], "prior_collected": 1}
+    again = visit(1, today, revisit=True, redispatched=mark, items=[left])
+    return today, again, visit(2, today, revisit=True), visit(3, today)
+
+
+def names(page):
+    return {s["request_id"][-1]: s["name"] for s in disk_state(page)["daylist"]["stops"]}
+
+
+def redispatched_visit_shows_address_again(browser, url):
+    print("\n— 결과 반영 뒤 다시 배차한 곳만 이름·전화·주소를 다시 보임 —")
+    ctx, page = open_mobile(browser, url)
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    try:
+        today, again, ended, waiting = first_result(page)
+        shown, hidden = "가상 주민 1", ""
+        scan_list(page, today, [again, ended, waiting], 2)
+        ok(names(page) == {"1": shown, "2": hidden, "3": "가상 주민 3"}, "다시 배차한 1번만 이름·주소가 돌아오고, 그냥 다시 실린 2번은 지운 채로")
+        home(page)
+        action(page, "1번 수거 이어가기")
+        card = page.locator(f".stop[href='#/stop/{rid(1)}']")
+        expect(card).to_contain_text(shown)
+        expect(card).to_contain_text("가상시 가상동 시험길 1")
+        expect(card.locator(".stop-state")).to_have_text("방문 전")
+        expect(card).to_contain_text("남음 1개")
+        expect(page.get_by_role("button", name="1번 전화", exact=True)).to_be_enabled()
+        page.evaluate("() => { window.__opened = []; window.__dgExternal = url => window.__opened.push(url); }")
+        page.get_by_role("button", name="1번 길안내").first.click()
+        page.wait_for_function("() => window.__opened.length === 1")
+        ok("35.11" in page.evaluate("() => window.__opened[0]"), "첫 화면의 지금 할 일·카드·전화·길안내가 1번을 가리킴")
+        page.screenshot(path=str(SHOTS / "redispatched-home.png"), full_page=True)
+        route(page, f"#/stop/{rid(1)}")
+        expect(page.locator(".who .name")).to_have_text(shown)
+        expect(page.locator(".who .phone a")).to_be_visible()
+        expect(page.get_by_text("재방문 건입니다.", exact=False)).to_be_visible()
+        ok("가상 지운 메모" not in str(disk_state(page)), "앞 방문의 메모는 되살리지 않음")
+        page.screenshot(path=str(SHOTS / "redispatched-stop.png"), full_page=True)
+
+        scan_list(page, today, [again, ended, waiting], 2, again=True)
+        ok(names(page)["1"] == shown, "같은 QR을 다시 읽어도 그대로")
+        scan_list(page, today, [again, ended, waiting], 2)
+        ok(names(page) == {"1": shown, "2": hidden, "3": "가상 주민 3"}, "반영 정보가 든 같은 갱신본을 새 QR로 받아도 옛 결과를 보고 지우지 않음")
+        home(page)
+        page.reload()
+        unlock(page)
+        expect(page.locator(".stop").first).to_be_visible()
+        ok(names(page)["1"] == shown and memory_state(page)["daylist"]["stops"][0]["name"] == shown, "앱을 닫았다 열어도 그대로")
+        restored = page.evaluate("""async () => {
+            const C = await import('./core.js'), F = await import('./field.js'), { deriveStop } = await import('./fees.js');
+            const st = F.mergeRestore(C.emptyState(), JSON.parse(JSON.stringify(C.st))), s = st.daylist.stops[0];
+            return { name: s.name, outcome: deriveStop(s, st.events).outcome };
+        }""")
+        ok(restored == {"name": shown, "outcome": None}, "백업을 새 휴대폰에 복원해도 다시 갈 곳 그대로")
+
+        # 새 방문의 결과를 저장: 반영 전에는 그대로, 반영이 확인되면 다시 지운다
+        page.evaluate("""async ({ id, line }) => { const C = await import('./core.js'), s = C.findStop(id);
+            await C.addEvent(s, 'FIELD_MEMO', { text: '가상 두 번째 메모' });
+            await C.addEvent(s, 'ITEM_RESULT', { line_id: line, qty_confirmed: 2, qty_collected: 1, reason: 'NOT_PUT_OUT' });
+            await C.addEvent(s, 'ATTEMPT', { outcome: 'NOT_COLLECTED' }); }""", {"id": rid(1), "line": again["items"][0]["line_id"]})
+        scan_list(page, today, [again, ended, waiting], 2, released=False)
+        ok(names(page)["1"] == shown, "새 결과가 아직 PC에 반영되지 않았으면 그대로")
+        done = {k: v for k, v in again.items() if k != "redispatched"}
+        scan_list(page, today, [done, ended, waiting], 2)
+        ok(names(page) == {"1": hidden, "2": hidden, "3": "가상 주민 3"} and "가상 두 번째 메모" not in str(disk_state(page)), "새 결과의 반영이 확인되면 다시 지움")
+        scan_list(page, today, [again, ended, waiting], 2)
+        ok(names(page)["1"] == hidden, "그 뒤에 읽은 옛 목록의 재배차 표시로는 되살아나지 않음")
+        second = next(e["event_id"][:8] for e in reversed(memory_state(page)["events"]) if e["kind"] == "ATTEMPT")
+        scan_list(page, today, [{**again, "redispatched": second}, waiting], 3)
+        ok(names(page)["1"] == shown, "한 번 더 다시 배차하면 다시 보임")
+
+        # 다시 배차했다가 취소하거나 다른 날로 옮겨 목록에서 빠짐
+        scan_list(page, today, [waiting], 4)
+        gone = next(s for s in disk_state(page)["daylist"]["stops"] if s["request_id"] == rid(1))
+        ok(gone["removed"] and gone["name"] == "" and gone["phone"] == "" and gone["lat"] is None, "목록에서 빠지면 앞 결과로 끝난 곳이므로 다시 지움")
+        scan_list(page, today, [{**again, "redispatched": second}, waiting], 5)
+        ok(names(page)["1"] == shown, "빠졌던 곳을 다시 배차하면 다시 보임")
+        page.evaluate("async id => { const C = await import('./core.js'); await C.addEvent(C.findStop(id), 'ARRIVE', {}); }", rid(1))
+        scan_list(page, today, [waiting], 6, released=False)
+        ok(names(page)["1"] == shown, "빠진 곳이라도 보내지 않은 기록이 있으면 그대로")
+        scan_list(page, today, [waiting], 6)
+        ok(names(page)["1"] == hidden, "그 기록의 반영이 확인되면 지움")
+        assert not errors, errors
+    finally:
+        ctx.close()
+
+
+CASES = (release_save_failure, release_double_tap, right_code_clears_the_wrong_code_alert, share_cancel_keeps_editable,
+         redispatched_visit_shows_address_again)
 
 
 def main():

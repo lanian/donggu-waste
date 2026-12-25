@@ -3,6 +3,7 @@ import * as F from '../field.js';
 import * as L from '../load.js';
 import * as S from '../store.js';
 import { LABEL, deriveStop, isStopDone, labelsUnchecked, matchText, needsResult } from '../fees.js';
+import { loadedSince } from '../final-unload.js';
 import * as NAV from '../nav.js';
 import { END_OF_DAY_H, ago, ask, btn, cancelAsked, clearRetakes, commit, dial, dongOf, findStop, flushPhotos, go, h, isSolo, outbox, pcStops, pcWorkDate, pendingPhotos, photoRetakes, render, savedToast, st, toast, todayKST, ui, workerName } from '../core.js';
 import { CHECKS, doInstall, installEvt, navBtn, runningAsApp } from '../widgets.js';
@@ -305,9 +306,8 @@ function closeCheck() {
   const labels = stops.filter(({ s, d }) => !s.pii_purged && !needsResult(s, d))
     .map(({ s, d }) => ({ s, held: labelsUnchecked(s, st.events), bad: (id) => (d.stickers[id]?.result ?? 'OK') !== 'OK' })).filter((x) => x.held.length);
   const labelsMissed = labels.filter((x) => !x.held.every(x.bad)).map((x) => x.s), labelsBad = labels.filter((x) => x.held.every(x.bad)).map((x) => x.s);
-  const prior = (s, l) => Math.max(0, Number(s.items.find((i) => i.line_id === l.line_id)?.prior_collected) || 0);
   const planned = stops.some(({ s }) => !!s.unload_after);
-  const loaded = stops.some(({ s, d }) => d.lines.some((l) => l.qty_collected > prior(s, l)));
+  const loaded = stops.some(({ s }) => loadedSince(s, st.events, []));
   const unloads = st.events.filter((e) => e.kind === 'UNLOAD' && kstDay(e.ts) === day).length;
   return { unrecorded, labelsMissed, labelsBad, unloads, unloadMissing: (planned || loaded) && !unloads, photos: pendingPhotos.length, retakes: photoRetakes() };
 }

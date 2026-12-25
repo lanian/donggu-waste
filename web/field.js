@@ -404,20 +404,36 @@ export function mergeRestore(cur, bak, gen = randomGen()) {
 }
 
 // ------------------------------------------------------------ 하루 중 같은 날 목록 갱신 (v0.13)
+/** PC가 이 결과 뒤에 다시 배차했다고 알린 곳(redispatched)이면 그 결과 기록의 번호. 이 휴대폰에 없는 결과면 0. */
+const redispatchedAt = (s, events) => s.redispatched && events.find((e) => e.request_id === s.request_id && e.kind === 'ATTEMPT' && String(e.event_id).startsWith(s.redispatched))?.seq || 0;
+/** 다시 배차됐고 새 방문의 결과는 아직 반영되지 않은 곳: 지운 이름·주소를 다시 보인다. carryOver로 새 방문이 시작한 번호를 정한 뒤에 본다. */
+export const visitAgain = (s, events, releasedSeq = 0) => redispatchedAt(s, events) > 0
+  && !events.some((e) => e.request_id === s.request_id && e.kind === 'ATTEMPT' && e.seq > (s.since_seq || 0) && e.seq <= releasedSeq);
 /** 같은 날짜의 새 목록(pl)에서, 이 휴대폰이 그날 이미 기록한 지점을 PC가 '재방문'처럼 돌려보낸 것(중간 결과 반영 뒤 PC가
  *  수거한 품목을 빼고 prior_collected로 보냄)을 이 휴대폰 기록 기준으로 되돌린다. 그렇게 하지 않으면 같은 날 기록이
  *  재방문으로 표시되고, 다 실은 품목 줄이 사라져 그 기록이 화면 계산에서 빠진다(기록이 '오래된 것'처럼 보임).
  *  - 이전 목록에도 있던 지점(같은 팀 목록)만 본다. 그 지점의 since_seq(어느 기록부터 볼지)는 이전 값을 그대로.
  *  - 이전 목록에 없던 재방문이 아니면 revisit 표시를 이전 값으로, 새 목록에 빠진 품목 줄 중 이 휴대폰 기록이 있는 줄은 이전 줄을 다시 넣는다.
+ *  - 결과 반영 뒤 사무실이 다시 배차한 곳(redispatched)은 되돌리지 않고 그때까지 반영된 결과 다음부터 새 방문으로 센다.
  *  pl.stops를 바꾸고, 되돌린 지점 수를 돌려준다. */
-export function carryOver(oldList, pl, events) {
+export function carryOver(oldList, pl, events, { releasedSeq = 0, fieldStops = [] } = {}) {
   if (!oldList || !pl || oldList.work_date !== pl.work_date) return 0;
   const prev = new Map(oldList.stops.map((s) => [s.request_id, s]));
   let n = 0;
   for (const s of pl.stops) {
-    const o = prev.get(s.request_id);
+    const o = prev.get(s.request_id), again = redispatchedAt(s, events);
+    if (again > (o?.since_seq ?? s.since_seq ?? 0)) {
+      const first = o || (fieldStops || []).find((x) => x.request_id === s.request_id);
+      s.day = o?.day || { since_seq: o?.since_seq ?? s.since_seq ?? 0, items: first?.items || [] };
+      s.since_seq = Math.max(again, ...events.filter((e) => e.request_id === s.request_id && e.kind === 'ATTEMPT' && e.seq <= releasedSeq).map((e) => e.seq));
+      const marks = new Map(events.filter((e) => e.request_id === s.request_id && e.kind === 'STICKER_CHECK' && e.seq > s.day.since_seq && e.seq <= s.since_seq).map((e) => [e.body.line_id, e]));
+      s.marks = [...marks.values()].filter((e) => e.body.result !== 'OK').map((e) => e.seq);
+      n++;
+      continue;
+    }
     if (!o) continue;
     if (o.since_seq != null) s.since_seq = o.since_seq;
+    if (o.day) Object.assign(s, { day: o.day, marks: o.marks });
     // PC에서 직접 추가한 수거량은 같은 날의 옛 휴대폰 수량으로 되돌리지 않는다.
     if ((s.pc_collection_ver || 0) > (o.pc_collection_ver || 0)) { n++; continue; }
     const mine = events.filter((e) => e.request_id === s.request_id && !(e.seq <= (o.since_seq || 0))

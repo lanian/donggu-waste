@@ -1,4 +1,4 @@
-import { deriveStop, needsResult } from './fees.js';
+import { dayView, deriveStop, needsResult } from './fees.js';
 import { hasCoord } from './nav.js';
 
 export const TOLL_GUIDANCE = '지도 앱에서 유료도로 제외 또는 무료도로 우선 경로를 선택하세요.';
@@ -8,9 +8,11 @@ function beforeUnload(events, today, pendingSeq) {
   return lastUnload ? events.filter((event) => event.seq <= lastUnload.seq) : [];
 }
 
-function loadedSince(stop, derived, before) {
-  const previous = new Map(deriveStop(stop, before).lines.map((line) => [line.line_id, line.qty_collected]));
-  return derived.lines.some((line) => line.qty_collected > (previous.get(line.line_id) || 0));
+// before(마지막 하차까지의 기록) 뒤에 실은 짐이 있는가. 같은 날 다시 배차된 곳은 앞 방문에서 실은 짐도 센다.
+export function loadedSince(stop, events, before) {
+  const day = dayView(stop);
+  const previous = new Map(deriveStop(day, before).lines.map((line) => [line.line_id, line.qty_collected]));
+  return deriveStop(day, events).lines.some((line) => line.qty_collected > (previous.get(line.line_id) || 0));
 }
 
 function carriedLoadDue(list, events, pendingSeq) {
@@ -33,7 +35,7 @@ export function intermediateUnloadState(state, today, orderedStops, pendingSeq) 
   for (const stop of active.slice(0, lastIntermediate)) {
     const derived = deriveStop(stop, events);
     if (needsResult(stop, derived)) return null;
-    hasLoad ||= loadedSince(stop, derived, before);
+    hasLoad ||= loadedSince(stop, events, before);
     if (hasLoad && stop.unload_after && stop.unload_after.final !== true) {
       return { key: `${today}/${list.assign_ver}/${stop.request_id}`, stop, site: stop.unload_after };
     }
@@ -59,8 +61,8 @@ export function finalUnloadState(state, today, records = null) {
   }
   const ready = !missingStops && !records.some(({ s, d }) => needsResult(s, d));
   const before = ready ? beforeUnload(events, today) : [];
-  const hasLoad = ready && (carriedLoadDue(list, events) || records.some(({ s, d }) =>
-    !s.removed && s.status !== 'CANCELLED' && loadedSince(s, d, before)));
+  const hasLoad = ready && (carriedLoadDue(list, events) || records.some(({ s }) =>
+    !s.removed && s.status !== 'CANCELLED' && loadedSince(s, events, before)));
   const recorded = state.finalUnloadReceipt === key && !hasLoad;
   return { key, site, depot: site.depot, ready, recorded, hasLoad, missingStops };
 }

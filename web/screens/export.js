@@ -389,17 +389,17 @@ async function screenExport() {
   return view;
 }
 // 결과 반영 코드를 넣은 뒤(또는 새 목록의 반영 정보): 결과가 끝났고(완료·일부·미수거) 그 기록이 모두 PC에 반영된 곳의 개인정보를 지운다.
-// 수량·결과 같은 기록은 사진 회수까지 남긴다. 보류·처리 전인 곳은 그대로 둔다.
-function purgeReleased() {
+// 수량·결과 같은 기록은 사진 회수까지 남긴다. 보류·처리 전인 곳은 그대로 둔다. 다시 배차했다가 목록에서 빠진 곳은 앞 결과로 끝난 곳이다.
+function purgeReleased(stops = [...(st.daylist ? st.daylist.stops : []), ...(st.fieldStops || [])]) {
   const at = new Date().toISOString();
   let n = 0;
-  for (const s of [...(st.daylist ? st.daylist.stops : []), ...(st.fieldStops || [])]) {
+  for (const s of stops) {
     if (s.pii_purged) continue;
-    const mine = st.events.filter((e) => e.request_id === s.request_id);
+    const mine = st.events.filter((e) => e.request_id === s.request_id), dropped = s.removed && s.day;
     const d = deriveStop(s, st.events);
-    if (d.resultNeedsConfirmation || !['DONE', 'PARTIAL', 'NOT_COLLECTED'].includes(d.outcome) || mine.some((e) => e.seq > st.releasedSeq)) continue;
+    if (mine.some((e) => e.seq > st.releasedSeq) || !dropped && (d.resultNeedsConfirmation || !['DONE', 'PARTIAL', 'NOT_COLLECTED'].includes(d.outcome))) continue;
     // 오늘 다시 가기로 약속했거나 재연락 예정이면 연락처·주소가 아직 필요하다
-    if (d.outcome !== 'DONE' && (d.contact === 'CALLBACK' || (d.appt && (!d.appt.date || d.appt.date === todayKST())))) continue;
+    if (!dropped && d.outcome !== 'DONE' && (d.contact === 'CALLBACK' || (d.appt && (!d.appt.date || d.appt.date === todayKST())))) continue;
     F.purgeStopPII(s, at);
     for (const e of mine) F.purgeEventPII(e);
     n++;

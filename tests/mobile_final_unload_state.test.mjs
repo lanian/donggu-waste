@@ -40,6 +40,14 @@ const empty = finalUnloadState(state([result(one, 1, 'NOT_COLLECTED'), result(tw
 assert.equal(empty.ready, true);
 assert.equal(empty.hasLoad, false);
 
+// 앞 방문에서 실은 짐을 아직 내리지 않고 같은 날 다시 배차된 곳: 새 방문에서 더 싣지 못해도 하차를 안내한다
+const again = { ...one, revisit: true, since_seq: 2, items: [{ line_id: 'first-line', qty: 2, prior_collected: 1 }], day: { since_seq: 0, items: one.items } };
+const twice = [loaded(one, 1), result(one, 2, 'PARTIAL'), result(one, 3, 'NOT_COLLECTED'), result(two, 4, 'ON_HOLD')];
+const carriedBack = { daylist: { ...list, stops: [again, two] } };
+assert.equal(finalUnloadState(state(twice.slice(0, 2), carriedBack), day).ready, false, '다시 배차된 곳은 아직 결과가 없다');
+assert.equal(finalUnloadState(state(twice, carriedBack), day).hasLoad, true);
+assert.equal(finalUnloadState(state([...twice.slice(0, 2), unloaded(2.5), ...twice.slice(2)], carriedBack), day).hasLoad, false);
+
 const printed = state(afterMid, { daylist: { ...list, printed_since_seq: 0, stops: [two] } });
 assert.equal(finalUnloadState(printed, day).missingStops, 1);
 assert.equal(finalUnloadState(printed, day).ready, false);

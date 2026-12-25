@@ -358,6 +358,53 @@ class TeamRecoveryTest(UsageHTTPCase):
             self.assertEqual(S.get_request(self.con, late["id"])["status"], "NOT_COLLECTED")
             self.assertEqual([s["request_id"] for s in S.build_daylist(self.con, again["batch_id"])[0]["stops"]], [other["id"]])
 
+    def test_only_a_visit_reassigned_after_its_result_is_marked_for_the_phone(self):
+        """휴대폰은 결과 반영 뒤 다시 배차한 곳만 이름·주소를 다시 보인다. 구분은 PC만 할 수 있으므로 목록에 표시를 싣는다."""
+        crew, phone = self.team("가상 재배차 팀")
+        again, ended, done, fresh = (self.request()[0] for _ in range(4))
+        batch = self.plan(DAY, crew, again, ended, done, fresh)
+
+        def marks(batch, day=DAY, phone=phone):
+            _, stops, _ = self.send(day, batch, phone, confirmed=False, at="03:00")
+            return {s["request_id"]: (s.get("redispatched"), None) for s in stops}
+
+        def visit(stop, outcome, collected=0, at="00:40", day=DAY):
+            line = {"line_id": stop["items"][0]["line_id"], "qty_confirmed": 3, "qty_collected": collected, "reason": ""}
+            events = [self.event(day, phone, stop, "ITEM_RESULT", line, at=at), self.event(day, phone, stop, body={"outcome": outcome}, at=at)]
+            return events, events[-1]["event_id"][:8]
+
+        _, stops, _ = self.send(DAY, batch, phone)
+        self.assertEqual(set(marks(batch).values()), {(None, None)})
+        first, first_id = visit(stops[0], "PARTIAL", 1)
+        self.upload(DAY, phone, *first, *visit(stops[1], "NOT_COLLECTED")[0], *visit(stops[2], "DONE", 3)[0])
+        self.assertEqual(marks(batch), {again["id"]: (None, None), ended["id"]: (None, None), done["id"]: (None, None), fresh["id"]: (None, None)},
+                         "이 배정에서 끝난 곳을 그냥 다시 실은 것은 재배차가 아니다")
+
+        batch = self.plan(DAY, crew, again, fresh, at="02:10")
+        self.assertEqual(marks(batch), {again["id"]: (first_id, None), fresh["id"]: (None, None)})
+        edited = S.edit_assignment(self.con, DAY, "reorder", {"crew_id": crew, "order": [fresh["id"], again["id"]]})["batches"][0]
+        self.assertEqual(marks(edited)[again["id"]], (first_id, None), "순서만 바꾼 갱신본에도 남는다")
+        with self.subTest("새로 등록한 휴대폰에도 앞 결과를 알려 준다"):
+            other = Phone(S.registration_text(self.con))
+            old = C.one(self.con, "SELECT device_id FROM crew WHERE id=?", (crew,))["device_id"]
+            device = S.register_device(self.con, other.code(), "가상 바꾼 휴대폰", confirm=True)["device_id"]
+            S.save_crew(self.con, {"id": crew, "name": "가상 재배차 팀", "device_id": device})
+            self.assertEqual(marks(edited, phone=other)[again["id"]], (first_id, None))
+            S.save_crew(self.con, {"id": crew, "name": "가상 재배차 팀", "device_id": old})
+
+        _, stops, _ = self.send(DAY, edited, phone, at="03:05")
+        item = next(s for s in stops if s["request_id"] == again["id"])["items"][0]
+        self.assertEqual((item["qty"], item["prior_collected"]), (3, 1))
+        second, second_id = visit(next(s for s in stops if s["request_id"] == again["id"]), "NOT_COLLECTED", 1, at="03:10")
+        self.upload(DAY, phone, *second, stamp=DAY + "T03:20:00Z")
+        self.assertEqual(marks(edited)[again["id"]], (None, None), "새 결과가 반영되면 표시를 뺀다")
+        later = self.plan(DAY, crew, again, fresh, at="04:00")
+        self.assertEqual(marks(later)[again["id"]], (second_id, None))
+
+        with self.subTest("다른 날 다시 가는 곳은 새 날짜 목록이라 표시가 필요 없다"):
+            S.reschedule_requests(self.con, [again["id"]], NEXT, "OTHER", "가상 다음 날")
+            self.assertEqual(marks(self.plan(NEXT, crew, again), NEXT), {again["id"]: (None, None)})
+
     def test_pickup_finished_by_this_list_stays_for_same_day_refresh(self):
         """이 배정의 기록이 있는 휴대폰에서 끝난 곳이 '목록에서 제외됨'으로 바뀌지 않아야 한다."""
         crew, phone = self.team("가상 같은 날 갱신 팀")

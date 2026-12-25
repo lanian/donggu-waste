@@ -567,6 +567,17 @@ def require_current_route(con, batch_id: str):
                          code='ROUTE_REVIEW_NEEDED')
 
 
+def _redispatched(con, batch, rid):
+    """이 배정(같은 팀·같은 날)의 결과가 반영된 뒤 다시 배차한 방문이면 그 결과 기록(ATTEMPT) ID 앞 8자리. 최종 결과가 반영되면 활성 배정이
+    풀리므로, 결과가 있는데 활성 배정에 묶여 있으면 다시 배차한 것이다. 휴대폰은 이 표시가 있는 곳만 지운 이름·주소를 다시 보인다."""
+    if finished_elsewhere(con, batch, [rid]):
+        return None
+    last = one(con, """SELECT e.event_id FROM result_event e, crew c WHERE c.id=? AND e.request_id=? AND e.kind='ATTEMPT' AND e.apply_status='APPLIED'
+        AND e.device_id<>'PC-COLLECTION' ORDER BY e.device_id=c.device_id DESC, CASE WHEN e.device_id=c.device_id THEN e.device_seq ELSE e.rowid END DESC LIMIT 1""",
+        (batch["crew_id"], rid))
+    return last["event_id"][:8] if last else None
+
+
 def _read_daylist(con, batch_id: str):
     from dgpc.pc_collection import SOURCE as pc_collection_source
 
@@ -616,6 +627,8 @@ def _read_daylist(con, batch_id: str):
             extra_u = {"unload_after": unload_by[r["id"]]}
         else:
             extra_u = {}
+        if revisit and items and s["active_batch"] and (again := _redispatched(con, b, r["id"])):
+            extra_u["redispatched"] = again
         # "dong": 행정동 이름(문자열). 휴대폰 목록 형식(dgproto)이 아직 모르면 압축할 때 빠진다.
         # "reduction": 감면율(%)·사유. 휴대폰 목록 압축 형식에는 감면율만 "rd"로 싣는다(사유 이름은 복지 정보라 휴대폰에 보내지 않음).
         # "levy_no": 부과번호 → "lv". 감면액 끝수 단위(접수에 저장된 값, 10원일 때만) → "ru"

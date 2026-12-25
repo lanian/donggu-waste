@@ -179,13 +179,15 @@ async function screenScan() {
             for (const s of pl.stops) s.since_seq = old.printed_since_seq;
           }
           // 같은 날 갱신본: 이 휴대폰이 이미 기록한 지점을 PC가 재방문처럼 돌려보낸 부분은 이 휴대폰 기록 기준으로(기록이 낡은 것으로 보이지 않게)
-          F.carryOver(old, pl, st.events);
+          F.carryOver(old, pl, st.events, st);
           diff = F.diffDaylist(old, pl);
           const ids = new Set(pl.stops.map((s) => s.request_id));
           const withEvents = new Set(st.events.map((e) => e.request_id));
-          for (const s of old.stops) if (!ids.has(s.request_id) && withEvents.has(s.request_id)) pl.stops.push({ ...s, removed: true });
-          // 이미 개인정보를 지운 곳은 다시 받아도 지운 채로 둔다(결과 반영 확인 뒤에는 휴대폰에 다시 두지 않음)
-          for (const s of pl.stops) { const o = old.stops.find((x) => x.request_id === s.request_id); if (o && o.pii_purged && !s.pii_purged) F.purgeStopPII(s, o.pii_purged); }
+          const gone = old.stops.filter((s) => !ids.has(s.request_id) && withEvents.has(s.request_id)).map((s) => ({ ...s, removed: true }));
+          purgeReleased(gone);
+          pl.stops.push(...gone);
+          // 이미 개인정보를 지운 곳은 다시 받아도 지운 채로 둔다(결과 반영 확인 뒤에는 휴대폰에 다시 두지 않음). 그 결과 뒤에 다시 배차한 곳만 다시 보인다
+          for (const s of pl.stops) { const o = old.stops.find((x) => x.request_id === s.request_id); if (o && o.pii_purged && !s.pii_purged && !F.visitAgain(s, st.events, st.releasedSeq)) F.purgeStopPII(s, o.pii_purged); }
           // 바뀐 표시는 그 지점을 열어 볼 때까지 남긴다(이전 표시 중 아직 안 본 것도 유지)
           const keep = Object.fromEntries(Object.entries(st.listChanges || {}).filter(([id]) => ids.has(id)));
           for (const [id, f] of Object.entries(diff.changes)) keep[id] = [...new Set([...(keep[id] || []), ...f])];
