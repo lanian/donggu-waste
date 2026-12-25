@@ -49,6 +49,8 @@ class RecoveryUI(unittest.TestCase):
         expect(p.get_by_text("이 화면에서만 표시")).to_have_count(0)
         target = p.locator(".toast.bad")
         expect(target).to_contain_text(request["receipt_no"])
+        # 화면을 다 그리면 초점이 제목으로 옮겨진다. 그 전에 누르면 Enter가 링크에 닿지 않는다.
+        expect(p.get_by_role("heading", name="배정·노선", level=1)).to_be_focused()
         target.get_by_role("link", name="해당 건 열기").press("Enter")
         expect(p.get_by_label("행정동", exact=True)).to_be_visible()
         expect(target).to_have_count(0)
