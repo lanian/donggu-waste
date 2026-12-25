@@ -177,9 +177,13 @@ async function screenRequest(id, focusField = '') {
   const dupBox = h('div');
   const checkDup = wrap(async () => {
     if (!F.phone.value && !F.address.value) return;
-    const d = await api(`duplicates?phone=${encodeURIComponent(F.phone.value)}&address=${encodeURIComponent(F.address.value)}&exclude=${isNew ? '' : id}`);
+    const all = await api(`duplicates?phone=${encodeURIComponent(F.phone.value)}&address=${encodeURIComponent(F.address.value)}&exclude=${isNew ? '' : id}`);
+    const d = all.filter((x) => !x.peer_id), remote = all.filter((x) => x.peer_id);
+    const list = (rows, href) => h('ul', {}, ...rows.map((x) => h('li', {}, h('a', { href: href(x) }, x.receipt_no), ` ${x.name} · ${fmtPhone(x.phone)} · ${x.address} · ${x.planned_date || '-'} · ${STATUS[x.status]}`)));
     dupBox.replaceChildren(...(d.length ? [h('div', { class: 'notice' }, h('strong', {}, `비슷한 미완료 접수 ${d.length}건 — 같은 건이면 기존 접수를 수정하세요 (자동으로 합치지 않습니다)`),
-      h('ul', {}, ...d.map((x) => h('li', {}, h('a', { href: `#/request/${x.id}` }, x.receipt_no), ` ${x.name} · ${fmtPhone(x.phone)} · ${x.address} · ${x.planned_date || '-'} · ${STATUS[x.status]}`))))] : []));
+      list(d, (x) => `#/request/${x.id}`))] : []),
+      ...(remote.length ? [h('div', { class: 'notice' }, h('strong', {}, `다른 PC(${[...new Set(remote.map((x) => x.source_label))].join(', ')})에 같은 연락처나 주소의 접수가 ${remote.length}건 있습니다 — 같은 건이면 여기서 새로 접수하지 말고 그 접수를 쓰세요`),
+        list(remote, (x) => `#/peer/${encodeURIComponent(x.peer_id)},${encodeURIComponent(x.id)}`))] : []));
   });
   F.phone.addEventListener('change', checkDup); F.address.addEventListener('change', checkDup);
 

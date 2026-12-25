@@ -349,7 +349,13 @@ async function screenDongs(arg = null) {
             if (!alive()) throw new Error('화면이 바뀌었습니다. 다시 열어 주세요.');
             if (JSON.stringify(value) !== JSON.stringify(payload())) throw new Error('확인 중 입력이 바뀌었습니다. 내용을 확인하고 다시 저장하세요.');
             const rows = Array.isArray(duplicates) ? duplicates : duplicates.rows || [];
-            if (rows.length) { acceptedDuplicate = sig; notice.append(h('p', { class: 'notice warn', role: 'alert' }, `담당 범위에 비슷한 접수 ${rows.length}건이 있습니다. 별개 접수가 맞으면 접수 저장을 다시 누르세요.`)); throw new Error('중복 가능성을 확인해 주세요.'); }
+            const remote = rows.filter((x) => x.peer_id), own = rows.length - remote.length;
+            if (rows.length) {
+              acceptedDuplicate = sig;
+              notice.append(h('p', { class: 'notice warn', role: 'alert' }, own ? `담당 범위에 비슷한 접수 ${own}건이 있습니다. ` : '',
+                remote.length ? `다른 PC(${[...new Set(remote.map((x) => x.source_label))].join(', ')})에 같은 연락처나 주소의 접수가 ${remote.length}건 있습니다. ` : '', '별개 접수가 맞으면 접수 저장을 다시 누르세요.'));
+              throw new Error('중복 가능성을 확인해 주세요.');
+            }
           }
         }
         try {

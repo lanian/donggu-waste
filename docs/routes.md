@@ -31,7 +31,7 @@
 | `dong-work/requests` | ✓ | ✓ |  | ✓ | ✓ | write |  | LIST | 현재 범위·기준일·처리 종류로 50건씩 접수 조회. |
 | `dong-work/requests/{id}` | ✓ | ✓ |  | ✓ | ✓ | write |  | VIEW | 다른 동 접수의 원문을 포함하지 않는 상세 권한 검사. |
 | `dong-work/requests/{id}/nearby` | ✓ | ✓ |  | ✓ | ✓ | write |  | LIST |  |
-| `dong-work/duplicates` | ✓ | ✓ |  | ✓ | ✓ | write |  | SEARCH | 허용 범위 안의 접수만 중복 후보로 제공. |
+| `dong-work/duplicates` | ✓ | ✓ |  | ✓ | ✓ | write |  | SEARCH | 허용 범위 안의 접수만 중복 후보로 제공(다른 PC에서 받은 접수 포함). |
 | `dong-work/dong-detect` | ✓ | ✓ |  | ✓ | ✓ | write |  |  | 주소에서 행정동을 판별하고 담당 범위 안의 후보만 제공. |
 | `dong-work/geocode` | ✓ | ✓ |  | ✓ | ✓ | write |  |  | 선택 동을 검사한 뒤 공개 주소 자료의 위치 찾기(외부 호출 없음). |
 | `dong-work/assignments` | ✓ | ✓ |  | ✓ | ✓ | write |  |  | 선택 범위의 배정만 표시하고 혼합 배정은 shared로 안내. |
@@ -91,7 +91,7 @@
 | `requests` | ✓ | ✓ | ✓ | ✓ |  | read |  | LIST | 접수 검색(수거팀 계정: 자기 팀에 배정된 접수만). |
 | `requests/{id}` | ✓ | ✓ | ✓ | ✓ |  | read |  | VIEW | 접수 상세. |
 | `requests/{id}/nearby` | ✓ | ✓ | ✓ | ✓ |  | write |  | LIST |  |
-| `duplicates` | ✓ | ✓ |  | ✓ |  | read |  | SEARCH | 중복 후보(전화·주소). |
+| `duplicates` | ✓ | ✓ |  | ✓ |  | read |  | SEARCH | 중복 후보(전화·주소). 다른 PC에서 받은 접수에는 peer_id·source_label이 있다. |
 | `batches` | ✓ | ✓ | ✓ | ✓ |  | read |  | LIST | 그날 배정 목록(수거팀은 자기 팀만). |
 | `conflicts` | ✓ | ✓ |  | ✓ |  | read |  | LIST | 충돌함(현장 접수·정정 요청 원문 = 개인정보 포함). |
 | `field-intakes` | ✓ | ✓ |  | ✓ |  | read |  | SEARCH | 현장 접수 확인 목록. |

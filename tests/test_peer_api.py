@@ -116,6 +116,40 @@ class PeerAPITest(SessionHTTPTestCase):
         )
         self.assertEqual([r["id"] for r in self.get("peer/records", staff)[1]["records"]], [ids[1]])
 
+    def test_same_resident_on_another_pc_is_listed_as_duplicate_within_allowed_dongs(self):
+        a, _ = (area.save_dong(self.con, {"name": n}) for n in ("가상A동", "가상B동"))
+        users.create_user(self.con, "dup_office", "가상 담당", "DONG", "Synthetic-Scope-66", must_change=False, dong_ids=[a])
+        staff = self.login("dup_office", "Synthetic-Scope-66")
+        peer_sync.configure(self.con, {"enabled": True, "label": "가상 본청", "scope": "*", "host": "127.0.0.1", "port": 18876})
+        ident = peer_transport.create_identity()
+        node = ident["node_id"]
+        peer_sync.approve(self.con, {"scope": "*", "card": {
+            "node_id": node, "cert_pem": ident["cert_pem"], "host": "127.0.0.1", "port": 18877, "label": "가상 원본",
+            "issuer": peer_numbers.issuer_for_node(node)}})
+        rows = [{"dong": "가상A동", "phone": "01000000071", "address": "가상 중복로 1"}, {"dong": "가상B동", "phone": "01000000072", "address": "가상 중복로 1"},
+                {"dong": "가상A동", "phone": "01000000071", "address": "가상 중복로 1", "status": "DONE"}]
+        for row in rows:
+            service.create_request(self.con, {**self.request_body(), **row})
+        batch = peer_records.export_changes(self.con, node, "*", 0)
+        self.con.execute("UPDATE request SET phone='01000000099', address='가상 다른 길 9'")  # 상대 PC에만 있는 접수로 만든다
+        for i, change in enumerate(batch["changes"]):
+            change["id"] = change["record"]["id"] = f"remote-{i}"
+            change["record"]["status"] = rows[i].get("status", change["record"]["status"])
+        peer_records.apply_changes(self.con, node, "*", batch)
+        self.con.execute("UPDATE peer_partner SET last_ok=?", (service.now(),))
+        query = "duplicates?" + urlencode({"phone": "010-0000-0071", "address": "가상  중복로1"})
+        found = {}
+        for who, cookie, path in (("intake", self.worker_cookie, query), ("dong", staff, "dong-work/" + query)):
+            status, out = self.get(path, cookie)
+            self.assertEqual(status, 200, out)
+            found[who] = sorted((r["id"], r.get("peer_id"), r.get("source_label")) for r in out)
+        self.assertEqual(found, {"intake": [("remote-0", node, "가상 원본"), ("remote-1", node, "가상 원본")], "dong": [("remote-0", node, "가상 원본")]})
+        self.assertEqual(self.get("duplicates?" + urlencode({"phone": "", "address": "가상 없는 길 3"}), self.worker_cookie), (200, []))
+        self.assertIs(self.get("bootstrap", self.worker_cookie)[1]["peer_sync"], True)  # 일지·월보·통계 안내에 쓴다
+        self.con.execute("UPDATE peer_local SET enabled=0")
+        self.assertEqual(self.get(query, self.worker_cookie), (200, []))
+        self.assertIs(self.get("bootstrap", self.worker_cookie)[1]["peer_sync"], False)
+
 
 class LocalNetworkChoicesTest(unittest.TestCase):
     def test_private_addresses_of_usable_interfaces_only(self):

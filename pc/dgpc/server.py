@@ -930,8 +930,8 @@ class Handler(BaseHTTPRequestHandler):
     @endpoint("GET", "dong-work/duplicates", DW.READ_ROLES, lock="write",
               access=("SEARCH", lambda h, out, qs: ("", len(out), "동별 중복 후보") if out else None))
     def ep_dong_work_duplicates(self, qs):
-        """허용 범위 안의 접수만 중복 후보로 제공."""
-        return DW.duplicates(self.c, self.user, qs)
+        """허용 범위 안의 접수만 중복 후보로 제공(다른 PC에서 받은 접수 포함)."""
+        return DW.duplicates(self.c, self.user, qs) + self._peer_duplicates(qs)
 
     @endpoint("GET", "dong-work/dong-detect", DW.READ_ROLES, lock="write")
     def ep_dong_work_detect(self, qs):
@@ -1412,8 +1412,8 @@ class Handler(BaseHTTPRequestHandler):
 
     @endpoint("GET", "duplicates", VIEW, access=("SEARCH", lambda h, out, qs: ("", len(out), "중복 후보 조회") if out else None))
     def ep_duplicates(self, qs):
-        """중복 후보(전화·주소)."""
-        return S.find_duplicates(self.c, qs.get("phone", ""), qs.get("address", ""), qs.get("exclude") or None)
+        """중복 후보(전화·주소). 다른 PC에서 받은 접수에는 peer_id·source_label이 있다."""
+        return S.find_duplicates(self.c, qs.get("phone", ""), qs.get("address", ""), qs.get("exclude") or None) + self._peer_duplicates(qs)
 
     @endpoint("GET", "batches", ALL, access=("LIST", lambda h, out, qs: (
         "", sum(b.get("count") or len(b.get("stops") or []) for b in out), f"배정 목록 {qs['date']}") if out else None))  # 이름·주소 포함: 건수만
@@ -2320,6 +2320,9 @@ class Handler(BaseHTTPRequestHandler):
         if self.user["role"] != "DONG":
             return None
         return [d["name"] for d in DW.safe_dongs(self.c, DW.actor(self.c, self.user))]
+
+    def _peer_duplicates(self, qs):
+        return peer_sync.shared_duplicates(self.c, qs.get("phone", ""), qs.get("address", ""), qs.get("exclude") or None, self._peer_user_dongs())
 
     @endpoint("GET", "peer/status", ADMIN)
     def ep_peer_status(self, qs):

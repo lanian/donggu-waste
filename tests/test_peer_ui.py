@@ -101,6 +101,10 @@ class FakeApi:
             return 200, {'dongs': [], 'assignees': [], 'rows': [], 'today': TODAY, 'page': 1, 'pages': 1, 'total': 0}
         if endpoint == 'pending':
             return 200, {}
+        if endpoint == 'duplicates':
+            return 200, [{'id': 'own1', 'receipt_no': 'DG-20261207-0001', 'name': '가상 주민', 'phone': '01000000001', 'address': '가상로 1', 'planned_date': TODAY, 'status': 'RECEIVED'},
+                         {'id': 'r2', 'receipt_no': 'R1-20261207-0002', 'name': '가상 주민', 'phone': '01000000001', 'address': '가상로 1', 'planned_date': None, 'status': 'ASSIGNED',
+                          'peer_id': 'c3' * 32, 'source_label': '가상2동 PC'}]
         if not endpoint.startswith('peer/'):
             return 200, {}
         if endpoint in ('peer/records', 'peer/record'):
@@ -685,6 +689,20 @@ def role_checks(browser, url, fake):
             page.get_by_role('button', name='다른 PC 접수', exact=True).click()
             expect(page.locator('main table.grid tbody tr')).to_have_count(2)
             ok(page.locator('main a[href="#/settings/peer"]').count() == 0 and not errors, f'{ROLE_LABEL[role]}: 다른 PC 접수 조회 {errors}')
+            todo = page.evaluate("""async (items) => (await import('/screens/home.js')).pendingTodos({ items }).map((x) => [x.key, x.text, x.href])""",
+                                 [{'key': 'reclose_days', 'count': 2, 'oldest': '2026-10-03'}, {'key': 'peer_requests', 'count': 1, 'oldest': TODAY}])
+            asked = [['peer_requests', f'다른 PC에서 받은 업무 요청 1건 · 가장 오래된 {int(TODAY[5:7])}/{int(TODAY[8:])}', '#/peer/inbox']] if role == 'INTAKE' else []
+            ok(todo == [['reclose_days', '마감 뒤 바뀌어 다시 마감할 날 2일 · 가장 오래된 10/3', '#/close?date=2026-10-03']] + asked,
+               f'{ROLE_LABEL[role]}: 처리할 일에 다시 마감할 날, 처리할 수 있는 역할에만 받은 요청 {todo}')
+            if role == 'INTAKE':
+                page.goto(url + '/#/request/new')
+                page.get_by_label('연락처', exact=True).fill('01000000001')
+                page.get_by_label('연락처', exact=True).press('Tab')
+                expect(page.get_by_text('비슷한 미완료 접수 1건', exact=False)).to_be_visible()
+                other = page.locator('.notice', has_text='다른 PC(가상2동 PC)에 같은 연락처나 주소의 접수가 1건 있습니다')
+                expect(other).to_be_visible()
+                ok(other.get_by_role('link', name='R1-20261207-0002').get_attribute('href') == '#/peer/' + 'c3' * 32 + ',r2' and not errors,
+                   f'새 접수: 다른 PC에 있는 같은 주민의 접수를 PC 이름과 함께 알림 {errors}')
         finally:
             context.close()
 

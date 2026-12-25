@@ -485,7 +485,7 @@ def duplicate_count_for_date(con, day, *, allowed_dongs=None, allowed_peers=None
     return con.execute(sql, params).fetchone()[0]
 
 
-def list_received(con, *, dong=None, q="", allowed_dongs=None, allowed_peers=None, limit=None, offset=0) -> list:
+def list_received(con, *, dong=None, q="", allowed_dongs=None, allowed_peers=None, limit=None, offset=0, unfinished=False) -> list:
     _require(dong is None or _text(dong, 20, empty=True))
     _require(_text(q, 512, empty=True))
     _require((limit is None or _integer(limit, 1, 201)) and _integer(offset))
@@ -501,6 +501,8 @@ def list_received(con, *, dong=None, q="", allowed_dongs=None, allowed_peers=Non
         fields = ("receipt_no", "levy_no", "dong", "crew_name", "name", "phone", "address")
         sql += " AND (" + " OR ".join(f"instr(lower(json_extract(r.record_json,'$.{k}')),lower(:q))>0" for k in fields) + ")"
         params["q"] = q.strip()
+    if unfinished:
+        sql += " AND json_extract(r.record_json,'$.status') NOT IN ('DONE','CANCELLED')"
     sql += " ORDER BY r.received_at DESC,r.peer_id,r.rid"
     if limit is not None or offset:
         sql += " LIMIT :page_size OFFSET :page_offset"

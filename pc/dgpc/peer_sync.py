@@ -10,7 +10,7 @@ import threading
 from datetime import datetime, timedelta, timezone
 
 from dgpc import close_receipt_sync, peer_actions, peer_close, peer_introductions, peer_numbers, peer_records, peer_transport, privacy
-from dgpc.core import StaleError, UserError, audit, now, one, rows, tx
+from dgpc.core import StaleError, UserError, audit, norm_addr, norm_phone, now, one, rows, tx
 
 LOST_SHOWN = 200  # 해제 확인 창에 보일 접수 수. 건수는 모두 센다
 
@@ -306,7 +306,15 @@ def _current_time(value):
         return False
 
 
-def shared_records(con, allowed_dongs, q, requested_dong=None, *, limit=None, offset=0):
+def shared_duplicates(con, phone, address, exclude_id, allowed_dongs):
+    """접수할 때 알려 줄, 다른 PC에 같은 연락처나 주소로 남아 있는 미완료 접수(이 PC의 중복 찾기와 같은 기준)."""
+    p, a = norm_phone(phone), norm_addr(address)
+    return [{k: r[k] for k in ("id", "receipt_no", "name", "phone", "address", "planned_date", "status", "peer_id", "source_label")}
+            for r in shared_records(con, allowed_dongs, "", unfinished=True)
+            if r["id"] != exclude_id and ((p and r["phone"] == p) or (a and norm_addr(r["address"]) == a))]
+
+
+def shared_records(con, allowed_dongs, q, requested_dong=None, *, limit=None, offset=0, unfinished=False):
     if not one(con, "SELECT 1 AS yes FROM peer_local WHERE id=1 AND enabled=1"):
         return []
     partners = {
@@ -319,7 +327,7 @@ def shared_records(con, allowed_dongs, q, requested_dong=None, *, limit=None, of
             raise UserError("담당 동의 접수만 열 수 있습니다.")
         allowed_dongs = [requested_dong]
     items = peer_records.list_received(
-        con, q=q, allowed_dongs=allowed_dongs, allowed_peers=partners.keys(), limit=limit, offset=offset
+        con, q=q, allowed_dongs=allowed_dongs, allowed_peers=partners.keys(), limit=limit, offset=offset, unfinished=unfinished
     )
     return [dict(r, source_label=partners[r["peer_id"]]) for r in items]
 

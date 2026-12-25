@@ -61,7 +61,7 @@ FIXTURE = r"""async ({role}) => {
   else if(endpoint==='dong-work/requests'&&(options.method||'GET')==='GET')out={rows:[{...row,name:'가상 주민 '+dong}],total:1,page:1,pages:1};
   else if(endpoint==='dong-work/requests/r1'&&(options.method||'GET')==='GET')out={...row,...window.__detailFields};
   else if(endpoint==='dong-work/requests')out={id:'r1',receipt_no:row.receipt_no,warnings:[]};
-  else if(endpoint==='dong-work/duplicates')out=window.__duplicateDongs.includes(dong)?[{id:'duplicate-fixture',receipt_no:'DG-20261108-0002'}]:[];
+  else if(endpoint==='dong-work/duplicates')out=window.__duplicateDongs.includes(dong)?[{id:'duplicate-fixture',receipt_no:'DG-20261108-0002'},...(dong==='d1'?[{id:'remote-fixture',receipt_no:'R1-20261108-0003',peer_id:'c3'.repeat(32),source_label:'가상2동 PC'}]:[])]:[];
   else if(endpoint==='dong-work/dong-detect')out=window.__dongResults?.[u.searchParams.get('address')]||{dong:null,dong_id:null,candidates:[]};
   else if(endpoint==='dong-work/geocode')out={lat:35.145,lon:126.923,label:'가상 위치',exact:true};
   else if(endpoint==='dong-work/assignments')out=[];
@@ -444,6 +444,7 @@ def duplicate_scope_regressions(browser, url):
         dlg.get_by_label('접수 행정동', exact=True).select_option('d1')
         dlg.get_by_role('button', name='접수 저장', exact=True).click()
         page.wait_for_function("window.__calls.filter(x=>x.endpoint==='dong-work/duplicates').length===2")
+        expect(dlg.get_by_text('다른 PC(가상2동 PC)에 같은 연락처나 주소의 접수가 1건 있습니다.', exact=False)).to_be_visible()
         ok(page.evaluate("window.__calls.filter(x=>x.endpoint==='dong-work/duplicates')[1].search.includes('dong=d1')") and not page.evaluate("window.__calls.some(x=>x.endpoint==='dong-work/requests'&&x.method==='POST')"), '동이 바뀌면 이전 동의 중복 확인을 재사용하지 않는다')
     finally:
         context.close()
