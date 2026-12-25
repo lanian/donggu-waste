@@ -422,7 +422,8 @@ def _visit_conflict(con, ev: dict, dev_id: str) -> str | None:
                 AND a.device_seq>i.device_seq AND a.device_seq<?4)""", (rid, dev_id, gen, seq)):
         return "같은 방문의 품목 결과가 반영되지 않음 — 품목 결과를 먼저 처리하세요"
     if ev["body"].get("outcome") == "DONE" and (left := _left_after_done(con, rid, dev_id, ev.get("base_req_ver"))):
-        return f"휴대폰은 완료로 적었으나 지금 접수에 남은 품목이 있음({left}개)"
+        return (f"휴대폰은 완료로 적었으나 지금 접수에 남은 품목이 있음({left}개) — "
+                "PC 수거 처리에 현장 확인 수량과 실제 수거분을 먼저 입력한 뒤 거부하세요")
     return None
 
 

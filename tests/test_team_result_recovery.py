@@ -776,7 +776,7 @@ class TeamRecoveryTest(UsageHTTPCase):
         _, result = self.upload(DAY, phone, *old, *self.visit(DAY, phone, stops[1], b, 2, "DONE", confirmed=2), *self.visit(DAY, phone, stops[2], c, 3, "DONE"))
         self.assertEqual((result["applied"], result["conflict"]), (5, 1))
         self.assertEqual((self.state(counted), self.state(reduced)), (("DONE", 2, 0), ("DONE", 3, 0)), "줄인 접수는 현장에서 확인한 수량 그대로")
-        self.assertEqual((self.state(grown)[0], self.reasons(grown)), ("IN_PROGRESS", ["휴대폰은 완료로 적었으나 지금 접수에 남은 품목이 있음(1개)"]))
+        self.assertEqual((self.state(grown)[0], self.reasons(grown)), ("IN_PROGRESS", ["휴대폰은 완료로 적었으나 지금 접수에 남은 품목이 있음(1개) — PC 수거 처리에 현장 확인 수량과 실제 수거분을 먼저 입력한 뒤 거부하세요"]))
         with self.assertRaisesRegex(C.UserError, "남은 품목이 1개"):
             S.resolve_conflict(self.con, old[1]["event_id"], "APPLY", "가상 확인")
         # PC 수거 처리에 확인 수량 2, 실제 수거 1을 입력하면 남은 1개가 다음 수거로 남는다
