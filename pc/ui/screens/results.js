@@ -10,7 +10,7 @@ import { fieldIntakeFileCard } from './field-intake-file.js';
 const CODE_NAME = { R: '수신 코드', D: '결과 반영 코드', P: '사진 회수 코드' };
 const codeEl = (kind, code) => h('span', { class: 'code-wrap', title: CODE_NAME[kind] }, h('span', { class: 'code-kind' }, kind + '-'), h('span', { class: 'big' }, code ? `${code.slice(0, 4)} ${code.slice(4)}` : ''));
 const IMP_LABEL = { applied: '반영', skipped_duplicate: '중복 건너뜀', conflict: '충돌함으로', review: '현장 요청 → 충돌함', field_intakes: '현장 접수 만듦', photos_expected: '사진 기록', recovered: '사진 회수',
-  already: '이미 회수', hash_mismatch: '해시 불일치', unexpected: '결과보다 먼저 온 사진', purged: '파기 자료 제외', seq_reused: '순번 겹침(반영·확인만)', stored_other: '기타 기록 보관', requests: '접수', events: '기록', unloads_applied: '하차' };
+  already: '이미 회수', ignored: '반영하지 않은 기록', unloads: '하차', hash_mismatch: '해시 불일치', unexpected: '결과보다 먼저 온 사진', purged: '파기 자료 제외', seq_reused: '순번 겹침(반영·확인만)', stored_other: '기타 기록 보관', requests: '접수', events: '기록', unloads_applied: '하차' };
 const impSummary = (r) => Object.entries(r || {}).filter(([k, v]) => IMP_LABEL[k] && typeof v === 'number' && v).map(([k, v]) => `${IMP_LABEL[k]} ${v}`).join(' · ') || '변경 없음';
 const IMP_KIND = { RESULT: '결과', PHOTO: '사진', SOLO: '단독 옮김', PC: 'PC 수거 입력' };
 async function screenResults() {
@@ -182,7 +182,8 @@ async function screenResults() {
           oninput: (e) => confReasons.set(c.event_id, e.target.value) });
         rowsEl.push(h('tr', { class: 'ev', 'data-import': c.import_id }, h('td', { class: 'muted small' }, c.import_id ? teamOf(c.import_id) || '' : ''),
           h('td', {}, EVENT_KIND[c.kind] || c.kind), h('td', {}, c.kind === 'CORRECTION' ? correctionBody(c) : eventBody(c.kind, c.body_json)), h('td', { class: 'nowrap' }, kst(c.device_ts)),
-          h('td', {}, c.conflict_reason, c.warning ? h('div', {}, chip(c.warning, 'warn')) : null),
+          h('td', {}, c.conflict_reason, c.warning ? h('div', {}, chip(c.warning, 'warn')) : null,
+            c.kind === 'UNLOAD' ? h('div', { class: 'muted small' }, c.unload_crew ? `반영하면 ${c.unload_crew}의 하차로 기록` : '팀을 알 수 없음 — [일일 마감]의 하차 기록에 직접 입력한 뒤 거부') : null),
           h('td', {}, h('span', { class: 'row' }, why, btn('반영', wrap(async () => { await post('conflicts/' + c.event_id, { action: 'APPLY', reason: why.value }); toast('반영했습니다'); loadConf(); refreshBadges(true); }), 'small'),
             btn('거부', wrap(async () => { await post('conflicts/' + c.event_id, { action: 'REJECT', reason: why.value }); toast('거부로 기록했습니다'); loadConf(); refreshBadges(true); }), 'small danger')))));
       });
@@ -212,7 +213,7 @@ const EVENT_KIND = { CONTACT: '연락 결과', FIELD_ITEM_ADD: '현장 품목 �
   FIELD_INTAKE: '현장 접수', CORRECTION: '정정 요청', CANCEL_REQUEST: '취소 요청' };
 const BODY_KEY = { result: '결과', outcome: '결과', line_id: '품목 행', qty_confirmed: '현장 수량', qty_collected: '실은 수량', reason: '사유', name: '품목', spec: '규격', qty: '수량', unit_label: '단위',
   date: '날짜', start: '시작', end: '끝', phase: '단계', text: '메모', worker: '작업자', response: '응답', extra: '추가 금액', total: '현장 금액', received: '접수 금액', template: '문구', app: '앱',
-  number: '번호', decision: '판단', acc: '정확도(m)', lat: '위도', lon: '경도', volume_m3: '부피(m³)', weight_kg: '중량(kg)', place: '장소', no_photo_reason: '사진 없는 사유', taken_at: '촬영 시각', source: '출처', line_kind: '구분',
+  number: '번호', decision: '판단', acc: '정확도(m)', lat: '위도', lon: '경도', volume_m3: '부피(m³)', weight_kg: '중량(kg)', place: '장소', work_date: '작업일', at_time: '시각', note: '메모', no_photo_reason: '사진 없는 사유', taken_at: '촬영 시각', source: '출처', line_kind: '구분',
   temp_no: '휴대폰 임시번호', fields: '고칠 칸', code: '사유 코드', items: '품목 수', planned_date: '예정일', phone: '연락처', address: '주소', spot_note: '상세 위치' };
 const BODY_VAL = { ...STATUS, ...CONTACT, ...REASON, ...STICKER, ...NOTICE, ...SMS_T, ...NO_PHOTO, BEFORE: '수거 전', AFTER: '수거 후', RECEIVED: '처음 접수', FIELD: '현장 추가', LEAVE: '미수거', COLLECT: '그래도 수거' };
 function eventBody(kind, raw) {

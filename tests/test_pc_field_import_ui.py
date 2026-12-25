@@ -307,6 +307,24 @@ def main():
                 assert not reads
             finally:
                 field_context.close()
+            # 팀 연결이 풀린 휴대폰의 하차 기록: 건수에 드러나고, 충돌함에서 어느 팀의 하차가 되는지 보고 반영한다.
+            api("crews", {"id": crew["id"], "name": "가상 현장 팀", "device_id": None, "capacity_m3": 8})
+            page.goto(url + "#/home")
+            page.goto(url + "#/results")
+            unloads = [phone.event("", "UNLOAD", {"place": "가상 반입지", "at_time": "14:20", "work_date": day, **measured})
+                       for measured in ({"weight_kg": 320}, {})]
+            upload_result({"name": "unload.dgr", "mimeType": "application/octet-stream", "buffer": phone.seal(unloads, day)})
+            expect(page.locator("#import-run .imp-row").first).to_contain_text("충돌함으로 1 · 반영하지 않은 기록 1")
+            unload_row = page.locator("#conflicts tr.ev", has_text="가상 반입지")
+            expect(unload_row).to_contain_text("팀에 연결되지 않은 휴대폰의 하차 기록")
+            expect(unload_row).to_contain_text("반영하면 가상 현장 팀의 하차로 기록")
+            for shown in ("중량(kg)320", f"작업일{day}", "시각14:20"):
+                expect(unload_row).to_contain_text(shown)
+            page.screenshot(path=str(evidence / "green-unload-conflict.png"), full_page=True)
+            unload_row.get_by_label("판단 사유").fill("가상 계근표 확인")
+            unload_row.get_by_role("button", name="반영", exact=True).click()
+            expect(unload_row).to_have_count(0)
+            assert [(row["crew_id"], row["weight_kg"]) for row in api(f"unloads?date={day}")] == [(crew["id"], 320)]
             assert not errors, errors
             print("PASS: real encrypted file/QR FIELD_INTAKE/FIELD_ITEM_ADD, conflict, duplicate, history retry, failed file, stale reads/session, FIELD role")
         finally:

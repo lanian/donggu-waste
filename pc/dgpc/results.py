@@ -130,16 +130,14 @@ def import_result(con, data: bytes, channel: str = "MAIL", prepared: dict | None
                 return
             if ev["kind"] == "UNLOAD":  # 휴대폰에서 기록한 하차 (접수와 무관, 팀 단위)
                 b = ev.get("body") if isinstance(ev.get("body"), dict) else {}
-                ok_ = bool(crew) and (_num(b.get("volume_m3")) or _num(b.get("weight_kg")))
-                insert_event(ev, "", ev.get("assign_ver") or 0, None, "UNLOAD", b, "APPLIED" if ok_ else "REJECTED",
-                             None if ok_ else "팀에 연결되지 않은 휴대폰이거나 부피·중량 없음")
-                if ok_:
-                    con.execute("""INSERT OR IGNORE INTO unload_log (id, crew_id, work_date, at_time, place, volume_m3, weight_kg, note, recorded_at)
-                        VALUES (?,?,?,?,?,?,?,?,?)""", (ev["event_id"], crew["id"], b.get("work_date") or payload.get("work_date") or today_kst(),
-                                                         str(b.get("at_time") or "")[:5], str(b.get("place") or "반입지")[:60],
-                                                         _num(b.get("volume_m3")) or None, _num(b.get("weight_kg")) or None,
-                                                         ("휴대폰 기록 " + str(b.get("note") or "")).strip()[:200], now()))
-                    counts["unloads"] = counts.get("unloads", 0) + 1
+                b["work_date"] = b.get("work_date") or payload.get("work_date") or today_kst()
+                measured = _num(b.get("volume_m3")) or _num(b.get("weight_kg"))
+                status, why, count = (("REJECTED", "부피·중량이 없는 하차 기록", "ignored") if not measured
+                                      else ("APPLIED", None, "unloads") if crew else ("CONFLICT", "팀에 연결되지 않은 휴대폰의 하차 기록", "conflict"))
+                insert_event(ev, "", ev.get("assign_ver") or 0, None, "UNLOAD", b, status, why)
+                counts[count] = counts.get(count, 0) + 1
+                if status == "APPLIED":
+                    _add_phone_unload(con, ev["event_id"], crew["id"], b)
                 return
             ev.setdefault("request_id", "")
             if not isinstance(ev.get("body"), dict):
@@ -368,6 +366,23 @@ def _visit_conflict(con, ev: dict, dev_id: str) -> str | None:
     return None
 
 
+def _add_phone_unload(con, event_id: str, crew_id: str, b: dict):
+    con.execute("""INSERT OR IGNORE INTO unload_log (id, crew_id, work_date, at_time, place, volume_m3, weight_kg, note, recorded_at)
+        VALUES (?,?,?,?,?,?,?,?,?)""", (event_id, crew_id, b.get("work_date") or today_kst(), str(b.get("at_time") or "")[:5], str(b.get("place") or "반입지")[:60],
+                                         _num(b.get("volume_m3")) or None, _num(b.get("weight_kg")) or None,
+                                         ("휴대폰 기록 " + str(b.get("note") or "")).strip()[:200], now()))
+
+
+def _unload_crew(con, e: dict, b: dict) -> dict | None:
+    """충돌함에 있는 하차 기록의 팀: 그날 그 갱신본을 이 휴대폰으로 보낸 팀, 보낸 기록이 없으면 이 휴대폰이 연결된 적 있는 하나뿐인 팀. 확실하지 않으면 None."""
+    found = rows(con, """SELECT DISTINCT c.id, c.name FROM transfer_bundle t JOIN assignment_batch b ON b.id=t.batch_id JOIN crew c ON c.id=b.crew_id
+        WHERE t.device_id=? AND t.assign_ver=? AND t.work_date=?""", (e["device_id"], e["assign_ver"], b.get("work_date")))
+    if not found:
+        found = rows(con, """SELECT DISTINCT s.entity_id AS id, c.name FROM audit_log s LEFT JOIN crew c ON c.id=s.entity_id
+            WHERE s.entity='crew' AND s.action='SAVE' AND json_extract(s.detail,'$.device_id')=?""", (e["device_id"],))
+    return found[0] if len(found) == 1 and found[0]["name"] else None
+
+
 def _field_item_key(body):
     """수수료표 품목은 규격별 ID, 표외 품목은 입력된 이름·규격·부과 단위로 대조한다."""
     def normalized(k, default=''):
@@ -490,7 +505,7 @@ def _line_name(con, rid, line_id) -> str:
 
 
 def list_conflicts(con, include_resolved=False):
-    sql = """SELECT e.event_id, e.kind, e.body_json, e.conflict_reason, e.apply_status, e.resolved_reason, e.device_ts, e.assign_ver,
+    sql = """SELECT e.event_id, e.kind, e.body_json, e.conflict_reason, e.apply_status, e.resolved_reason, e.device_ts, e.assign_ver, e.device_id,
         r.receipt_no, r.name, r.status AS request_status, e.request_id, e.import_id, e.warning FROM result_event e LEFT JOIN request r ON r.id=e.request_id
         WHERE e.conflict_reason IS NOT NULL AND e.kind NOT IN ('DIAL_INTENT')"""
     if not include_resolved:
@@ -501,6 +516,9 @@ def list_conflicts(con, include_resolved=False):
         if c["kind"] == "CORRECTION" and c["request_id"]:
             r = one(con, "SELECT name, phone, address, spot_note, planned_date FROM request WHERE id=?", (c["request_id"],))
             c["current"] = r or {}
+        if c["kind"] == "UNLOAD":  # 반영하면 하차가 붙을 팀(None: 알 수 없어 반영하지 못함)
+            c["unload_crew"] = (_unload_crew(con, c, json.loads(c["body_json"])) or {}).get("name")
+        del c["device_id"]
     return out
 
 
@@ -531,6 +549,13 @@ def resolve_conflict(con, event_id: str, action: str, reason: str):
             if e["kind"] == "ATTEMPT" and body.get("outcome") == "DONE" and (left := _left_after_done(con, e["request_id"], e["device_id"], e["base_req_ver"])):
                 raise UserError(f"지금 접수에 남은 품목이 {left}개 있어 '수거 완료'로 반영할 수 없습니다. 같은 방문의 품목 결과를 먼저 반영하거나, "
                                 "실제 수거분을 PC 수거 처리에 입력한 뒤 이 기록은 거부하세요.")
+        if action == "APPLY" and e["kind"] == "UNLOAD":
+            if not (_num(body.get("volume_m3")) or _num(body.get("weight_kg"))):
+                raise UserError("부피·중량이 없는 하차 기록은 반영할 수 없습니다. 이 기록은 거부하세요.")
+            crew = _unload_crew(con, e, body)
+            if not crew:
+                raise UserError("어느 팀의 하차인지 확인할 수 없어 반영할 수 없습니다. [일일 마감]의 하차 기록에 팀을 골라 직접 입력한 뒤 이 기록은 거부하세요.")
+            _add_phone_unload(con, event_id, crew["id"], body)
         con.execute("UPDATE result_event SET apply_status=?, resolved_reason=?, resolved_at=? WHERE event_id=?",
                     ("APPLIED" if action == "APPLY" else "REJECTED", reason.strip(), now(), event_id))
         if action == "APPLY":

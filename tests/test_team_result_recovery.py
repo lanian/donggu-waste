@@ -669,6 +669,43 @@ class TeamRecoveryTest(UsageHTTPCase):
         self.assertEqual((result["applied"], result["conflict"]), (4, 0))
         self.assertEqual((self.state(fixed), self.state(zero)), (("ON_HOLD", 0, 3), ("NOT_COLLECTED", 0, 0)))
 
+    def test_unload_of_a_disconnected_phone_is_reviewed_not_dropped(self):
+        """팀 연결이 풀린 휴대폰의 하차 기록: 충돌함에서 보고, 어느 팀 것인지 이력으로 확실할 때만 반영한다."""
+        first, phone = self.team("가상 하차 1팀")
+        second, _ = self.team("가상 하차 2팀")
+        dev = str(uuid.UUID(bytes=phone.id))
+        self.send(DAY, self.plan(DAY, first, self.request()[0]), phone)
+
+        def unload(version, **body):
+            e = self.event(DAY, phone, {"request_id": "", "assign_ver": version, "req_ver": None}, "UNLOAD", {"place": "가상 반입지", "at_time": "11:40", **body})
+            e["assign_ver"] = version
+            return e
+        self.link(first, "가상 하차 1팀", None)
+        only = unload(0, volume_m3=1.5)
+        empty = unload(1, volume_m3=0, work_date=DAY)
+        _, result = self.upload(DAY, phone, only, empty)
+        self.assertEqual((result["conflict"], result["ignored"], result.get("unloads", 0)), (1, 1, 0))
+        self.assertEqual(S.list_unloads(self.con, DAY), [])
+        shown, = S.list_conflicts(self.con)
+        self.assertEqual((shown["kind"], shown["unload_crew"]), ("UNLOAD", "가상 하차 1팀"))
+        S.resolve_conflict(self.con, only["event_id"], "APPLY", "가상 확인")
+        saved, = S.list_unloads(self.con, DAY)
+        self.assertEqual((saved["crew_id"], saved["volume_m3"], saved["at_time"]), (first, 1.5, "11:40"))
+        # 두 팀에 연결됐던 휴대폰: 그날 그 갱신본을 보낸 팀이 분명한 기록만 반영
+        self.link(second, "가상 하차 2팀", dev)
+        self.link(second, "가상 하차 2팀", None)
+        listed, unknown, rejected = unload(1, weight_kg=300, work_date=DAY), unload(0, volume_m3=2, work_date=NEXT), unload(1, volume_m3=9, work_date=DAY)
+        self.assertEqual(self.upload(DAY, phone, listed, unknown, rejected)[1]["conflict"], 3)
+        self.assertEqual({c["event_id"]: c["unload_crew"] for c in S.list_conflicts(self.con)},
+                         {listed["event_id"]: "가상 하차 1팀", unknown["event_id"]: None, rejected["event_id"]: "가상 하차 1팀"})
+        S.resolve_conflict(self.con, listed["event_id"], "APPLY", "가상 확인")
+        with self.assertRaisesRegex(C.UserError, "일일 마감.*직접 입력"):
+            S.resolve_conflict(self.con, unknown["event_id"], "APPLY", "가상 확인")
+        S.resolve_conflict(self.con, unknown["event_id"], "REJECT", "가상 직접 입력")
+        S.resolve_conflict(self.con, rejected["event_id"], "REJECT", "가상 중복")
+        self.assertEqual([(u["crew_id"], u["weight_kg"]) for u in S.list_unloads(self.con, DAY) if u["weight_kg"]], [(first, 300)])
+        self.assertEqual((len(S.list_unloads(self.con, DAY)), S.list_unloads(self.con, NEXT), S.list_conflicts(self.con)), (2, [], []))
+
     def test_display_must_precede_import_and_include_the_stop(self):
         crew, phone = self.team("가상 발송 제외 팀")
         a, _ = self.request()
