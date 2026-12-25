@@ -40,7 +40,8 @@ function screenScanOwed(o) {
 function beginListDay(pl) {
   for (const e of st.events) if (e.seq <= st.releasedSeq && e.request_id) F.purgeEventPII(e);
   st.listChanges = {};
-  // 전날의 같은 접수 기록은 오늘 방문에 섞지 않는다.
+  // 전날의 같은 접수 기록은 오늘 방문에 섞지 않는다(하루 중에 처음 들어오는 곳도: field.js carryOver).
+  pl.day_since_seq = st.seq;
   for (const s of pl.stops) s.since_seq = st.seq;
 }
 
@@ -180,7 +181,7 @@ async function screenScan() {
           }
           // 같은 날 갱신본: 이 휴대폰이 이미 기록한 지점을 PC가 재방문처럼 돌려보낸 부분은 이 휴대폰 기록 기준으로(기록이 낡은 것으로 보이지 않게)
           F.carryOver(old, pl, st.events, st);
-          skipped = F.dropFinished(pl, st.events);
+          skipped = F.dropFinished(pl, st.events, st.releasedSeq);
           diff = F.diffDaylist(old, pl);
           const ids = new Set(pl.stops.map((s) => s.request_id));
           const withEvents = new Set(st.events.map((e) => e.request_id));
@@ -197,7 +198,7 @@ async function screenScan() {
           // 새 날짜 목록: 이전 목록(결과 반영이 확인된 것)의 이름·연락처·주소는 이미 이 목록으로 바뀌어 남지 않는다.
           // 이전 날짜 기록에 남은 메모 글·좌표도 지운다(수량·결과 기록은 사진 회수 때까지 남김).
           beginListDay(pl);
-          skipped = F.dropFinished(pl, st.events);
+          skipped = F.dropFinished(pl, st.events, st.releasedSeq);
         }
         if (skipped) pl.skipped = skipped;
         if (pl.carry_load) {
@@ -227,7 +228,7 @@ async function screenScan() {
       if (!await commit()) throw Object.assign(new Error(''), { code: 'QR_LIST_SAVE' });
       if (!stillScanning()) return;
       const rc = opened.receipt;
-      const received = { code: rc.slice(0, 4) + ' ' + rc.slice(4), count: pl.stops.filter((s) => !s.removed).length, ver: pl.assign_ver, diff: ui.diffSummary || '', rel: ui.relDone, skipped: st.daylist.skipped };
+      const received = { code: rc.slice(0, 4) + ' ' + rc.slice(4), count: st.daylist.stops.filter((s) => !s.removed).length, ver: pl.assign_ver, diff: ui.diffSummary || '', rel: ui.relDone, skipped: st.daylist.skipped };
       // 수신 코드는 PC 담당자가 받아 적을 때까지 첫 화면에 남긴다(다시 보기 단추). [PC에 알렸음]을 누르거나 다음 목록을 받으면 내린다.
       const receipt = { code: rc, at: new Date().toISOString(), work_date: pl.work_date, ver: pl.assign_ver, count: received.count, diff: received.diff, skipped: received.skipped, told: false, bundleHash: hash };
       if (!await commitListReceipt(receipt)) throw Object.assign(new Error(''), { code: 'QR_LIST_SAVE' });

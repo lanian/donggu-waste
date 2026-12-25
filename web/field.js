@@ -410,11 +410,12 @@ const redispatchedAt = (s, events) => s.redispatched && events.find((e) => e.req
 export const visitAgain = (s, events, releasedSeq = 0) => redispatchedAt(s, events) > 0
   && !events.some((e) => e.request_id === s.request_id && e.kind === 'ATTEMPT' && e.seq > (s.since_seq || 0) && e.seq <= releasedSeq);
 /** PC가 이 배정에서 끝났다고 알린 곳(finished) 가운데 이번 방문 기록이 이 휴대폰에 없는 곳을 목록에서 뺀다([오늘 자료 정리] 뒤 다시 받은 경우 등).
- *  두면 할 일이 없는 집이 '방문 전'으로 보이고 이름·주소도 다시 남는다. 그 뒤의 하차는 앞 지점으로 옮긴다(PC와 같음). 뺀 곳 수를 돌려준다. */
-export function dropFinished(pl, events) {
-  const stops = [];
+ *  두면 할 일이 없는 집이 '방문 전'으로 보이고 이름·주소도 다시 남는다. PC에 이미 반영된 전화·문자·길안내 기록만 있는 곳도 같다.
+ *  그 뒤의 하차는 앞 지점으로 옮긴다(PC와 같음). 뺀 곳 수를 돌려준다. */
+export function dropFinished(pl, events, releasedSeq = 0) {
+  const stops = [], reached = (e) => e.seq <= releasedSeq && ['CONTACT', 'DIAL_INTENT', 'SMS_INTENT', 'NAV_INTENT'].includes(e.kind);
   for (const s of pl.stops) {
-    if (!s.finished || events.some((e) => e.request_id === s.request_id && !(e.seq <= (s.since_seq || 0)))) stops.push(s);
+    if (!s.finished || events.some((e) => e.request_id === s.request_id && !(e.seq <= (s.since_seq || 0)) && !reached(e))) stops.push(s);
     else if (s.unload_after && stops.length) stops.at(-1).unload_after = s.unload_after;
   }
   const n = pl.stops.length - stops.length;
@@ -427,19 +428,33 @@ export function dropFinished(pl, events) {
  *  - 이전 목록에도 있던 지점(같은 팀 목록)만 본다. 그 지점의 since_seq(어느 기록부터 볼지)는 이전 값을 그대로.
  *  - 이전 목록에 없던 재방문이 아니면 revisit 표시를 이전 값으로, 새 목록에 빠진 품목 줄 중 이 휴대폰 기록이 있는 줄은 이전 줄을 다시 넣는다.
  *  - 결과 반영 뒤 사무실이 다시 배차한 곳(redispatched)은 되돌리지 않고 그때까지 반영된 결과 다음부터 새 방문으로 센다.
+ *    결과 뒤에 늦게 저장된 사진 등 새 방문이 아닌 기록(AFTER_RESULT)도 반영됐으면 앞 방문의 것이다.
+ *  - 하루 중에 처음 들어온 곳은 오늘 첫 목록을 받은 때(day_since_seq)부터 센다. 어제 간 집이 어제 결과로 끝난 곳이 되지 않게.
  *  pl.stops를 바꾸고, 되돌린 지점 수를 돌려준다. */
+const AFTER_RESULT = ['PHOTO_META', 'LOCATION_FIX', 'FIELD_MEMO', 'REVISIT_APPT', 'DIAL_INTENT', 'SMS_INTENT', 'NAV_INTENT', 'CORRECTION'];
 export function carryOver(oldList, pl, events, { releasedSeq = 0, fieldStops = [] } = {}) {
   if (!oldList || !pl || oldList.work_date !== pl.work_date) return 0;
   const prev = new Map(oldList.stops.map((s) => [s.request_id, s]));
+  // 0.14.81까지 저장한 목록에는 번호가 없다: 그때도 첫 목록의 방문마다 같은 번호를 적어 두었다
+  pl.day_since_seq = oldList.day_since_seq ?? oldList.printed_since_seq ?? Math.max(0, ...oldList.stops.map((s) => s.day?.since_seq ?? s.since_seq ?? 0));
+  const intakeToday = new Set((fieldStops || []).filter((s) => s.planned_date === pl.work_date).map((s) => s.request_id));
   let n = 0;
   for (const s of pl.stops) {
     const o = prev.get(s.request_id), again = redispatchedAt(s, events);
+    if (!o && s.since_seq == null && pl.day_since_seq && !intakeToday.has(s.request_id)) s.since_seq = pl.day_since_seq;
     if (again > (o?.since_seq ?? s.since_seq ?? 0)) {
       const first = o || (fieldStops || []).find((x) => x.request_id === s.request_id);
       s.day = o?.day || { since_seq: o?.since_seq ?? s.since_seq ?? 0, items: first?.items || [] };
-      s.since_seq = Math.max(again, ...events.filter((e) => e.request_id === s.request_id && e.kind === 'ATTEMPT' && e.seq <= releasedSeq).map((e) => e.seq));
-      const marks = new Map(events.filter((e) => e.request_id === s.request_id && e.kind === 'STICKER_CHECK' && e.seq > s.day.since_seq && e.seq <= s.since_seq).map((e) => [e.body.line_id, e]));
+      const here = events.filter((e) => e.request_id === s.request_id);
+      s.since_seq = Math.max(again, ...here.filter((e) => e.kind === 'ATTEMPT' && e.seq <= releasedSeq).map((e) => e.seq));
+      const marks = new Map(here.filter((e) => e.kind === 'STICKER_CHECK' && e.seq > s.day.since_seq && e.seq <= s.since_seq).map((e) => [e.body.line_id, e]));
       s.marks = [...marks.values()].filter((e) => e.body.result !== 'OK').map((e) => e.seq);
+      const later = here.filter((e) => e.seq > s.since_seq), visit = later.findIndex((e) => e.seq > releasedSeq || !AFTER_RESULT.includes(e.kind));
+      const left = visit < 0 ? later : later.slice(0, visit);
+      if (left.length) {
+        s.since_seq = left.at(-1).seq;
+        s.marks.push(...left.filter((e) => e.kind === 'REVISIT_APPT').map((e) => e.seq));
+      }
       n++;
       continue;
     }

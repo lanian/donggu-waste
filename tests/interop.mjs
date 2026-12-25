@@ -10,6 +10,7 @@ import * as P from '../web/proto.js';
 import { BUILTIN_FEES } from '../web/fees-data.js';
 import * as F from '../web/field.js';
 import { deriveStop, labelsUnchecked, needsFeeNotice, feeExtra, applyReduction } from '../web/fees.js';
+import { loadedSince } from '../web/final-unload.js';
 import { tilesForBbox, isAllowedMapUrl, bboxAround, prefetchTiles, DONGGU_BBOX } from '../web/map.js';
 import * as NAV from '../web/nav.js';
 import * as J from '../web/juso.js';
@@ -822,6 +823,39 @@ print(json.dumps({"c": c, "py": [[s.get("redispatched"), s.get("finished")] for 
      '끝난 곳 빼기: 기록이 없는 끝난 곳만 뺌(기록 있는 곳, 표시 없이 품목만 빈 곳은 그대로), 그 뒤 하차는 앞 지점으로, 순번은 그대로');
   const onlyDone = { stops: [{ ...structuredClone(list.stops[1]), unload_after: { final: true, label: '가상 반입지', depot: { lat: 35, lon: 126 }, stop_count: 2 } }] };
   ok(F.dropFinished(onlyDone, []) === 1 && !onlyDone.stops.length && !onlyDone.final_unload, '모두 끝났으면 빈 목록');
+  // 독립 검토에서 나온 것: 앞 결과 뒤의 사진·위치, 어제 간 집을 하루 중에 넣은 목록, 전화만 한 끝난 곳, 다른 팀이 실은 짐
+  const after = [...r1, ev(6, 'PHOTO_META', { photo_id: 'p1' }), ev(7, 'LOCATION_FIX', { pii_purged: true }), ev(8, 'REVISIT_APPT', { date: '2026-11-05', start: '15:00', end: null }), ev(9, 'FIELD_MEMO', { pii_purged: true })];
+  const located = day2(); Object.assign(located.stops[0], { lat: 35.1, lon: 126.9 }); F.carryOver(day1(), located, after, { releasedSeq: 9 });
+  const dl = deriveStop(located.stops[0], after);
+  ok(dl.photos.length === 0 && dl.progress === 'TODO' && dl.appt?.start === '15:00' && dl.stickers.a1?.result === 'MISSING', '앞 결과 뒤에 저장된 사진은 새 방문의 사진으로 세지 않고, 그 뒤 정한 약속은 이어 감');
+  ok(dl.loc?.lat === 35.1 && dl.memos.length === 0, '개인정보를 지운 위치·메모 기록은 목록의 좌표를 덮거나 빈 줄로 남지 않음');
+  ok(deriveStop({ ...located.stops[0], since_seq: 0 }, after).loc?.lat === 35.1, '다시 배차하지 않은 곳도 지운 위치 기록 대신 목록 좌표');
+  const started = [...r1, ev(6, 'ARRIVE', {}), ev(7, 'PHOTO_META', { photo_id: 'p2' })], open2 = day2(); F.carryOver(day1(), open2, started, { releasedSeq: 7 });
+  ok(open2.stops[0].since_seq === 5 && deriveStop(open2.stops[0], started).photos.length === 1, '새 목록을 받기 전에 다시 도착해 찍은 사진은 새 방문의 것');
+  const unsentPhoto = day2(); F.carryOver(day1(), unsentPhoto, after, { releasedSeq: 5 });
+  ok(unsentPhoto.stops[0].since_seq === 5, '아직 PC에 반영되지 않은 기록은 앞 방문으로 넘기지 않음');
+
+  const morning = (extra) => ({ work_date: '2026-11-05', ...extra, stops: [{ request_id: 'B', seq: 1, items: [it('b1', 1)], since_seq: 5 }] });
+  const added = () => ({ work_date: '2026-11-05', stops: [{ request_id: 'B', seq: 1, items: [it('b1', 1)] }, { request_id: 'A', seq: 2, revisit: true, items: [it('a1', 3, 1)] }] });
+  for (const [name, old] of [['하루 시작 번호가 있는 목록', morning({ day_since_seq: 5 })], ['이전 앱이 저장한 목록', morning()]]) {
+    const pl = added(); F.carryOver(old, pl, r1, { releasedSeq: 5 });
+    const d = deriveStop(pl.stops[1], r1);
+    ok(d.outcome === null && d.progress === 'TODO' && d.lines[0].qty_collected === 1, `어제 간 집을 오늘 하루 중에 넣은 갱신본: 어제 결과로 끝난 곳이 되지 않음(${name})`);
+    const next = added(); F.carryOver(pl, next, r1, { releasedSeq: 5 });
+    ok(next.stops[1].since_seq === 5 && next.day_since_seq === 5, `그다음 갱신본도 같음(${name})`);
+  }
+  const today = added(); F.carryOver(morning({ day_since_seq: 5 }), today, r1, { releasedSeq: 5, fieldStops: [{ ...day1().stops[0], planned_date: '2026-11-05' }] });
+  ok(deriveStop(today.stops[1], r1).outcome === 'PARTIAL', '오늘 이 휴대폰에서 접수한 곳은 목록을 받기 전에 적은 결과를 그대로 셈');
+
+  const called = [{ ...ev(3, 'DIAL_INTENT', {}), request_id: 'B' }], calledList = structuredClone(list), unsentCall = structuredClone(list);
+  ok(F.dropFinished(calledList, called, 3) === 2 && calledList.stops.map((s) => s.request_id).join() === 'C,D', '끝난 곳에 전화한 기록만 있으면(반영됨) 뺌');
+  ok(F.dropFinished(unsentCall, called, 2) === 1 && unsentCall.stops.some((s) => s.request_id === 'B'), '아직 보내지 않은 전화 기록이 있으면 그대로 둠');
+
+  const back = day2(); Object.assign(back.stops[0], { items: [it('a1', 3, 2)] }); F.carryOver(day1(), back, r1, st);   // 다른 팀이 1개를 더 실은 뒤 돌아옴
+  const nothing = [...r1, ev(7, 'ITEM_RESULT', { line_id: 'a1', qty_confirmed: 3, qty_collected: 2 }), ev(8, 'ATTEMPT', { outcome: 'PARTIAL' })];
+  const more = [...r1, ev(7, 'ITEM_RESULT', { line_id: 'a1', qty_confirmed: 3, qty_collected: 3 }), ev(8, 'ATTEMPT', { outcome: 'DONE' })];
+  ok(!loadedSince(back.stops[0], nothing, r1) && loadedSince(back.stops[0], more, r1) && loadedSince(back.stops[0], nothing, []),
+     '하차 뒤의 짐: 다른 팀이 실은 수량은 세지 않고, 이 팀이 더 실은 것과 하차하지 않은 앞 방문의 짐은 셈');
 }
 
 console.log(`\n통과 ${passed}개`);

@@ -96,7 +96,7 @@ export function feeQuoteText(quote, source = '') {
 }
 
 // since_seq: 새 날짜 목록을 받은 시점, 또는 같은 날 다시 배차한 곳의 앞 결과. 그 전 기록은 재방문 상태 계산에 넣지 않는다(이전 수거분은 prior_collected로 옴)
-// marks: 같은 날 앞 방문에서 없음·불일치로 적은 스티커 기록. PC가 확인으로 바꿀 때까지 보류하므로 새 방문에도 보인다(field.js carryOver)
+// marks: 새 방문에도 이어 갈 같은 날 앞 방문의 기록. 없음·불일치로 적은 스티커(PC가 확인으로 바꿀 때까지 보류)와 결과 뒤에 정한 재방문 약속(field.js carryOver)
 const before = (stop, e) => e.seq <= (stop.since_seq || 0);
 function currentEvents(stop, events) {
   return events.filter((e) => e.request_id === stop.request_id && (!before(stop, e) || stop.marks?.includes(e.seq))
@@ -136,8 +136,9 @@ export function deriveStop(stop, events) {
     else if (e.kind === 'FEE_NOTICE') notices.push({ ...b, ts: e.ts });
     else if (e.kind === 'ARRIVE') arrive = { ts: e.ts, lat: b.lat ?? null, lon: b.lon ?? null, acc: b.acc ?? null };
     else if (e.kind === 'PHOTO_META') photos.push(b);
-    else if (e.kind === 'FIELD_MEMO') memos.push({ text: b.text, ts: e.ts });
-    else if (e.kind === 'LOCATION_FIX') loc = { lat: b.lat, lon: b.lon };
+    // 개인정보를 지운 기록(글·좌표 없음)은 빈 줄로 남기거나 목록의 좌표를 덮지 않는다
+    else if (e.kind === 'FIELD_MEMO') { if (b.text) memos.push({ text: b.text, ts: e.ts }); }
+    else if (e.kind === 'LOCATION_FIX') { if (b.lat != null && b.lon != null) loc = { lat: b.lat, lon: b.lon }; }
     else if (e.kind === 'REVISIT_APPT') appt = { date: b.date, start: b.start, end: b.end };
   }
   for (const l of lines) l.remaining = Math.max(0, l.qty_confirmed - l.qty_collected);
