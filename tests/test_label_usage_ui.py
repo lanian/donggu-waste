@@ -115,12 +115,17 @@ class UsageUITests(fixture.UsageHTTPCase):
         expect(p.get_by_label("집계 접수번호", exact=True)).to_have_value(self.r["receipt_no"])
         expect(p.get_by_label("자동 집계 사용 장수", exact=True)).to_have_text("3장")
         # 실제 서명된 수거 결과를 반영하면 별도 사용 등록 없이 다음 조회에서 갱신된다.
+        # 다른 휴대폰이 3개를 1개로 줄인 결과라 바로 반영하지 않고, 담당자가 숫자를 확인하고 [반영]한 뒤에 바뀐다.
         seal, event = self.phone(self.r)
         corrected = [event("ITEM_RESULT", {"line_id": self.line, "qty_confirmed": 3, "qty_collected": 1}),
                      event("ATTEMPT", {"outcome": "PARTIAL"})]
         status, value, _ = self.post("import/result", seal(corrected), self.admin_cookie)
         self.assertEqual(status, 200, value)
-        self.assertEqual(value["applied"], 2)
+        self.assertEqual((value["applied"], value["conflict"]), (0, 2))
+        self.assertEqual(self.get(cookie=self.admin_cookie)[1]["totals"]["used"], 3)
+        for e in corrected:
+            status, answer, _ = self.post("conflicts/" + e["event_id"], {"action": "APPLY", "reason": "가상 실제 수거 확인", "replace": True}, self.admin_cookie)
+            self.assertEqual(status, 200, answer)
         self.assertEqual(self.get(cookie=self.admin_cookie)[1]["totals"]["used"], 1)
         p.get_by_role("button", name="집계 조회", exact=True).click()
         expect(p.get_by_label("자동 집계 사용 장수", exact=True)).to_have_text("1장")

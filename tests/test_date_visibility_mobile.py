@@ -79,6 +79,7 @@ def main():
             page.get_by_label('찾기 날짜 범위',exact=True).select_option('UNDATED')
             expect(page.locator('.stops .stop')).to_have_count(1)
             page.get_by_role('button',name='조건 지우기',exact=True).click()
+            expect(page.locator('.stops .stop')).to_have_count(3)  # 화면을 다시 그린 뒤에 입력한다(바쁜 PC에서는 그 전에 넣은 글자가 사라짐)
             page.get_by_label('찾을 접수',exact=True).fill('DATE-NODATE')
             expect(page.locator('.stops .stop')).to_have_count(1)
             print('모바일 날짜 찾기: 390px·소량 검색·과거 완료/미래 취소/날짜 없음·전체기간·예정일·상태·상세 복귀 검색 보존·이벤트 불변·PC 연결 자료 범위 통과')
