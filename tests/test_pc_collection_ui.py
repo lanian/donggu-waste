@@ -108,7 +108,7 @@ def main(exe=None):
             expect(page.get_by_text('저장된 결과: 일부 수거', exact=True)).to_be_visible()
             assert api('requests/' + r['id'])['state']['lines'][0]['qty_collected'] == 1
             assert api('label-auto?dong_id=' + dong['id'])['assigned'] == 1
-            page.get_by_placeholder('수정 사유').fill('가상 메모 보존 확인')
+            page.get_by_placeholder('수정 사유 (필수)', exact=True).fill('가상 메모 보존 확인')
             with page.expect_response(lambda reply: reply.url.endswith('/api/requests/' + r['id']) and reply.request.method == 'POST') as saving:
                 page.get_by_role('button', name='수정 저장', exact=True).click()
             assert saving.value.ok, saving.value.text()
