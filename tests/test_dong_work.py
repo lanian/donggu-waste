@@ -453,6 +453,10 @@ class DongWorkHTTPTest(SessionHTTPTestCase):
         status, updated, _ = self.post(f"dong-work/requests/{created['id']}", self.payload(self.a, items=detail["items"], req_ver=detail["req_ver"], reason="가상 예정일 유지"), cookie)
         self.assertEqual(status, 200, updated)
         self.assertFalse(any("전체" in text for text in updated["warnings"]), updated)
+        A.add_holiday(self.con, self.day, "가상 휴무")
+        status, updated, _ = self.post(f"dong-work/requests/{created['id']}", self.payload(self.a, items=detail["items"], req_ver=updated["req_ver"], reason="가상 예정일 유지"), cookie)
+        self.assertEqual(status, 200, updated)
+        self.assertIn(f"{self.day}은(는) 수거일이 아닙니다 · 휴무일(가상 휴무)", updated["warnings"], "예약 달력과 같은 문장")
 
     def test_read_check_and_detail_form_a_single_authorized_snapshot(self):
         _, cookie = self.account()

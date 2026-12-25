@@ -224,7 +224,7 @@ def _write_response(con, u: dict, result: dict) -> dict:
         dong = A.get_dong(con, req["dong"])
         reason = A.working_reason(con, day, dong)
         if reason:
-            warnings.append(f"{day}은(는) {reason}입니다.")
+            warnings.append(f"{day}은(는) 수거일이 아닙니다 · {reason}")
         if dong:
             count, volume = A.booked(con, day, dong["name"], req["id"])
             over = []

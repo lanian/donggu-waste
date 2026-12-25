@@ -437,7 +437,7 @@ def capacity_warnings(con, day: str | None, dong: str | None = None, exclude_id:
     info = day_info(con, day, dong, exclude_id, add_m3)
     out = []
     if info["reason"]:
-        out.append(f"{day}은(는) {info['reason']}입니다.")
+        out.append(f"{day}은(는) 수거일이 아닙니다 · {info['reason']}")
     if info["over"]:
         out.append(f"{day} 수거 한도를 넘습니다: " + ", ".join(info["over"]) + ".")
     if info["closed"]:

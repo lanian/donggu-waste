@@ -525,6 +525,7 @@ def main():
     raises(lambda: S.verify_backup(con, b["name"], "wrong-backup-pass-00"), "열 수 없습니다", "다른 백업 비밀번호로 열기 거부")
     n_before = S.one(con, "SELECT COUNT(*) AS n FROM request")["n"]
     ok(S.verify_backup(con, b["name"], "backup-pass-for-test-01")["requests"] == n_before, f"백업 열어 확인: 접수 {n_before}건")
+    raises(lambda: S.verify_backup(con, b["name"], ""), "백업 비밀번호를 넣어 주세요", "백업 확인: 빈 비밀번호는 안내")
     raises(lambda: S.verify_backup(con, "../pc.db", "x" * 12), "이름", "백업 이름에 경로 넣기 거부")
     con.execute("INSERT INTO meta (key, value) VALUES ('after_backup', '1')")
     con.close()
@@ -620,6 +621,9 @@ def v10():
     mon = "2026-11-09"  # 월
     ok(A.working_reason(con, "2026-11-07") and "토요일" in A.working_reason(con, "2026-11-07") and A.working_reason(con, mon) is None, "기본: 토·일 수거 안 함")
     A.add_holiday(con, "2026-11-10", "가상 휴무")
+    away = [w for day, dong in (("2026-11-07", None), ("2026-11-10", None), (mon, "가상2동")) for w in A.capacity_warnings(con, day, dong)]
+    ok(away == ["2026-11-07은(는) 수거일이 아닙니다 · 토요일 수거 안 함", "2026-11-10은(는) 수거일이 아닙니다 · 휴무일(가상 휴무)",
+                "2026-11-09은(는) 수거일이 아닙니다 · 가상2동 수거 요일(화·목) 아님"], f"예정일 경고 문장: {away}")
     ok("휴무일(가상 휴무)" == A.working_reason(con, "2026-11-10") and A.next_working_day(con, mon) == "2026-11-11", "휴무일 등록 → 다음 업무일은 휴무일 건너뜀")
     ok(A.next_working_day(con, mon, "가상1동") == "2026-11-11" and A.next_working_day(con, "2026-11-11", "가상2동") == "2026-11-12"
        and A.next_working_day(con, "2026-11-13", "가상1동") == "2026-11-16", "동 수거 요일(가상1동 월·수·금, 가상2동 화·목) 반영")

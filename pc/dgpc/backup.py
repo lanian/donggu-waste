@@ -116,6 +116,8 @@ def backup_path(con, name: str, ext: str) -> Path:
 
 def verify_backup(con, name: str, passphrase: str) -> dict:
     path = backup_path(con, name, ".dgbak")
+    if not passphrase:
+        raise C.UserError("백업 비밀번호를 넣어 주세요.")
     try:
         bcon, n = store.open_backup(path, passphrase)
     except ValueError as e:
