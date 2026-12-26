@@ -10,7 +10,8 @@ import unittest
 from unittest.mock import patch
 
 import test_peer_sync as fixture
-from dgpc import area, close, core, finance, intake, ops, payments, peer_close, peer_records, peer_sync, privacy, reports, service, store
+from dgpc import (area, close, close_receipt_store, core, finance, intake, ops, payments, peer_close, peer_records, peer_sync, peer_transport,
+                  privacy, reports, service, store)
 
 
 A, B = "가상A동", "가상B동"
@@ -182,7 +183,7 @@ class PeerCloseTests(unittest.TestCase):
             def hang_up():
                 with other.accept()[0]:
                     pass
-            worker = threading.Thread(target=hang_up)
+            worker = threading.Thread(target=hang_up, daemon=True)
             worker.start()
             self.hq.execute("UPDATE peer_partner SET port=?", (other.getsockname()[1],))
             self.request(self.dong)  # 마감 뒤 고쳤지만 본청은 모른다
@@ -226,6 +227,75 @@ class PeerCloseTests(unittest.TestCase):
                     self.fail_sync()
                     self.assert_reason_needed()
         self.assert_passed_with_reason_after_ten_minutes()
+
+    def drop_reply_then_go_off(self):
+        """동이 마감 뒤 고쳤고, 본청은 응답이 끊긴 것까지만 안 채 동 PC가 꺼졌다."""
+        self.closed_and_received()
+        self.request(self.dong)
+        with patch.object(peer_close, "outbound", side_effect=RuntimeError("가상 응답 실패")):
+            self.fail_sync()
+        self.b[1].close()
+        self.fail_sync()
+        self.assert_reason_needed()
+
+    def assert_not_passed_before_the_next_attempt(self):
+        """다시 연결해 보기 전에는 오래 연결되지 않은 상대라도 사유로 건너뛰지 못한다. 이미 켜져 있을 수 있다."""
+        kept = core.one(self.hq, "SELECT last_ok FROM peer_partner")["last_ok"]
+        aged = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=11)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.hq.execute("UPDATE peer_partner SET last_ok=?", (aged,))
+        with self.assertRaisesRegex(core.UserError, "확정 보류"):
+            self.close_unchecked()
+        self.hq.execute("UPDATE peer_partner SET last_ok=?", (kept,))
+
+    def test_restarting_the_headquarters_does_not_forget_that_the_office_was_on(self):
+        self.drop_reply_then_go_off()
+        for _ in range(2):  # 거푸 다시 켜도 같다
+            with patch.object(peer_sync.threading, "Thread"):  # 시작 처리만 하고 자동 연결은 아래에서 직접 한다
+                self.a[1].start()
+            self.a[1]._thread = None
+            self.assert_not_passed_before_the_next_attempt()
+        self.fail_sync()
+        self.assert_reason_needed()
+        self.assert_passed_with_reason_after_ten_minutes()
+
+    def test_approving_the_same_card_again_does_not_forget_that_the_office_was_on(self):
+        self.drop_reply_then_go_off()
+        peer_sync.approve(self.hq, {"card": self.b[2], "scope": A, "label": "가상 PC B"})
+        self.assert_not_passed_before_the_next_attempt()
+        self.fail_sync()
+        self.assert_reason_needed()
+        self.assert_passed_with_reason_after_ten_minutes()
+
+    def test_office_that_calls_in_while_the_headquarters_waits_for_it_is_not_taken_as_gone(self):
+        """방화벽이 막으면 본청은 시간 초과까지 기다린다. 그 사이 동 PC가 걸어 왔으면 켜져 있는 것이다."""
+        self.closed_and_received()
+        self.a[1].listen()
+        self.request(self.dong)
+        connect, office = peer_transport._connect, self.b[2]["port"]
+
+        def blocked(raw, address, *rest):
+            if address[1] != office:
+                return connect(raw, address, *rest)
+            self.b[1].sync_one(self.a[2]["node_id"])
+            raise TimeoutError("가상 시간 초과")
+        with patch.object(peer_transport, "_connect", blocked):
+            self.fail_sync()
+        self.assert_reason_needed()
+        self.assertIn("상대 PC는 켜져", peer_sync.status(self.hq)["peers"][0]["message"])
+
+    def test_failure_after_the_whole_list_arrived_does_not_hold_the_close(self):
+        """목록을 온전히 받은 뒤 확인증을 돌려주다 끊긴 것은 가진 숫자를 의심할 이유가 아니다. 계속 실패해도, 그 뒤 꺼져도 마감할 수 있다."""
+        self.request(self.dong)
+        close.close_day(self.dong, DAY)
+        self.b[1].listen()
+        with patch.object(close_receipt_store, "accept", side_effect=ValueError("가상 확인증 실패")):  # 동 PC만 부른다
+            for _ in range(2):
+                self.fail_sync()
+                self.assertEqual([(s["status"], s["blocking"]) for s in self.view()["sources"]], [("CLOSED", False)])
+        self.b[1].close()
+        self.fail_sync()
+        self.assertEqual([(s["status"], s["away"]) for s in self.view()["sources"]], [("CLOSED", True)])
+        self.assertNotIn("unchecked", close.close_day(self.hq, DAY))
 
     def test_late_unloads_do_not_push_an_edited_old_day_out_of_the_shared_list(self):
         """35일보다 오래된 날은 최근 고친 20일만 보낸다. 집계에 없는 하차가 그 자리를 차지하면 안 된다."""

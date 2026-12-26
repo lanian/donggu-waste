@@ -293,7 +293,7 @@ class PeerSyncTest(unittest.TestCase):
         self.assertEqual(peer["state"], "WAITING")
         self.assertIn("받은 자료", peer["message"])
         self.assertNotIn("주소", peer["message"])
-        with patch.object(self.mod.peer_transport, "send", side_effect=ConnectionRefusedError()):
+        with patch.object(self.mod.peer_transport, "send", side_effect=self.mod.peer_transport.NoAnswer()):
             with self.assertRaisesRegex(service.UserError, "기관망 주소"):
                 runtime.sync_one(remote["node_id"])
         self.assertIn("기관망 주소", self.mod.status(db)["peers"][0]["message"])

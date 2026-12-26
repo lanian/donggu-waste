@@ -7,12 +7,15 @@ import json
 import re
 import secrets
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 
 from dgpc import close_receipt_sync, peer_actions, peer_close, peer_introductions, peer_numbers, peer_records, peer_transport, privacy
 from dgpc.core import StaleError, UserError, audit, norm_addr, norm_phone, now, one, rows, tx
 
 LOST_SHOWN = 200  # 해제 확인 창에 보일 접수 수. 건수는 모두 센다
+# 다시 연결해 보기 전의 message. '응답 없음'은 비우고, 켜져 있던 것을 아는 상대는 그 사실을 남긴다(값: NO_ANSWER, RECHECKING)
+_RECHECK = "CASE WHEN peer_partner.message IN ('',?) THEN '' ELSE ? END"
 
 
 class _VersionMismatch(ValueError):
@@ -256,14 +259,14 @@ def approve(con, data):
         else:
             epoch = old["grant_epoch"]
         con.execute(
-            """INSERT INTO peer_partner(node_id,cert_pem,issuer,label,host,port,scope,grant_epoch)
+            f"""INSERT INTO peer_partner(node_id,cert_pem,issuer,label,host,port,scope,grant_epoch)
             VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(node_id) DO UPDATE SET label=excluded.label,host=excluded.host,
             port=excluded.port,scope=excluded.scope,grant_epoch=excluded.grant_epoch,
             received_epoch=CASE WHEN peer_partner.scope=excluded.scope THEN peer_partner.received_epoch ELSE '' END,
             sent_scope=CASE WHEN peer_partner.scope=excluded.scope THEN peer_partner.sent_scope ELSE NULL END,
             sent_ack=CASE WHEN peer_partner.scope=excluded.scope THEN peer_partner.sent_ack ELSE 0 END,
-            state='WAITING',message=''""",
-            (node, pub["cert_pem"], issuer, label, pub["host"], pub["port"], scope, epoch),
+            state='WAITING',message={_RECHECK}""",
+            (node, pub["cert_pem"], issuer, label, pub["host"], pub["port"], scope, epoch, peer_close.NO_ANSWER, peer_close.RECHECKING),
         )
         con.execute("DELETE FROM peer_withdrawal WHERE node_id=?", (node,))
         con.execute("UPDATE peer_intro_inbox SET dismissed=1 WHERE node_id=?", (node,))
@@ -370,6 +373,7 @@ class Runtime:
         self._listener = None
         self._bound = None
         self.listener_error = ""
+        self._heard = {}  # 상대가 이 PC에 마지막으로 걸어 온 때(이 프로그램이 켜진 동안만)
         self.pairing = Pairing(con, lock, self.wake)
 
     def _enabled_here(self, spec):
@@ -510,10 +514,11 @@ class Runtime:
             self.con.execute(
                 "UPDATE peer_partner SET sent_scope=?,sent_ack=? WHERE node_id=?", (scope, confirmed, node)
             )
+            self._heard[node] = time.monotonic()
             # 이 PC에서는 연결하지 못하던 상대가 걸어 왔다. 켜져 있다고 적어 두고 바로 다시 걸어 본다.
             if self.con.execute(
-                "UPDATE peer_partner SET message=? WHERE node_id=? AND state='WAITING' AND message IN ('',?) AND last_ok IS NOT NULL",
-                (peer_close.ONE_WAY, node, peer_close.NO_ANSWER),
+                "UPDATE peer_partner SET message=? WHERE node_id=? AND state='WAITING' AND message IN ('',?,?) AND last_ok IS NOT NULL",
+                (peer_close.ONE_WAY, node, peer_close.NO_ANSWER, peer_close.RECHECKING),
             ).rowcount:
                 self.wake()
             if request.get("request_return") is True:
@@ -558,6 +563,7 @@ class Runtime:
         if not isinstance(node, str) or not re.fullmatch(r"[0-9a-f]{64}", node):
             raise UserError("동기화할 상대 PC를 선택하세요.")
         with self._sync_guard:
+            received = False  # 이번에 상대의 목록을 끝까지 받았다
             for page in range(12):
                 if self._stop.is_set():
                     return
@@ -594,6 +600,7 @@ class Runtime:
                         still_authorized = {a["id"]: a for a in peer_actions.outbound(self.con, node)}
                         return all(still_authorized.get(a["id"]) == a for a in req["actions"])
 
+                started = time.monotonic()
                 try:
                     reply = peer_transport.send(
                         p["host"],
@@ -664,6 +671,7 @@ class Runtime:
                             "UPDATE peer_partner SET received_epoch=?,last_ok=?,state=?,message='' WHERE node_id=?",
                             (epoch, now(), "SYNCING" if batch["more"] else "OK", node),
                         )
+                    received = not batch["more"]
                     if not proof_more and not batch["more"] and not (new_connection and req["actions"] and scope):
                         return
                 except (OSError, ValueError, KeyError, TypeError, UserError) as exc:
@@ -681,11 +689,15 @@ class Runtime:
                         # 연결·인증·수신 오류는 모두 OSError다. 그 밖은 받은 자료를 반영하지 못한 경우라 주소 안내가 맞지 않는다.
                         message = "연결은 됐지만 상대 PC에서 받은 자료를 반영하지 못했습니다. 두 PC의 프로그램 버전이 같은지 확인하세요."
                     with self.lock:
-                        if self._same_connection(local, p):
+                        # 방금 목록을 끝까지 받은 뒤 확인증·요청을 주고받다 끊긴 것은 가진 자료를 의심할 이유가 아니다. 다음 주기에 다시 한다.
+                        if self._same_connection(local, p) and not (received and message == peer_close.UNFINISHED):
                             seen = one(self.con, "SELECT message,last_ok FROM peer_partner WHERE node_id=?", (node,))
-                            if message == peer_close.NO_ANSWER and seen["last_ok"] and seen["message"] not in ("", message):
+                            if message == peer_close.NO_ANSWER and seen["last_ok"]:
                                 # 마지막으로 온전히 받은 뒤 켜져 있던 것을 안 상대는, 다시 받을 때까지 꺼진 PC로 되돌리지 않는다
-                                message = peer_close.ONE_WAY if seen["message"] == peer_close.ONE_WAY else peer_close.UNFINISHED
+                                if seen["message"] == peer_close.ONE_WAY or self._heard.get(node, started) > started:
+                                    message = peer_close.ONE_WAY
+                                elif seen["message"] not in ("", message):
+                                    message = peer_close.UNFINISHED
                             self.con.execute(
                                 "UPDATE peer_partner SET state=?,message=? WHERE node_id=?",
                                 (state, message, node),
@@ -697,7 +709,8 @@ class Runtime:
         if self._thread is None:
             # 지난 실행 때 남은 '응답 없음'으로 이미 켜져 있는 상대 PC를 건너뛰고 마감하지 않도록, 이번에 다시 연결해 본 뒤 적는다.
             with self.lock:
-                self.con.execute("UPDATE peer_partner SET message='' WHERE state='WAITING'")
+                self.con.execute(f"UPDATE peer_partner SET message={_RECHECK} WHERE state='WAITING'",
+                                 (peer_close.NO_ANSWER, peer_close.RECHECKING))
             self._thread = threading.Thread(target=self._loop, name="dong-peer-sync", daemon=True)
             self._thread.start()
 
