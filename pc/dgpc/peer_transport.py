@@ -182,6 +182,10 @@ def _ready(sock, deadline, cancel, *, reading):
             return
 
 
+class NoAnswer(ConnectionError):
+    """상대 PC의 주소·포트에 접속하지 못했다. 접속한 뒤의 인증·송수신 실패는 상대가 켜져 있을 수 있으므로 다른 OSError로 둔다."""
+
+
 def _connect(raw, address, deadline, cancel):
     if cancel is None:
         raw.settimeout(_remaining(deadline))
@@ -294,7 +298,7 @@ def _invalid_constant(value):
 def send(host, port, identity, remote_cert_pem, payload, *, cancel=None, validate_request=None):
     """승인한 PC와 직접 교환한다. 상대 인증 뒤 validate_request()로 송신 권한을 최종 확인한다.
 
-    cancel 이벤트·권한 회수·연결·인증·수신 오류는 OSError로 돌려준다.
+    cancel 이벤트·권한 회수·연결·인증·수신 오류는 OSError로 돌려준다. 그중 접속하지 못한 것만 NoAnswer다.
     """
     _check_cancel(cancel)
     host, port = validate_endpoint(host, port)
@@ -304,7 +308,11 @@ def send(host, port, identity, remote_cert_pem, payload, *, cancel=None, validat
     context = _tls_context(_local_keypair(identity), [remote_cert_pem], server=False)
     # 숫자 주소로 직접 연결한다. 프록시, DNS, 리디렉션, 시스템 CA를 사용하지 않는다.
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as raw:
-        _connect(raw, (host, port), deadline, cancel)
+        try:
+            _connect(raw, (host, port), deadline, cancel)
+        except OSError as exc:
+            _check_cancel(cancel)
+            raise NoAnswer("동 PC에 연결할 수 없습니다.") from exc
         with context.wrap_socket(raw, server_hostname=host, do_handshake_on_connect=False) as tls:
             _tls_io(tls, tls.do_handshake, deadline, cancel)
             if hashlib.sha256(tls.getpeercert(binary_form=True)).hexdigest() != remote_id:

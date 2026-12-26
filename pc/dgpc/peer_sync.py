@@ -673,14 +673,19 @@ class Runtime:
                             "UPDATE_REQUIRED",
                             "두 PC의 프로그램을 같은 버전으로 업데이트한 뒤 동기화하세요.",
                         )
-                    elif not isinstance(exc, OSError):
+                    elif isinstance(exc, OSError):
+                        # 접속하지 못한 때만 꺼진 PC일 수 있다. 접속한 뒤의 인증·수신 실패는 켜져 있는 상대다.
+                        if not isinstance(exc, peer_transport.NoAnswer):
+                            message = peer_close.UNFINISHED
+                    else:
                         # 연결·인증·수신 오류는 모두 OSError다. 그 밖은 받은 자료를 반영하지 못한 경우라 주소 안내가 맞지 않는다.
                         message = "연결은 됐지만 상대 PC에서 받은 자료를 반영하지 못했습니다. 두 PC의 프로그램 버전이 같은지 확인하세요."
                     with self.lock:
                         if self._same_connection(local, p):
-                            seen = one(self.con, "SELECT message FROM peer_partner WHERE node_id=?", (node,))["message"]
-                            if (message, seen) == (peer_close.NO_ANSWER, peer_close.ONE_WAY):
-                                message = seen  # 켜져 있는 것을 안 상대는 다시 연결될 때까지 꺼진 PC로 되돌리지 않는다
+                            seen = one(self.con, "SELECT message,last_ok FROM peer_partner WHERE node_id=?", (node,))
+                            if message == peer_close.NO_ANSWER and seen["last_ok"] and seen["message"] not in ("", message):
+                                # 마지막으로 온전히 받은 뒤 켜져 있던 것을 안 상대는, 다시 받을 때까지 꺼진 PC로 되돌리지 않는다
+                                message = peer_close.ONE_WAY if seen["message"] == peer_close.ONE_WAY else peer_close.UNFINISHED
                             self.con.execute(
                                 "UPDATE peer_partner SET state=?,message=? WHERE node_id=?",
                                 (state, message, node),

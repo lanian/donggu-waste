@@ -3,7 +3,9 @@ import datetime as dt
 import json
 import os
 from pathlib import Path
+import socket
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -148,6 +150,82 @@ class PeerCloseTests(unittest.TestCase):
         self.hq.execute("UPDATE peer_partner SET port=?", (port,))
         self.a[1].sync_one(self.node)
         self.assertEqual((peer_sync.status(self.hq)["peers"][0]["message"], close.reclose_days(self.hq, OLD, DAY)), ("", [DAY]))
+
+    def closed_and_received(self):
+        self.request(self.dong)
+        close.close_day(self.dong, DAY)
+        self.b[1].listen()
+        self.a[1].sync_one(self.node)
+
+    def fail_sync(self):
+        with self.assertRaises(core.UserError):
+            self.a[1].sync_one(self.node)
+
+    def assert_reason_needed(self):
+        """켜져 있던 것을 안 상대는 사유 없이 넘어가지 않고, 전처럼 10분 뒤에는 사유를 적고 넘어갈 수 있다."""
+        self.assertEqual([(s["status"], s["away"]) for s in self.view()["sources"]], [("WAITING", False)])
+        with self.assertRaisesRegex(core.UserError, "확정 보류"):
+            close.close_day(self.hq, DAY)
+
+    def assert_passed_with_reason_after_ten_minutes(self):
+        aged = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=11)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.hq.execute("UPDATE peer_partner SET last_ok=?", (aged,))
+        with self.assertRaisesRegex(core.UserError, "사유를 적고"):
+            close.close_day(self.hq, DAY)
+        self.assertEqual(self.close_unchecked()["unchecked"]["reason"], "가상 동 PC 고장")
+
+    def test_office_that_accepts_the_connection_but_fails_to_authenticate_is_not_taken_as_gone(self):
+        """접속은 되는데 인증을 마치지 못하면 꺼진 PC가 아니다. 그 뒤 꺼져도 다시 연결될 때까지 최종 숫자로 보지 않는다."""
+        self.closed_and_received()
+        port = core.one(self.hq, "SELECT port FROM peer_partner")["port"]
+        with socket.create_server(("127.0.0.1", 0)) as other:
+            def hang_up():
+                with other.accept()[0]:
+                    pass
+            worker = threading.Thread(target=hang_up)
+            worker.start()
+            self.hq.execute("UPDATE peer_partner SET port=?", (other.getsockname()[1],))
+            self.request(self.dong)  # 마감 뒤 고쳤지만 본청은 모른다
+            self.fail_sync()
+            worker.join(5)
+        self.assert_reason_needed()
+        self.assertIn("마치지 못했습니다", peer_sync.status(self.hq)["peers"][0]["message"])
+        self.fail_sync()  # 이제 아무도 받지 않는다
+        self.assert_reason_needed()
+        self.assert_passed_with_reason_after_ten_minutes()
+        self.hq.execute("UPDATE peer_partner SET port=?", (port,))
+        self.a[1].sync_one(self.node)
+        self.assertEqual(close.reclose_days(self.hq, OLD, DAY), [DAY])
+
+    def test_office_that_drops_the_reply_is_not_taken_as_gone_until_it_answers_again(self):
+        """인증까지 되고 응답이 끊긴 상대도 켜져 있다. 다시 온전히 받은 뒤 꺼지면 전처럼 사유 없이 마감한다."""
+        self.closed_and_received()
+        with patch.object(peer_close, "outbound", side_effect=RuntimeError("가상 응답 실패")):  # 동 PC만 부른다
+            self.fail_sync()
+        self.assert_reason_needed()
+        self.a[1].sync_one(self.node)
+        self.assertEqual(peer_sync.status(self.hq)["peers"][0]["message"], "")
+        self.b[1].close()
+        self.fail_sync()
+        self.assertEqual([(s["status"], s["away"]) for s in self.view()["sources"]], [("CLOSED", True)])
+        self.assertNotIn("unchecked", close.close_day(self.hq, DAY))
+
+    def test_office_whose_newer_data_could_not_be_taken_is_not_taken_as_gone_when_it_goes_off(self):
+        """새 자료를 반영하지 못했거나 프로그램 버전이 달랐던 상대가 꺼지면, 가진 숫자가 최종인지 알 수 없다."""
+        self.closed_and_received()
+        port = core.one(self.hq, "SELECT port FROM peer_partner")["port"]
+        for error in (ValueError("가상 형식 오류"), peer_close.PeerVersionError("가상 버전")):
+            with self.subTest(type(error).__name__):
+                self.hq.execute("UPDATE peer_partner SET port=?", (port,))
+                self.a[1].sync_one(self.node)
+                with patch.object(peer_close, "ingest", side_effect=error):
+                    self.fail_sync()
+                self.assertEqual([s["away"] for s in self.view()["sources"]], [False])
+                self.hq.execute("UPDATE peer_partner SET port=?", (fixture.free_port(),))
+                for _ in range(2):
+                    self.fail_sync()
+                    self.assert_reason_needed()
+        self.assert_passed_with_reason_after_ten_minutes()
 
     def test_late_unloads_do_not_push_an_edited_old_day_out_of_the_shared_list(self):
         """35일보다 오래된 날은 최근 고친 20일만 보낸다. 집계에 없는 하차가 그 자리를 차지하면 안 된다."""

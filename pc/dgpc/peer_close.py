@@ -32,13 +32,15 @@ MAX_WANT = 31         # 한 번에 따로 요청할 수 있는 더 오래된 날
 MAX_RECENT_OLD = 20   # 기간 밖이지만 최근에 다시 마감·수정된 날짜
 MAX_DAYS = WINDOW_DAYS + 1 + MAX_WANT + MAX_RECENT_OLD
 WANT_KEEP_DAYS = 30
-# 연결 시도가 아무 답 없이 끝났을 때 동기화가 peer_partner.message에 남기는 글(연결됐지만 자료를 반영하지 못한 경우는 다른 글)
+# 상대 PC의 주소에 접속하지 못했을 때 동기화가 peer_partner.message에 남기는 글. 꺼진 PC로 볼 수 있는 것은 이 글뿐이다
 NO_ANSWER = "양쪽 PC의 실행 상태·연결 카드·기관망 주소를 확인하세요."
 # 이만큼 연결되지 않아야 사유를 적고 그 PC 없이 마감할 수 있다. 동기화는 30초마다 다시 시도하고 한 곳에 최대 20초를 쓰므로,
 # 켜져 있는 PC는 여러 곳이 함께 꺼져 있어도 그 안에 다시 연결된다
 UNREACHABLE_MINUTES = 10
 # 연결이 안 되는 동안 상대가 먼저 걸어 왔다. 켜져 있어 마감 뒤에도 고칠 수 있으므로 꺼진 PC로 보지 않는다(peer_sync 가 적는다)
 ONE_WAY = "상대 PC는 켜져 있지만 이 PC에서 연결하지 못했습니다. 상대 PC의 연결 카드 주소·포트와 방화벽을 확인하세요."
+# 접속한 뒤 인증·수신에 실패했거나, 마지막으로 온전히 받은 뒤 켜져 있던 것을 아는 상대가 다시 답하지 않는다. 가진 숫자가 최종인지 알 수 없다
+UNFINISHED = "상대 PC와 연결을 마치지 못했습니다. 두 PC의 프로그램 상태와 연결 카드를 확인하세요."
 
 STATES = ("CLOSED", "STALE", "OPEN", "NONE")
 # 동이 마감하고 그 최종 숫자를 받은 뒤 꺼진 PC. 본청 마감은 그 숫자로 확정하고, 돌아와서 숫자가 다르면 다시 마감할 날이 된다
@@ -129,7 +131,7 @@ def _partners(con) -> list[dict]:
             out.append({"node_id": p["node_id"], "grant": grant, "synced": bool(p["last_ok"]), "state": p["state"],
                         "expired": bool(p["expired"]), "last_ok": p["last_ok"],
                         "no_answer": p["state"] == "WAITING" and p["message"] == NO_ANSWER,
-                        "unreachable": p["state"] == "WAITING" and p["message"] in (NO_ANSWER, ONE_WAY) and bool(p["quiet"]),
+                        "unreachable": p["state"] == "WAITING" and p["message"] in (NO_ANSWER, ONE_WAY, UNFINISHED) and bool(p["quiet"]),
                         "label": str(p.get("label") or "").strip()[:50] or _scope_name(grant)})
     return out
 

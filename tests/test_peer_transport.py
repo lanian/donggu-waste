@@ -383,6 +383,25 @@ class PeerTransportTests(unittest.TestCase):
                     server.join(3)
                     client.join(3)
 
+    def test_only_a_failed_connection_is_reported_as_no_answer(self):
+        """꺼진 PC로 볼 수 있는 것은 주소에 접속하지 못한 때뿐이다. 접속한 뒤의 인증·수신 실패는 구별된다."""
+        listener = self.listen()
+        cases = {"인증서 다름": lambda: self.send(listener, cert=self.api.create_identity()["cert_pem"]),
+                 "승인 안 됨": lambda: self.send(listener, identity=self.api.create_identity()),
+                 "응답 끊김": lambda: self.send(self.listen(lambda *_: {}["가상 오류"])),
+                 "송신 권한 없음": lambda: self.api.send(HOST, listener.port, self.local, self.remote["cert_pem"], {}, validate_request=lambda: False)}
+        for name, attempt in cases.items():
+            with self.subTest(name), self.assertRaises(OSError) as caught:
+                attempt()
+            self.assertNotIsInstance(caught.exception, self.api.NoAnswer)
+        listener.close()
+        for cancel in (None, threading.Event()):
+            with self.subTest(cancel=bool(cancel)), self.assertRaises(self.api.NoAnswer) as caught:
+                self.api.send(HOST, listener.port, self.local, self.remote["cert_pem"], {}, cancel=cancel)
+            self.assertIsInstance(caught.exception, OSError)
+        with patch.object(self.api, "_connect", side_effect=TimeoutError("가상 시간 초과")), self.assertRaises(self.api.NoAnswer):
+            self.send(listener)
+
     def test_already_cancelled_send_never_connects(self):
         cancelled = threading.Event()
         cancelled.set()
